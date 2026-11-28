@@ -2,6 +2,7 @@
 #include <algorithm>
 #include "BaseGroupTest.hpp"
 #include <Poco/Util/IniFileConfiguration.h>
+#include <privmx/crypto/Crypto.hpp>
 #include <privmx/endpoint/core/BackendRequester.hpp>
 #include <privmx/endpoint/core/Connection.hpp>
 #include <privmx/endpoint/core/ConnectionImpl.hpp>
@@ -119,7 +120,13 @@ protected:
         model.keyId = "m3-raw";
         model.data = Poco::Dynamic::Var(std::string("x"));
         model.transition = {.baseKeyVersion = current.keyVersion, .blankedPositions = {}, .refreshedNodes = {}, .edges = {}};
-        model.rungs = {{.atKeyVersion = current.keyVersion + 1, .targetKeyVersion = current.keyVersion, .data = "x"}};
+        // Well-formed (base64, the size of a real rung), so the Bridge gets past its parameter checks to the ones the
+        // callers are about.
+        model.rungs = {{
+            .atKeyVersion = current.keyVersion + 1,
+            .targetKeyVersion = current.keyVersion,
+            .data = privmx::utils::Base64::from(privmx::crypto::Crypto::randomBytes(60)),
+        }};
         model.expectedKeyVersion = current.keyVersion;
         model.expectedRosterVersion = current.rosterVersion;
         model.commit = statement;
