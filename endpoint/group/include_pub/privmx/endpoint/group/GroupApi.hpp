@@ -753,11 +753,6 @@ public:
      * segments, each of the same kind.
      */
     static core::Buffer encodePath(const Path& path);
-    /**
-     * Ties a Group to a subject on this device (in the PinStore). Throws GroupSubjectReboundException when the
-     * device already knows the subject under another Group. For a high-level client's "open pinned" (a wrapper's GroupClient).
-     */
-    void pinGroupToSubject(const std::string& contextId, const Path& subject, const std::string& groupId);
     SpaceState getSpace(const std::string& spaceId);
     core::PagingList<SpaceState> listSpaces(const std::string& contextId, const core::PagingQuery& pagingQuery);
     void deleteSpace(const std::string& spaceId);

@@ -254,7 +254,6 @@ public:
     );
     static std::string deriveSpaceId(const std::string& contextId, const core::Buffer& idSeed);
     static core::Buffer encodePath(const Path& path);
-    void pinGroupToSubject(const std::string& contextId, const Path& subject, const std::string& groupId);
     SpaceState getSpace(const std::string& spaceId);
     core::PagingList<SpaceState> listSpaces(const std::string& contextId, const core::PagingQuery& pagingQuery);
     void deleteSpace(const std::string& spaceId);
@@ -595,9 +594,6 @@ private:
     SpaceState toSpaceState(const server::SpaceInfo& space);
     privmx::utils::ThreadSaveMap<std::string, CachedSpace> _spaces;
     // The highest key version each Space was seen at. Not dropped on a reconnect: it only ever moves forward.
-    // Subject pins of a connection with no PinStore. With a store they live there, sealed.
-    std::mutex _subjectPinsMutex;
-    std::map<std::string, std::string> _subjectPins;
     // Guards the four below. The verified state of each Space this process has read: it only moves forward, and
     // is not dropped on a reconnect.
     std::mutex _spaceLogsMutex;

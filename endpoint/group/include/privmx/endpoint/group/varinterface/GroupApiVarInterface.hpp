@@ -96,7 +96,7 @@ public:
         OpenSequenceInSpace = 76,
         GetSpaceSequenceOrigin = 77,
         EncodePath = 78,
-        PinGroupToSubject = 79,
+        // 79 was PinGroupToSubject (removed): reserved, never reused.
         GetSpaceLog = 80,
         AbortFile = 81,
         // 82 was CutHistory (removed): reserved, never reused.
@@ -180,7 +180,6 @@ public:
     Poco::Dynamic::Var openSequenceInSpace(const Poco::Dynamic::Var& args);
     Poco::Dynamic::Var getSpaceSequenceOrigin(const Poco::Dynamic::Var& args);
     Poco::Dynamic::Var encodePath(const Poco::Dynamic::Var& args);
-    Poco::Dynamic::Var pinGroupToSubject(const Poco::Dynamic::Var& args);
     Poco::Dynamic::Var getSpaceLog(const Poco::Dynamic::Var& args);
     Poco::Dynamic::Var abortFile(const Poco::Dynamic::Var& args);
     Poco::Dynamic::Var sendCustomEvent(const Poco::Dynamic::Var& args);
