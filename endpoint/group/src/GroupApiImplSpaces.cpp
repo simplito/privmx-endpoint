@@ -395,9 +395,7 @@ void GroupApiImpl::requireGroupKeyRefreshesHold(
     // group it is not in) or that there is none. Any other failure is thrown, for the same reason as above.
     const auto hiddenFromCaller = [&](const std::string& groupId) {
         try {
-            server::GroupGetPublicKeyModel model;
-            model.groupId = groupId;
-            _serverApi.groupGetPublicKey(model);
+            _reader.readPublicKey(groupId);
         } catch (const core::Exception& e) {
             if (e.getCode() == privmx::endpoint::server::GroupDoesNotExistException().getCode() ||
                 e.getCode() == privmx::endpoint::server::AccessDeniedException().getCode()) {

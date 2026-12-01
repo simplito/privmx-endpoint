@@ -297,6 +297,16 @@ JSON_STRUCT_EXT(GroupListModel, core::server::ContainerListModel, GROUP_LIST_MOD
 #define GROUP_GET_RESULT_FIELDS(F) F(group, GroupInfo)
 JSON_STRUCT(GroupGetResult, GROUP_GET_RESULT_FIELDS);
 
+#define GROUP_GET_MANY_MODEL_FIELDS(F) F(groupIds, std::vector<std::string>)
+JSON_STRUCT(GroupGetManyModel, GROUP_GET_MANY_MODEL_FIELDS);
+
+// One asked id, in the order asked. No `group`: the bridge answered that id with an error.
+#define GROUP_GET_MANY_ENTRY_FIELDS(F) F(group, std::optional<GroupInfo>)
+JSON_STRUCT(GroupGetManyEntry, GROUP_GET_MANY_ENTRY_FIELDS);
+
+#define GROUP_GET_MANY_RESULT_FIELDS(F) F(results, std::vector<GroupGetManyEntry>)
+JSON_STRUCT(GroupGetManyResult, GROUP_GET_MANY_RESULT_FIELDS);
+
 #define GROUP_LIST_RESULT_FIELDS(F)                                                                                    \
     F(groups, std::vector<GroupSummary>)                                                                               \
     F(count, int64_t)

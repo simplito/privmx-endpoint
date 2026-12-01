@@ -40,7 +40,8 @@ bool GroupApiImpl::isForgedHistory(const core::Exception& e) {
         code == GroupChainBrokenException::FULL_CODE ||
         code == GroupUnauthorizedSignerException::FULL_CODE ||
         code == GroupMembershipMismatchException::FULL_CODE ||
-        code == GroupPublicDataMismatchException::FULL_CODE;
+        code == GroupPublicDataMismatchException::FULL_CODE ||
+        code == core::ContainerMismatchException::FULL_CODE;
 }
 
 GroupApiImpl::GroupApiImpl(
@@ -158,12 +159,12 @@ std::vector<GroupResult> GroupApiImpl::getGroups(const std::vector<std::string>&
     // answers are what `groupGet` would have served, so nothing is verified any less. A Bridge without the call, or
     // one that fails it, costs a request per group instead.
     try {
-        _serverApi.prefetchGroups(groupIds);
+        _reader.prefetch(groupIds);
     } catch (const std::exception& e) { LOG_WARN("[groups] reading several at once failed: ", e.what()) }
     struct DropPrefetched {
-        ServerApi& serverApi;
-        ~DropPrefetched() { serverApi.dropPrefetched(); }
-    } drop{_serverApi};
+        GroupReader& reader;
+        ~DropPrefetched() { reader.dropPrefetched(); }
+    } drop{_reader};
     std::vector<GroupResult> results;
     results.reserve(groupIds.size());
     for (const std::string& groupId : groupIds) {
@@ -201,9 +202,7 @@ GroupPublicKey GroupApiImpl::getGroupPublicKey(const std::string& contextId, con
         }
     }
     if (!creator.has_value()) {
-        server::GroupGetPublicKeyModel model;
-        model.groupId = groupId;
-        const server::GroupInfo group = listedFrom(_serverApi.groupGetPublicKey(model).group);
+        const server::GroupInfo group = listedFrom(_reader.readPublicKey(groupId));
         _treeVerifier.preverifyListed({group}, VerifiedGroup::treeEnvironment(_serverApi, _connection, std::string()));
         _treeVerifier.verifyListed(group, VerifiedGroup::treeEnvironment(_serverApi, _connection, group.id));
         if (group.contextId != contextId) {
@@ -569,9 +568,7 @@ std::optional<GroupApiImpl::RosterView> GroupApiImpl::publicRosterOf(
     const std::string& groupId
 ) {
     try {
-        server::GroupGetPublicKeyModel model;
-        model.groupId = groupId;
-        const server::GroupInfo group = listedFrom(_serverApi.groupGetPublicKey(model).group);
+        const server::GroupInfo group = listedFrom(_reader.readPublicKey(groupId));
         if (group.contextId != contextId) {
             return std::nullopt;
         }
@@ -630,7 +627,7 @@ std::unordered_map<std::string, core::GroupEpochInfo> GroupApiImpl::fetchGroupEp
             // Limit: one `groupGet` per unpinned group, the whole tree for a caller without a seat; a statement-and-
             // roster read would do if non-member writes to new or rotated groups get hot.
             try {
-                read.push_back(_serverApi.groupGet(VerifiedGroup::pathRead(summary.id)).group);
+                read.push_back(_reader.read(VerifiedGroup::pathRead(summary.id)));
                 listedIds.insert(summary.id);
             } catch (const std::exception& e) {
                 LOG_WARN("[fetchGroupEpochs] group ", summary.id, " unreadable: ", e.what())
@@ -644,10 +641,7 @@ std::unordered_map<std::string, core::GroupEpochInfo> GroupApiImpl::fetchGroupEp
                 continue;
             }
             try {
-                server::GroupGetPublicKeyModel publicKeyModel;
-                publicKeyModel.groupId = id;
-                const server::GroupPublicInfo info = _serverApi.groupGetPublicKey(publicKeyModel).group;
-                server::GroupInfo asListed = listedFrom(info);
+                server::GroupInfo asListed = listedFrom(_reader.readPublicKey(id));
                 read.push_back(std::move(asListed));
             } catch (const std::exception& e) {
                 LOG_WARN("[fetchGroupEpochs] group ", id, " serves no key to this caller: ", e.what())
@@ -930,7 +924,7 @@ GroupApiHooks GroupApiImpl::bindHooks() {
     return GroupApiHooks{
         .read =
             [this](const server::GroupGetModel& model, keytree::TreeVerifier::Scope scope) {
-                return VerifiedGroup::read(_serverApi, _treeVerifier, _connection, model, scope, [this] {
+                return VerifiedGroup::read(_reader, _treeVerifier, _connection, model, scope, [this] {
                     savePinsIfDue();
                 });
             },

@@ -24,6 +24,7 @@
 #include "privmx/endpoint/group/GroupKeys.hpp"
 #include "privmx/endpoint/group/GroupMetadata.hpp"
 #include "privmx/endpoint/group/GroupOperations.hpp"
+#include "privmx/endpoint/group/GroupReader.hpp"
 #include "privmx/endpoint/group/GroupTypes.hpp"
 #include "privmx/endpoint/group/ServerApi.hpp"
 #include "privmx/endpoint/group/SubscriberImpl.hpp"
@@ -406,6 +407,7 @@ private:
     void requireCurrentKey(const std::string& groupId, const std::string& keyId);
 
     ServerApi _serverApi;
+    GroupReader _reader{_serverApi};
     SubscriberImpl _subscriber;
 
     int _notificationListenerId, _connectedListenerId, _disconnectedListenerId;

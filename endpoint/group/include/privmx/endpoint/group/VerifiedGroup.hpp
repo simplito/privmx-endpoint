@@ -21,6 +21,7 @@ limitations under the License.
 
 #include <privmx/endpoint/core/Connection.hpp>
 
+#include "privmx/endpoint/group/GroupReader.hpp"
 #include "privmx/endpoint/group/ServerApi.hpp"
 #include "privmx/endpoint/group/ServerTypes.hpp"
 #include "privmx/endpoint/group/keytree/TreeVerifier.hpp"
@@ -65,7 +66,7 @@ public:
     // second time. `afterVerify` runs once the answer is in, whatever the check then does (it saves the pins the
     // check moved).
     static GroupRead read(
-        ServerApi& serverApi,
+        GroupReader& reader,
         keytree::TreeVerifier& treeVerifier,
         const core::Connection& connection,
         const server::GroupGetModel& model,
