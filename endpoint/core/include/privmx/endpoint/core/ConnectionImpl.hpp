@@ -70,6 +70,12 @@ public:
     int64_t getConnectionId();
     core::PagingList<Context> listContexts(const PagingQuery& pagingQuery);
     PagingList<UserInfo> listContextUsers(const std::string& contextId, const PagingQuery& pagingQuery);
+    // userId -> public key (Base58DER) the Context lists for `userIds`; one it does not list is left out.
+    // Asked in pages of ListQueryMapper::BRIDGE_MAX_BATCH_SIZE.
+    std::map<std::string, std::string> listedPubKeys(
+        const std::string& contextId,
+        const std::vector<std::string>& userIds
+    );
     std::vector<std::string> subscribeFor(const std::vector<std::string>& subscriptionQueries);
     void unsubscribeFrom(const std::vector<std::string>& subscriptionIds);
     std::string buildSubscriptionQuery(

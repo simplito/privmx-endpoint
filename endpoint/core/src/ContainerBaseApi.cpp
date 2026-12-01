@@ -9,8 +9,6 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-#include <Poco/JSON/Array.h>
-#include <Poco/JSON/Object.h>
 #include <algorithm>
 #include <privmx/utils/Utils.hpp>
 #include <set>
@@ -47,21 +45,10 @@ ContainerBaseApi::ContainerRoster ContainerBaseApi::resolveRosterPubKeys(
     const std::vector<std::string>& userIds,
     const std::vector<std::string>& managerIds
 ) {
-    std::set<std::string> wanted(userIds.begin(), userIds.end());
-    wanted.insert(managerIds.begin(), managerIds.end());
-
-    std::unordered_map<std::string, std::string> pubKeyByUserId;
-    auto it = wanted.begin();
-    while (it != wanted.end()) {
-        std::vector<std::string> ids;
-        for (size_t i = 0; i < BRIDGE_MAX_BATCH_SIZE && it != wanted.end(); ++i, ++it) {
-            ids.push_back(*it);
-        }
-        auto page = _connection.listContextUsers(contextId, pageOfIds("#userId", ids));
-        for (const auto& userInfo : page.readItems) {
-            pubKeyByUserId.emplace(userInfo.user.userId, userInfo.user.pubKey);
-        }
-    }
+    std::vector<std::string> wanted(userIds);
+    wanted.insert(wanted.end(), managerIds.begin(), managerIds.end());
+    const std::map<std::string, std::string> pubKeyByUserId =
+        _connection.getImpl()->listedPubKeys(contextId, wanted);
 
     auto resolve = [&](const std::vector<std::string>& ids) {
         std::vector<UserWithPubKey> resolved;
@@ -323,21 +310,3 @@ std::vector<server::GroupKeyEntrySet> ContainerBaseApi::buildGroupKeyEntries(
     return result;
 }
 
-PagingQuery ContainerBaseApi::pageOfIds(const std::string& field, const std::vector<std::string>& ids) {
-    Poco::JSON::Array::Ptr idArray = new Poco::JSON::Array();
-    for (const std::string& id : ids) {
-        idArray->add(id);
-    }
-    Poco::JSON::Object::Ptr in = new Poco::JSON::Object();
-    in->set("$in", idArray);
-    Poco::JSON::Object::Ptr query = new Poco::JSON::Object();
-    query->set(field, in);
-    return PagingQuery{
-        .skip = 0,
-        .limit = static_cast<int64_t>(ids.size()),
-        .sortOrder = "asc",
-        .lastId = std::nullopt,
-        .sortBy = std::nullopt,
-        .queryAsJson = privmx::utils::Utils::stringify(query)
-    };
-}

@@ -604,7 +604,7 @@ std::unordered_map<std::string, core::GroupEpochInfo> GroupApiImpl::fetchGroupEp
     const auto take = [&](const std::vector<std::string>& ids) {
         server::GroupListModel model;
         model.contextId = contextId;
-        core::ListQueryMapper::map(model, pageOfIds("#id", ids));
+        core::ListQueryMapper::map(model, core::ListQueryMapper::pageOfIds("#id", ids));
         std::vector<std::string> behind;
         std::vector<server::GroupSummary> listed;
         try {
@@ -669,10 +669,12 @@ std::unordered_map<std::string, core::GroupEpochInfo> GroupApiImpl::fetchGroupEp
         }
         return behind;
     };
-    for (size_t offset = 0; offset < groupIds.size(); offset += BRIDGE_MAX_BATCH_SIZE) {
+    for (size_t offset = 0; offset < groupIds.size(); offset += core::ListQueryMapper::BRIDGE_MAX_BATCH_SIZE) {
         const std::vector<std::string> behind = take(
             std::vector<std::string>(
-                groupIds.begin() + offset, groupIds.begin() + std::min(offset + BRIDGE_MAX_BATCH_SIZE, groupIds.size())
+                groupIds.begin() + offset,
+                groupIds.begin() +
+                    std::min(offset + core::ListQueryMapper::BRIDGE_MAX_BATCH_SIZE, groupIds.size())
             )
         );
         // Behind may be a read that lagged a concurrent one; read once more, and still behind gets no key.

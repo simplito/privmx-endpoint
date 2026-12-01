@@ -13,7 +13,6 @@ limitations under the License.
 
 #include "privmx/endpoint/core/BigEndian.hpp"
 #include "privmx/endpoint/core/Constants.hpp"
-#include "privmx/endpoint/core/ContainerBaseApi.hpp"
 #include "privmx/endpoint/core/CoreException.hpp"
 #include "privmx/endpoint/core/EndpointUtils.hpp"
 #include "privmx/endpoint/core/EventBuilder.hpp"
@@ -23,7 +22,9 @@ limitations under the License.
 #include "privmx/endpoint/core/Mapper.hpp"
 #include "privmx/endpoint/core/ServerTypes.hpp"
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
+#include <set>
 #include <privmx/endpoint/core/SingletonsHolder.hpp>
 #include <privmx/rpc/Types.hpp>
 #include <privmx/utils/Logger.hpp>
@@ -247,6 +248,24 @@ PagingList<UserInfo> ConnectionImpl::listContextUsers(const std::string& context
     return result;
 }
 
+std::map<std::string, std::string> ConnectionImpl::listedPubKeys(
+    const std::string& contextId,
+    const std::vector<std::string>& userIds
+) {
+    const std::set<std::string> wanted(userIds.begin(), userIds.end());
+    std::map<std::string, std::string> keys;
+    for (auto it = wanted.begin(); it != wanted.end();) {
+        std::vector<std::string> page;
+        for (std::size_t i = 0; i < ListQueryMapper::BRIDGE_MAX_BATCH_SIZE && it != wanted.end(); ++i, ++it) {
+            page.push_back(*it);
+        }
+        for (const UserInfo& user : listContextUsers(contextId, ListQueryMapper::pageOfIds("#userId", page)).readItems) {
+            keys.emplace(user.user.userId, user.user.pubKey);
+        }
+    }
+    return keys;
+}
+
 void ConnectionImpl::setUserVerifier(std::shared_ptr<UserVerifierInterface> verifier) {
     std::unique_lock lock(_mutex);
     _userVerifier = std::make_shared<UserVerifier>(verifier);
@@ -258,18 +277,7 @@ void ConnectionImpl::useKeyContinuity() {
     auto verifier = std::make_shared<KeyContinuityVerifier>(
         [this](const std::string& contextId) { return getMyUserId(contextId); },
         [this](const std::string& contextId, const std::vector<std::string>& userIds) {
-            std::map<std::string, std::string> keys;
-            for (std::size_t offset = 0; offset < userIds.size(); offset += ContainerBaseApi::BRIDGE_MAX_BATCH_SIZE) {
-                const std::vector<std::string> ids(
-                    userIds.begin() + offset,
-                    userIds.begin() + std::min(offset + ContainerBaseApi::BRIDGE_MAX_BATCH_SIZE, userIds.size())
-                );
-                for (const UserInfo& user :
-                     listContextUsers(contextId, ContainerBaseApi::pageOfIds("#userId", ids)).readItems) {
-                    keys[user.user.userId] = user.user.pubKey;
-                }
-            }
-            return keys;
+            return listedPubKeys(contextId, userIds);
         }
     );
     std::unique_lock lock(_mutex);
