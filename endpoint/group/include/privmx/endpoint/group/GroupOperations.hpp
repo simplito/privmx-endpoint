@@ -201,9 +201,9 @@ private:
         const std::string& self
     );
 
-    // The verified read a plan climbs. An unseated one is refused, at the point of the plan where the climb would be:
-    // a group without a key tree, one with a tree this client does not support, or a caller without a seat.
-    static const VerifiedGroup& planOn(const GroupRead& read);
+    // An unseated read is refused here, at the point of the plan where the climb would be: a group without a key
+    // tree, one with a tree this client does not support, or a caller without a seat.
+    static const VerifiedGroup& requireVerified(const GroupRead& read);
 
     // One leaf per user id, sorted by it; a manager listed as a user too gets one leaf, not two. Throws
     // InvalidParamsException when one id is listed with two different keys.

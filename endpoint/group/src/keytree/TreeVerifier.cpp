@@ -54,7 +54,7 @@ std::set<std::string> TreeVerifier::asSet(const std::vector<std::string>& values
 
 GroupRules TreeVerifier::servedRules(const server::GroupInfo& group) {
     try {
-        return TreeCommits::rules(group.policy, group.creator);
+        return TreeCommits::parseRules(group.policy, group.creator);
     } catch (const std::exception&) { throw GroupDataIntegrityException("the served policy does not parse"); }
 }
 
@@ -67,7 +67,7 @@ bool TreeVerifier::describes(const CommitStatement& latest, const server::GroupI
 }
 
 bool TreeVerifier::inItsContext(const server::GroupInfo& group) {
-    return group.resourceId.has_value() && TreeCommits::groupId(group.contextId, group.resourceId.value()) == group.id;
+    return group.resourceId.has_value() && TreeCommits::deriveGroupId(group.contextId, group.resourceId.value()) == group.id;
 }
 
 std::string TreeVerifier::verifiedKey(
@@ -161,7 +161,7 @@ bool TreeVerifier::checkStatements(const std::vector<Claim>& claims, const Envir
             // and the bridge derives the id from it. Never the served resourceId, or one group's genesis passes as
             // another's.
             const bool namesGroup = statement.seq == 1 ?
-                TreeCommits::groupId(*claim.contextId, statement.groupId) == *claim.groupId :
+                TreeCommits::deriveGroupId(*claim.contextId, statement.groupId) == *claim.groupId :
                 statement.groupId == *claim.groupId;
             bool genuine = namesGroup && !statement.groupId.empty() && statement.treeVersion == TreeMath::TREE_VERSION;
             try {
@@ -351,7 +351,7 @@ TreeVerifier::Step TreeVerifier::step(
             throw GroupDataIntegrityException("a create or policy statement without its policy");
         }
         try {
-            next = TreeCommits::rules(statement.policy.value(), create ? statement.committer : head.rules.creator);
+            next = TreeCommits::parseRules(statement.policy.value(), create ? statement.committer : head.rules.creator);
         } catch (const std::invalid_argument& e) { throw GroupDataIntegrityException(e.what()); }
         if (next->hash != statement.policyHash) {
             throw GroupDataIntegrityException("a policy that does not hash to the policyHash signed");
@@ -599,7 +599,7 @@ bool TreeVerifier::storeIfPinned(
         }
         moved = movedLocked(groupId, before, stored, raised);
     }
-    notify(moved);
+    notifyPinsMoved(moved);
     return true;
 }
 
@@ -638,7 +638,7 @@ std::optional<bool> TreeVerifier::movedLocked(
     return major;
 }
 
-void TreeVerifier::notify(std::optional<bool> major) {
+void TreeVerifier::notifyPinsMoved(std::optional<bool> major) {
     if (major.has_value() && _onPinsMoved) {
         _onPinsMoved(major.value());
     }
@@ -693,7 +693,7 @@ TreeVerifier::Pin TreeVerifier::checkedHint(
         moved = movedLocked(groupId, before, it->second, false);
         now = checked;
     }
-    notify(moved);
+    notifyPinsMoved(moved);
     return now;
 }
 
@@ -797,7 +797,7 @@ void TreeVerifier::pinCommitted(
         }
         moved = movedLocked(groupId, before, stored, raised);
     }
-    notify(moved);
+    notifyPinsMoved(moved);
 }
 
 void TreeVerifier::assertSeatsMatchRoster(
@@ -1023,7 +1023,7 @@ void TreeVerifier::refusedAsLostRace(const std::string& groupId, std::uint64_t s
         stored.refusedSeq = std::max(stored.refusedSeq, seq);
         moved = movedLocked(groupId, before, stored, false);
     }
-    notify(moved);
+    notifyPinsMoved(moved);
 }
 
 void TreeVerifier::assertMaySignAt(const std::string& groupId, std::uint64_t seq) {

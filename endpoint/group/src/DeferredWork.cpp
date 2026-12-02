@@ -54,7 +54,7 @@ void DeferredWork::scheduleSelfUpdate(
     bool healsFirst,
     int attempts
 ) {
-    const auto session = _deps.sessions.of(groupId);
+    const auto session = _deps.sessions.getOrCreate(groupId);
     std::lock_guard<std::mutex> lock(session->mutex);
     if (session->selfUpdate.has_value()) {
         return;
@@ -124,7 +124,7 @@ void DeferredWork::dropAll() {
 }
 
 void DeferredWork::checkLadderAt(const std::string& groupId, const std::string& contextId, std::uint32_t at) {
-    const auto cache = _deps.sessions.of(groupId)->treeKeys();
+    const auto cache = _deps.sessions.getOrCreate(groupId)->treeKeys();
     server::GroupGetKeyArchiveResult raw;
     // The rungs at `at` as served, and the floor (never lower than one seen before) nothing is repaired below.
     const auto unopened = [&]() {
@@ -202,7 +202,7 @@ void DeferredWork::checkLadderAt(const std::string& groupId, const std::string& 
     }
 }
 
-void DeferredWork::run(const std::string& groupId, const std::function<void()>& selfUpdate) {
+void DeferredWork::runDue(const std::string& groupId, const std::function<void()>& selfUpdate) {
     const auto now = std::chrono::steady_clock::now();
     std::vector<PendingLadderCheck> checks;
     std::optional<PendingSelfUpdate> update;

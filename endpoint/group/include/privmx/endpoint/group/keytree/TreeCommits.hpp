@@ -89,12 +89,12 @@ public:
     // Each list deduplicated and sorted bytewise first.
     static std::string rosterHash(std::vector<std::string> users, std::vector<std::string> managers);
 
-    // A group's id, as the bridge derives it at creation: lowercase hex of
-    // `H("pmx-group-id\0" || lp(contextId) || lp(resourceId))`. It ties the id to the resourceId the creator signs
-    // at seq 1, so that statement cannot be served as another group's.
-    static std::string groupId(const std::string& contextId, const std::string& resourceId);
-    // `hex(H("pmx-space-id\0" || lp(contextId) || lp(resourceId)))`: a Space's id, as the Bridge derives it.
-    static std::string spaceId(const std::string& contextId, const std::string& resourceId);
+    // Lowercase hex of `H("pmx-group-id\0" || lp(contextId) || lp(resourceId))`, as the bridge derives it at
+    // creation. It ties the id to the resourceId the creator signs at seq 1, so that statement cannot be served
+    // as another group's.
+    static std::string deriveGroupId(const std::string& contextId, const std::string& resourceId);
+    // `hex(H("pmx-space-id\0" || lp(contextId) || lp(resourceId)))`, as the Bridge derives it.
+    static std::string deriveSpaceId(const std::string& contextId, const std::string& resourceId);
 
     static std::string signedBytes(const CommitStatement& statement);
 
@@ -132,11 +132,11 @@ public:
     // The fields of a rules object, in hash order.
     static const std::vector<std::string>& ruleFields();
 
-    // `GroupRules` of a rules object and its creator, with `hash` = `H("pmx-group-rules-v1\0" || lp(creator)
-    // || lp(field)* in `ruleFields` order)`. Strict: an object with exactly those eight fields, each "managers",
-    // "members" or "nobody"; anything else throws std::invalid_argument. Defaults are the signer's to fill,
-    // so such an object is never signed and, served, is an integrity error.
-    static GroupRules rules(const Poco::Dynamic::Var& policy, const std::string& creator);
+    // `hash` = `H("pmx-group-rules-v1\0" || lp(creator) || lp(field)* in `ruleFields` order)`. Strict: an object
+    // with exactly those eight fields, each "managers", "members" or "nobody"; anything else throws
+    // std::invalid_argument. Defaults are the signer's to fill, so such an object is never signed and, served, is
+    // an integrity error.
+    static GroupRules parseRules(const Poco::Dynamic::Var& policy, const std::string& creator);
 
     // The member of `rules` a field of `ruleFields` names. Throws std::invalid_argument on another name.
     static std::string& ruleOf(GroupRules& rules, const std::string& field);

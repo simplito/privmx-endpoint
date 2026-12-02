@@ -165,7 +165,7 @@ void GroupMetadata::runPolicyCarry(const std::string& groupId, const PendingCarr
     const bool done = carryMetadataForward(
         groupId, CarryScope::Policy, false, carry.prior, carry.publicPlane, carry.privatePlane
     );
-    const auto session = deps.sessions.of(groupId);
+    const auto session = deps.sessions.getOrCreate(groupId);
     std::lock_guard<std::mutex> lock(session->mutex);
     if (done) {
         session->pendingCarry.reset();

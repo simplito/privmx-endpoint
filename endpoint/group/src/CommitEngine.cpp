@@ -102,7 +102,7 @@ std::optional<GroupRead> CommitEngine::readForCommit(
         if (refuseUnverified) {
             refuseUnverified();
         }
-        return read; // planning on it refuses it (`planOn`)
+        return read; // planning on it refuses it (`requireVerified`)
     }
     switch (settle(model.groupId, op, mayCompleteOther)) {
     case Settled::Done:
@@ -138,7 +138,7 @@ void CommitEngine::chainTo(keytree::CommitStatement& statement, const VerifiedGr
 }
 
 void CommitEngine::forgetUnresolved(const std::string& groupId, const std::string& digest) const {
-    const auto session = deps.sessions.of(groupId);
+    const auto session = deps.sessions.getOrCreate(groupId);
     std::lock_guard<std::mutex> lock(session->mutex);
     if (session->unresolved.has_value() && session->unresolved->digest == digest) {
         session->unresolved.reset();
@@ -150,7 +150,7 @@ void CommitEngine::submit(
     const keytree::CommitStatement& statement,
     UnresolvedCommit commit
 ) const {
-    const auto session = deps.sessions.of(groupId);
+    const auto session = deps.sessions.getOrCreate(groupId);
     std::unique_lock<std::mutex> lock(session->commitMutex);
     commit.digest = keytree::TreeCommits::digest(statement);
     commit.seq = statement.seq;
@@ -200,7 +200,7 @@ void CommitEngine::complete(const std::string& groupId, const UnresolvedCommit& 
 }
 
 Settled CommitEngine::settle(const std::string& groupId, const std::string& op, bool mayCompleteOther) const {
-    const auto session = deps.sessions.of(groupId);
+    const auto session = deps.sessions.getOrCreate(groupId);
     std::optional<UnresolvedCommit> first;
     {
         std::lock_guard<std::mutex> lock(session->mutex);

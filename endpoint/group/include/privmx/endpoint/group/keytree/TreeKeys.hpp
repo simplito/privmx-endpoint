@@ -176,7 +176,7 @@ private:
             if (std::find(above.begin(), above.end(), edge.parentIndex) == above.end()) {
                 continue;
             }
-            const TreeNodeState* parent = state.record(edge.parentIndex);
+            const TreeNodeState* parent = state.findRecord(edge.parentIndex);
             if (parent != nullptr && parent->publicKey.has_value() && parent->generation == edge.parentGeneration) {
                 return &edge;
             }

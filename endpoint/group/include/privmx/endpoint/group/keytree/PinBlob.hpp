@@ -74,24 +74,23 @@ private:
     static constexpr std::uint8_t NODES = 2;
     // 4 (`forked`) and 8 (roster rules) were flags of earlier layouts: not reused.
 
-    // A counter below zero (no pin yet) written as 0.
-    static std::uint64_t counter(std::int64_t value);
+    // A counter below zero (no pin yet) goes out as 0.
+    static std::uint64_t toWireCounter(std::int64_t value);
     // Throws std::out_of_range on a counter the wire holds but an std::int64_t cannot.
-    static std::int64_t signedCounter(std::uint64_t value);
+    static std::int64_t fromWireCounter(std::uint64_t value);
 
     static void putSet(std::string& out, const std::set<std::string>& values);
     static std::set<std::string> readSet(core::bigendian::Reader& in);
 
-    // One `record` of the format above. `full` sets both flag bits and appends the roster and the generations.
-    static std::string record(
+    // `full` sets both flag bits and appends the roster and the generations.
+    static std::string encodeRecord(
         const std::string& groupId,
         const TreeVerifier::Pin& pin,
         const Planes& planes,
         bool full
     );
 
-    // The group's pin, or null when the map holds none.
-    static const TreeVerifier::Pin* find(
+    static const TreeVerifier::Pin* findPin(
         const std::map<std::string, TreeVerifier::Pin>& pins,
         const std::string& groupId
     );

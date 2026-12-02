@@ -116,9 +116,8 @@ private:
 // only once nothing is left in it and no call holds it: commit state and pending work outlive the keys and the group.
 class GroupSessions {
 public:
-    // Created on first use, never null. Only where something is stored: a lookup on an id off the wire uses `find`.
-    std::shared_ptr<GroupSession> of(const std::string& groupId);
-    // The group's session, or null; never creates one.
+    // Only where something is stored: a lookup on an id off the wire uses `find`.
+    std::shared_ptr<GroupSession> getOrCreate(const std::string& groupId);
     std::shared_ptr<GroupSession> find(const std::string& groupId);
 
     // A deleted id may come back as another group, whose epochs share the numbers but not the keys: every key of

@@ -38,7 +38,7 @@ void GroupSession::dropKeys(bool keepEpochKeys) {
     }
 }
 
-std::shared_ptr<GroupSession> GroupSessions::of(const std::string& groupId) {
+std::shared_ptr<GroupSession> GroupSessions::getOrCreate(const std::string& groupId) {
     std::lock_guard<std::mutex> lock(_mutex);
     auto& session = _sessions[groupId];
     if (!session) {

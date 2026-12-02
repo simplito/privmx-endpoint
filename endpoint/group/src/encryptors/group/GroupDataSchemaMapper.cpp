@@ -32,7 +32,7 @@ void GroupDataSchemaMapper::assertWrittenByMember(
     const bool asRead = prior.has_value() && readBefore != nullptr && sameEntry(entry, *readBefore);
     keytree::GroupRules rules;
     try {
-        rules = asRead ? prior->rules : keytree::TreeCommits::rules(groupInfo.policy, groupInfo.creator);
+        rules = asRead ? prior->rules : keytree::TreeCommits::parseRules(groupInfo.policy, groupInfo.creator);
     } catch (const std::invalid_argument&) { throw GroupMembershipMismatchException(); }
     const std::vector<std::string>& users = asRead ? prior->users : groupInfo.users;
     const std::vector<std::string>& managers = asRead ? prior->managers : groupInfo.managers;
@@ -290,7 +290,7 @@ dynamic::MembershipBlock GroupDataSchemaMapper::buildMembershipBlock(
 
 GroupRules GroupDataSchemaMapper::toLibRules(const Poco::Dynamic::Var& policy, const std::string& creator) {
     try {
-        const keytree::GroupRules rules = keytree::TreeCommits::rules(policy, creator);
+        const keytree::GroupRules rules = keytree::TreeCommits::parseRules(policy, creator);
         return GroupRules{
             .addMembers = rules.addMembers,
             .removeMembers = rules.removeMembers,
@@ -306,7 +306,7 @@ GroupRules GroupDataSchemaMapper::toLibRules(const Poco::Dynamic::Var& policy, c
 
 keytree::GroupRules GroupDataSchemaMapper::rulesOf(const server::GroupInfo& group) {
     try {
-        return keytree::TreeCommits::rules(group.policy, group.creator);
+        return keytree::TreeCommits::parseRules(group.policy, group.creator);
     } catch (const std::invalid_argument&) { throw GroupDataIntegrityException("the group's policy does not parse"); }
 }
 
@@ -392,7 +392,7 @@ core::DataIntegrityObject GroupDataSchemaMapper::assertDataIntegrity(const serve
     // The served context and resourceId only count as what the id was derived from.
     if (dio.contextId != groupInfo.contextId ||
         dio.resourceId != groupInfo.resourceId.value_or("") ||
-        keytree::TreeCommits::groupId(dio.contextId, dio.resourceId) != groupInfo.id) {
+        keytree::TreeCommits::deriveGroupId(dio.contextId, dio.resourceId) != groupInfo.id) {
         throw GroupDataIntegrityException();
     }
     std::lock_guard lock(_pinMutex);

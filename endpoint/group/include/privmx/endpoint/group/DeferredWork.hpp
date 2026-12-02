@@ -72,10 +72,10 @@ public:
     // The epoch's rungs are known good (this client just checked and committed them).
     void markLadderChecked(const std::string& groupId, std::uint32_t epoch);
 
-    // Runs the group's due ladder checks, then its due self-update (`selfUpdate`); one lost to a concurrent commit
+    // The ladder checks first, then the self-update; one lost to a concurrent commit
     // (`isRetryableCommitRejection`) is recorded again, up to MAX_SELF_UPDATE_ATTEMPTS in all. Best-effort: failures
     // are logged, never thrown.
-    void run(const std::string& groupId, const std::function<void()>& selfUpdate);
+    void runDue(const std::string& groupId, const std::function<void()>& selfUpdate);
 
     // On connect: which epochs were checked follows the key cache, which is session state.
     void forgetChecked();

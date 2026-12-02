@@ -83,7 +83,7 @@ void requireRole(const std::string& role) {
 } // namespace
 
 std::string GroupApiImpl::deriveSpaceId(const std::string& contextId, const core::Buffer& idSeed) {
-    return keytree::TreeCommits::spaceId(contextId, resourceIdOfSeed(idSeed));
+    return keytree::TreeCommits::deriveSpaceId(contextId, resourceIdOfSeed(idSeed));
 }
 
 // -- reading the Space and its key -----------------------------------------------------------------------
@@ -1147,7 +1147,7 @@ std::string GroupApiImpl::createSpace(
     const std::string resourceId = idSeed.has_value() ? resourceIdOfSeed(idSeed.value()) :
                                                         core::EndpointUtils::generateId();
     // Known before the request: every wrap is signed for this Space and no other.
-    const std::string spaceId = keytree::TreeCommits::spaceId(contextId, resourceId);
+    const std::string spaceId = keytree::TreeCommits::deriveSpaceId(contextId, resourceId);
     const std::string spaceKey = privmx::crypto::Crypto::randomBytes(32);
 
     model.contextId = contextId;

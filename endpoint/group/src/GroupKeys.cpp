@@ -51,7 +51,7 @@ privmx::crypto::PrivateKey GroupKeys::resolveGroupPrivKey(
     const VerifiedGroup* verified = reuse ? seatedRead :
                                             (fresh->verified.has_value() ? &fresh->verified.value() : nullptr);
     const server::GroupInfo& group = reuse ? **seatedRead : fresh->group();
-    const auto session = deps.sessions.of(groupId); // after the read: the bridge serves the group
+    const auto session = deps.sessions.getOrCreate(groupId); // after the read: the bridge serves the group
 
     const int64_t currentEpoch = group.keyVersion;
     const auto cache = with != nullptr ? with->cache : session->treeKeys();
@@ -136,7 +136,7 @@ keytree::ResolveResult GroupKeys::resolveDescending(
             resolved.descent == keytree::DescentFailure::EraBoundary;
     };
     const std::uint32_t current = keytree::GroupKeyResolver::epochOf(group->keyVersion);
-    const std::uint32_t floor = deps.sessions.of(group->id)->treeKeys()->raiseFloor(
+    const std::uint32_t floor = deps.sessions.getOrCreate(group->id)->treeKeys()->raiseFloor(
         keytree::GroupKeyResolver::ladderFloor(group->eraFloor.value_or(1), group->keyVersion)
     );
     // Below the floor the descent ends at the floor whatever was fetched, so the path goes no lower.
@@ -194,7 +194,7 @@ server::GroupGetKeyArchiveResult GroupKeys::fetchKeyArchive(
         served = page.rungs.size();
     }
     // Remembered no higher than the verified epoch: an epoch the archive names past it is only the bridge's word.
-    deps.sessions.of(group->id)->treeKeys()->raiseFloor(
+    deps.sessions.getOrCreate(group->id)->treeKeys()->raiseFloor(
         std::min(
             keytree::GroupKeyResolver::ladderFloor(
                 archive.eraFloor, keytree::GroupKeyResolver::newestEpoch(group, archive)
@@ -389,7 +389,7 @@ core::DecryptedEncKeyV2 GroupKeys::encKeyById(
         throw core::EncryptionKeyValidationException("Group key " + keyId + " is served without its epoch");
     }
     const std::int64_t epoch = routeEpoch.value();
-    const auto session = deps.sessions.of(groupId);
+    const auto session = deps.sessions.getOrCreate(groupId);
     session->envelopeKeyEpochs.set(keyId, epoch);
     session->envelopeKeys.set(keyId, found);
     if (epochOut != nullptr) {
@@ -425,7 +425,7 @@ privmx::crypto::PrivateKey GroupKeys::grantKeyForPubKey(
         if (entry.keyVersion >= 1 && privmx::crypto::PublicKey::fromBase58DER(entry.groupPubKey) == target) {
             const privmx::crypto::PrivateKey key = resolveGroupPrivKey(groupId, entry.keyVersion, nullptr, nullptr);
             if (key.getPublicKey() == target) {
-                deps.sessions.of(groupId)->envelopeGrantEpochs.set(groupPubKeyBase58, entry.keyVersion);
+                deps.sessions.getOrCreate(groupId)->envelopeGrantEpochs.set(groupPubKeyBase58, entry.keyVersion);
                 if (epochOut != nullptr) {
                     *epochOut = entry.keyVersion;
                 }

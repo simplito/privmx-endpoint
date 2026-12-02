@@ -307,7 +307,7 @@ private:
     // rules.
     static bool describes(const CommitStatement& latest, const server::GroupInfo& group);
 
-    // The id is `TreeCommits::groupId(contextId, resourceId)`: the only thing that authenticates the served context,
+    // The id is `TreeCommits::deriveGroupId(contextId, resourceId)`: the only thing that authenticates the served context,
     // which the UserVerifier, the pins and every later check run in.
     static bool inItsContext(const server::GroupInfo& group);
 
@@ -449,8 +449,8 @@ private:
         const Pin& after,
         bool generationsRaised
     );
-    // Calls the `onPinsMoved` callback; never under `_mutex`.
-    void notify(std::optional<bool> major);
+    // Never under `_mutex`.
+    void notifyPinsMoved(std::optional<bool> major);
 
     // `stored` moved to `latest` and the roster and rules it signed; under `_mutex`. Generations are the caller's.
     static void storeLocked(

@@ -151,7 +151,7 @@ std::string GroupApiImpl::resourceIdOfSeed(const core::Buffer& idSeed) {
 }
 
 std::string GroupApiImpl::deriveGroupId(const std::string& contextId, const core::Buffer& idSeed) {
-    return keytree::TreeCommits::groupId(contextId, resourceIdOfSeed(idSeed));
+    return keytree::TreeCommits::deriveGroupId(contextId, resourceIdOfSeed(idSeed));
 }
 
 std::vector<GroupResult> GroupApiImpl::getGroups(const std::vector<std::string>& groupIds) {
@@ -375,7 +375,7 @@ void GroupApiImpl::runDueWork(const std::string& groupId) {
     if (_dueWorkOff) {
         return;
     }
-    _deferred.run(groupId, [&] { selfUpdate(groupId); });
+    _deferred.runDue(groupId, [&] { selfUpdate(groupId); });
     savePinsIfDue();
 }
 

@@ -110,7 +110,7 @@ CommitStatement removalStatement() {
     statement.committerSeat = 0;
     statement.path = {StatementNode{3, 2, "pk3", std::string(32, '\x11')}};
     statement.removed = {"bob"};
-    statement.policyHash = TreeCommits::rules(policyOf({}), "alice").hash;
+    statement.policyHash = TreeCommits::parseRules(policyOf({}), "alice").hash;
     return statement;
 }
 
@@ -207,8 +207,8 @@ TEST(TreeCommitsHashes, ARosterHashesSortedAndDeduplicated) {
 
 TEST(TreeCommitsHashes, SECURITY_AGroupIdFollowsFromItsContextAndResourceId) {
     // The bridge's CommitStatement.test.ts holds the same vector: a genesis statement passes only for this id.
-    EXPECT_EQ(TreeCommits::groupId("ctx", "res"), "c05bb98afb4dd712d19bfc4c42f84cf213274a8345b6c2d55d3cf941c2fea17f");
-    EXPECT_NE(TreeCommits::groupId("ctxr", "es"), TreeCommits::groupId("ctx", "res"));
+    EXPECT_EQ(TreeCommits::deriveGroupId("ctx", "res"), "c05bb98afb4dd712d19bfc4c42f84cf213274a8345b6c2d55d3cf941c2fea17f");
+    EXPECT_NE(TreeCommits::deriveGroupId("ctxr", "es"), TreeCommits::deriveGroupId("ctx", "res"));
 }
 
 TEST(TreeCommitsHashes, EveryRecordFieldIsInTheHash) {
@@ -271,7 +271,7 @@ TEST(TreeCommitsPolicy, RulesHashToTheSharedVectors) {
     for (std::size_t i = 0; i < all->size(); ++i) {
         const auto vector = all->getObject(static_cast<unsigned>(i));
         EXPECT_EQ(
-            hex(TreeCommits::rules(vector->get("policy"), vector->getValue<std::string>("creator")).hash),
+            hex(TreeCommits::parseRules(vector->get("policy"), vector->getValue<std::string>("creator")).hash),
             vector->getValue<std::string>("expectedHex")
         ) << i;
     }
@@ -302,7 +302,7 @@ TEST(TreeCommitsPolicy, RulesHashToFixedVectors) {
               "alice",
               "d26b3e99e468c2804c518e460ebf2d0b17cdc516b4c0c2cfd43ec722a5aa2100"},
          }) {
-        EXPECT_EQ(hex(TreeCommits::rules(policyOf(rules), creator).hash), expected) << creator;
+        EXPECT_EQ(hex(TreeCommits::parseRules(policyOf(rules), creator).hash), expected) << creator;
     }
 }
 
@@ -311,34 +311,34 @@ TEST(TreeCommitsPolicy, SECURITY_RulesOutsideTheContractAreRefused) {
     const auto invalid = vectors()->getArray("invalidRules");
     ASSERT_EQ(invalid->size(), 10u);
     for (std::size_t i = 0; i < invalid->size(); ++i) {
-        EXPECT_THROW(TreeCommits::rules(invalid->get(static_cast<unsigned>(i)), "alice"), std::invalid_argument) << i;
+        EXPECT_THROW(TreeCommits::parseRules(invalid->get(static_cast<unsigned>(i)), "alice"), std::invalid_argument) << i;
     }
-    EXPECT_THROW(TreeCommits::rules(Poco::Dynamic::Var(), "alice"), std::invalid_argument) << "no rules at all";
-    EXPECT_THROW(TreeCommits::rules(Poco::Dynamic::Var(5), "alice"), std::invalid_argument);
+    EXPECT_THROW(TreeCommits::parseRules(Poco::Dynamic::Var(), "alice"), std::invalid_argument) << "no rules at all";
+    EXPECT_THROW(TreeCommits::parseRules(Poco::Dynamic::Var(5), "alice"), std::invalid_argument);
     for (const std::string& field : TreeCommits::ruleFields()) {
         for (const std::string value : {"managers", "members", "nobody"}) {
-            EXPECT_NO_THROW(TreeCommits::rules(policyOf({{field, value}}), "alice")) << field << " " << value;
+            EXPECT_NO_THROW(TreeCommits::parseRules(policyOf({{field, value}}), "alice")) << field << " " << value;
         }
         for (const std::string value : {"manager", "user", "owner", "all", "none", "managers,members", ""}) {
-            EXPECT_THROW(TreeCommits::rules(policyOf({{field, value}}), "alice"), std::invalid_argument)
+            EXPECT_THROW(TreeCommits::parseRules(policyOf({{field, value}}), "alice"), std::invalid_argument)
                 << field << " '" << value << "'";
         }
     }
     for (const std::string field : {"manage", "history", "trimHistory", "update", "rotateKeys"}) {
-        EXPECT_THROW(TreeCommits::rules(policyOf({{field, "managers"}}), "alice"), std::invalid_argument) << field;
+        EXPECT_THROW(TreeCommits::parseRules(policyOf({{field, "managers"}}), "alice"), std::invalid_argument) << field;
     }
 }
 
 TEST(TreeCommitsPolicy, EveryRuleAndTheCreatorAreSigned) {
-    GroupRules base = TreeCommits::rules(policyOf({}), "alice");
+    GroupRules base = TreeCommits::parseRules(policyOf({}), "alice");
     EXPECT_EQ(base.creator, "alice");
     std::set<std::string> hashes{base.hash};
     for (const std::string& field : TreeCommits::ruleFields()) {
         EXPECT_EQ(TreeCommits::ruleOf(base, field), "managers") << field;
-        const GroupRules one = TreeCommits::rules(policyOf({{field, "nobody"}}), "alice");
+        const GroupRules one = TreeCommits::parseRules(policyOf({{field, "nobody"}}), "alice");
         EXPECT_TRUE(hashes.insert(one.hash).second) << field;
     }
-    EXPECT_TRUE(hashes.insert(TreeCommits::rules(policyOf({}), "bob").hash).second) << "the creator";
+    EXPECT_TRUE(hashes.insert(TreeCommits::parseRules(policyOf({}), "bob").hash).second) << "the creator";
 }
 
 TEST(TreeCommitsPolicy, RulesAreEvaluatedOnTheRole) {
@@ -373,7 +373,7 @@ TEST(TreeCommitsPolicy, SECURITY_ThePermissionTable) {
         if (!field.empty()) {
             rules[field] = value;
         }
-        return TreeCommits::permits(TreeCommits::rules(policyOf(rules), "carol"), s, users, managers);
+        return TreeCommits::permits(TreeCommits::parseRules(policyOf(rules), "carol"), s, users, managers);
     };
     // The rule `s` needs, by `committer`: allowed when only it is open, refused when only it is closed.
     const auto needs = [&](CommitStatement s, const std::string& field) {
@@ -426,7 +426,7 @@ TEST(TreeCommitsPolicy, SECURITY_ThePermissionTable) {
 }
 
 TEST(TreeCommitsPolicy, SECURITY_AGroupWithManagersKeepsOne) {
-    const auto rules = TreeCommits::rules(policyOf({}), "carol");
+    const auto rules = TreeCommits::parseRules(policyOf({}), "carol");
     const std::set<std::string> users{"bob"};
     CommitStatement removal = removalStatement(); // alice removes
     removal.removed = {"dave", "erin"};
@@ -448,14 +448,14 @@ TEST(TreeCommitsPolicy, SECURITY_AGroupWithManagersKeepsOne) {
     CommitStatement plain = removalStatement();
     plain.removed = {"bob"};
     EXPECT_TRUE(
-        TreeCommits::permits(TreeCommits::rules(policyOf({{"removeMembers", "members"}}), "x"), plain, {"alice", "bob"}, {})
+        TreeCommits::permits(TreeCommits::parseRules(policyOf({{"removeMembers", "members"}}), "x"), plain, {"alice", "bob"}, {})
     );
 }
 
 TEST(TreeCommitsPolicy, AnOpWithoutARowIsNotPermitted) {
     CommitStatement statement = removalStatement();
     statement.op = static_cast<CommitOp>(9);
-    const GroupRules open = TreeCommits::rules(policyOf({{"addMembers", "members"}, {"removeMembers", "members"}}), "alice");
+    const GroupRules open = TreeCommits::parseRules(policyOf({{"addMembers", "members"}, {"removeMembers", "members"}}), "alice");
     EXPECT_FALSE(TreeCommits::permits(open, statement, {"alice"}, {"alice"}));
     EXPECT_TRUE(TreeCommits::deltasProblem(statement, {"alice"}, {}).has_value());
 }
@@ -554,7 +554,7 @@ TEST(TreeCommitsStatement, RoundTripsThroughTheWire) {
     change.removed.clear();
     change.path.clear();
     change.policy = policyOf({{"addMembers", "members"}});
-    change.policyHash = TreeCommits::rules(change.policy.value(), "alice").hash;
+    change.policyHash = TreeCommits::parseRules(change.policy.value(), "alice").hash;
     TreeCommits::sign(change, PrivateKey::generateRandom());
     const server::GroupTreeCommit changeWire = TreeCommits::toWire(change);
     EXPECT_EQ(changeWire.op, "policy");
@@ -562,7 +562,7 @@ TEST(TreeCommitsStatement, RoundTripsThroughTheWire) {
     EXPECT_EQ(changeBack.op, CommitOp::Policy);
     EXPECT_EQ(TreeCommits::digest(changeBack), TreeCommits::digest(change));
     ASSERT_TRUE(changeBack.policy.has_value());
-    EXPECT_EQ(TreeCommits::rules(changeBack.policy.value(), "alice").hash, change.policyHash);
+    EXPECT_EQ(TreeCommits::parseRules(changeBack.policy.value(), "alice").hash, change.policyHash);
 }
 
 TEST(TreeCommitsStatement, RefusesWhatDoesNotDecode) {

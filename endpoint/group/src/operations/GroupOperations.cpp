@@ -47,7 +47,7 @@ std::uint32_t GroupOperations::rotationFloorOf(
 
 keytree::GroupRules GroupOperations::requestedRules(const Poco::Dynamic::Var& policy, const std::string& creator) {
     try {
-        return keytree::TreeCommits::rules(policy, creator);
+        return keytree::TreeCommits::parseRules(policy, creator);
     } catch (const std::invalid_argument& e) { throw core::InvalidParamsException(e.what()); }
 }
 
@@ -130,7 +130,7 @@ std::optional<PendingCarry> GroupOperations::narrowing(
     return carry;
 }
 
-const VerifiedGroup& GroupOperations::planOn(const GroupRead& read) {
+const VerifiedGroup& GroupOperations::requireVerified(const GroupRead& read) {
     if (read.verified.has_value()) {
         return read.verified.value();
     }
@@ -393,7 +393,7 @@ std::string GroupOperations::create(
 
     auto result = deps.serverApi.groupCreate(model);
     // The bridge derives the id from the signed resourceId; any other id is not the group this statement created.
-    if (result.groupId != keytree::TreeCommits::groupId(contextId, ctx.resourceId)) {
+    if (result.groupId != keytree::TreeCommits::deriveGroupId(contextId, ctx.resourceId)) {
         throw GroupDataIntegrityException("the new group's id does not follow from its resourceId");
     }
     deps.treeVerifier.pinCommitted(
@@ -401,7 +401,7 @@ std::string GroupOperations::create(
         core::EndpointUtils::usersWithPubKeyToIds(managers), rules
     );
     deps.facade.savePins(); // an own commit is in the store before the call returns
-    const auto cache = deps.sessions.of(result.groupId)->treeKeys();
+    const auto cache = deps.sessions.getOrCreate(result.groupId)->treeKeys();
     cache->putGrantKey(1, plan.grantKey);
     return result.groupId;
 }
@@ -458,8 +458,8 @@ void GroupOperations::add(const std::string& groupId, const std::vector<GroupMem
     }
 
     // Handle for the whole operation
-    const auto cache = deps.sessions.of(groupId)->treeKeys();
-    const VerifiedGroup& verified = planOn(read);
+    const auto cache = deps.sessions.getOrCreate(groupId)->treeKeys();
+    const VerifiedGroup& verified = requireVerified(read);
     const keytree::TreeGroupState state = climbForPlanning(verified, cache);
     // The bridge's seat numbers index the plan's arrays: each must be a free seat of the tree the newcomers grow (H2).
     const auto seatLimit = static_cast<std::int64_t>(state.numLeaves) + static_cast<std::int64_t>(newMembers.size());
@@ -678,8 +678,8 @@ std::optional<bool> GroupOperations::remove(
     const int64_t newEpoch = currentEpoch + 1;
     const int64_t newRosterVersion = currentGroup.rosterVersion + 1;
 
-    const auto cache = deps.sessions.of(groupId)->treeKeys();
-    const VerifiedGroup& verified = planOn(read);
+    const auto cache = deps.sessions.getOrCreate(groupId)->treeKeys();
+    const VerifiedGroup& verified = requireVerified(read);
     const keytree::TreeGroupState state = climbForPlanning(verified, cache, &userIds);
     // Without the current grant key (a broken climb and nothing cached) the removal still goes through, and the
     // epochs before it become unreachable. A malicious bridge can force this by garbling edges (edges are not in
@@ -818,7 +818,7 @@ std::function<void()> GroupOperations::landedEpoch(
         const std::string& groupId = statement.groupId;
         treeVerifier.pinCommitted(groupId, contextId, statement, users, managers, rules);
         // Looked up now, not when planned: `settle` may run this long after, with the group's cache replaced meanwhile.
-        const auto session = sessions.of(groupId);
+        const auto session = sessions.getOrCreate(groupId);
         session->treeKeys()->putGrantKey(static_cast<std::uint32_t>(statement.keyVersion), grantKey);
         // Minted here and accepted at exactly this epoch (the CAS), so it is the epoch's published key: the metadata
         // refresh that follows opens it without a read.
@@ -848,8 +848,8 @@ bool GroupOperations::rotate(const std::string& groupId, PriorRole& prior) const
 
     // Unlike a removal, a rotation never abandons history: the point is a new key for the same members, and the
     // climb (a verified root key and the current grant key) is what the rungs down to the old epochs are made from.
-    const auto cache = deps.sessions.of(groupId)->treeKeys();
-    const VerifiedGroup& verified = planOn(read);
+    const auto cache = deps.sessions.getOrCreate(groupId)->treeKeys();
+    const VerifiedGroup& verified = requireVerified(read);
     const keytree::TreeGroupState state = climbForPlanning(verified, cache);
     const auto currentGrantKey = cache->getGrantKey(keytree::GroupKeyResolver::epochOf(currentEpoch));
     if (!currentGrantKey.has_value() ||
@@ -924,7 +924,7 @@ bool GroupOperations::selfUpdate(
     std::pair<std::vector<std::string>, std::vector<std::string>> roster;
     // What the plan climbs over: the group's shared cache, or the renewal's call-local one, so nothing derived from
     // the previous key ever reaches a reader, a deferred self-update or a failed renewal's next call.
-    std::shared_ptr<keytree::TreeKeyCache> planCache = deps.sessions.of(groupId)->treeKeys();
+    std::shared_ptr<keytree::TreeKeyCache> planCache = deps.sessions.getOrCreate(groupId)->treeKeys();
     if (previousKey == nullptr) {
         // The need first, on the small path view: by now the node's healer, or anybody's commit through it, has most
         // likely refilled it, and the plan view carries every node record of the tree.
@@ -958,7 +958,7 @@ bool GroupOperations::selfUpdate(
         // A self-update wraps to whoever is seated, so it needs the seats proven against the roster like any commit.
         roster = mapper.validateAndGetAttestedRoster(group, keyProvider, groupPrivKeyResolver);
         keytree::TreeVerifier::assertSeatsMatchRoster(group, roster.first, roster.second);
-        state = climbForPlanning(planOn(planView), planCache);
+        state = climbForPlanning(requireVerified(planView), planCache);
         read = std::move(planView.verified);
     } else {
         // Leaf renewal. No need gate: the need is the leaf not opening with the session's key, checked below.
@@ -1035,7 +1035,7 @@ bool GroupOperations::selfUpdate(
                     // verified state), now landed. A renewal planned on a scratch cache, so without this the next
                     // removal would ask the leaf again, and the edges name no recipient: a member wrapping it back to
                     // the previous public key would get the removal refused after every renewal.
-                    sessions.of(groupId)->treeKeys()->putGrantKey(
+                    sessions.getOrCreate(groupId)->treeKeys()->putGrantKey(
                         static_cast<std::uint32_t>(statement.keyVersion), grantKey
                     );
                 }
