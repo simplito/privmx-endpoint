@@ -33,6 +33,7 @@ std::string TreeKeys::wrapKey(
     return privmx::crypto::EciesEncryptor::encryptToBase64(to, label + keyToWrap.toWIF(), signer);
 }
 
+// A blob that does not open, or does not carry a WIF, is a data problem for the caller to report.
 std::optional<privmx::crypto::PrivateKey> TreeKeys::unwrapKey(
     const std::string& blob,
     const privmx::crypto::PrivateKey& with,
@@ -45,7 +46,6 @@ std::optional<privmx::crypto::PrivateKey> TreeKeys::unwrapKey(
         }
         return privmx::crypto::PrivateKey::fromWIF(plain.substr(label.size()));
     } catch (...) {
-        // A blob that does not open, or does not carry a WIF, is a data problem for the caller to report.
         return std::nullopt;
     }
 }
@@ -341,13 +341,13 @@ CommitShape TreeKeys::shapeRemoval(
     return shape;
 }
 
+// A one-leaf tree has no node to refresh, but its grant edge is re-wrapped to the member: how a sole member
+// renews its leaf after an identity key change. The deferred self-update never selects such a tree.
 CommitShape TreeKeys::shapeSelfUpdate(const TreeGroupState& state, const std::string& memberId) {
     const auto seat = positionOf(state, memberId);
     if (!seat.has_value()) {
         throw std::invalid_argument("member " + memberId + " holds no leaf in this tree");
     }
-    // A one-leaf tree has no node to refresh, but its grant edge is re-wrapped to the member: how a sole member
-    // renews its leaf after an identity key change. The deferred self-update never selects such a tree.
     CommitShape shape;
     shape.numLeaves = state.numLeaves;
     shape.leafAssignment = state.leafAssignment;
@@ -527,6 +527,7 @@ CommitPlan TreeKeys::planAddition(
     return commit(state, std::move(shape), state.epoch, currentGrantKey(state), signer);
 }
 
+// A fresh grant keypair: this is the epoch bump.
 CommitPlan TreeKeys::planRemoval(
     const TreeGroupState& state,
     const std::vector<std::string>& leavingUserIds,
@@ -535,7 +536,6 @@ CommitPlan TreeKeys::planRemoval(
     bool keepSeated
 ) {
     CommitShape shape = shapeRemoval(state, leavingUserIds, removerId, keepSeated);
-    // A fresh grant keypair: this is the epoch bump.
     return commit(state, std::move(shape), state.epoch + 1, privmx::crypto::PrivateKey::generateRandom(), signer);
 }
 

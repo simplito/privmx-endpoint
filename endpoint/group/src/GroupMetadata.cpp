@@ -188,19 +188,17 @@ void GroupMetadata::retryPendingCarry(const std::string& groupId) const {
     runPolicyCarry(groupId, pending.value());
 }
 
+// The bare roster names no diff, so `UsersKeysResolver` mints no key. The roster head always sits at the current
+// epoch, so the key selected off it is the current one; otherwise metadata would go under a removed member's key.
 MetaWriteContext GroupMetadata::prepareMetaWrite(const VerifiedGroup& verified) const {
     const server::GroupInfo& currentGroup = *verified;
     const auto& currentEntry = currentGroup.data.back();
     const auto resourceId = currentGroup.resourceId.value_or(core::EndpointUtils::generateId());
     const int64_t currentEpoch = currentGroup.keyVersion;
 
-    // Names no diff, so `UsersKeysResolver` sees no reason to mint a key: the pub keys are deliberately empty
-    // because nothing here is wrapped to anybody.
     const auto roster = RosterAfterChange::bare(currentGroup.users, currentGroup.managers);
     auto ctx = deps.facade.prepareUpdate(currentGroup, resourceId, roster, false);
 
-    // The roster head always sits at the current epoch, so the key selected off it is the current epoch's.
-    // Were that to stop holding, metadata would be written under a key a removed member still holds.
     if (ctx.key.id != currentEntry.keyId) {
         throw GroupDataIntegrityException("metadata write resolved a key that is not the current epoch's");
     }

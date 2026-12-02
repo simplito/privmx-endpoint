@@ -170,6 +170,7 @@ void EventApiImpl::processDisconnectedEvent() {
     LOG_TRACE("EventApiImpl recived DisconnectedEvent");
 }
 
+// The event key is wrapped to each of `users`, so the application vouches for each pair first.
 void EventApiImpl::emitEventEx(
     const std::string& contextId,
     const std::vector<core::UserWithPubKey>& users,
@@ -177,7 +178,6 @@ void EventApiImpl::emitEventEx(
     Poco::Dynamic::Var encryptedEventData,
     const std::string& encryptionKey
 ) {
-    // The event key is wrapped to each of these, so the application vouches for each pair first.
     _connection.getImpl()->getUserVerifier()->assertKeysVerified(contextId, users);
     server::ContextEmitCustomEventModel model;
     model.contextId = contextId;

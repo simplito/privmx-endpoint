@@ -199,9 +199,8 @@ void FileHandler::flush() {
         toUpload[0] = std::string();
     }
 
-    // Collect chunks to process without allocating plaintext for gap chunks yet;
-    // large zero fills (e.g. sparse writes) are deferred to batch time to avoid
-    // a memory spike of N * _plainChunkSize for all gap chunks at once.
+    // Collect chunks without allocating plaintext for gap chunks yet: large zero fills are deferred to batch time
+    // to avoid a memory spike of N * _plainChunkSize at once.
     std::vector<PendingChunk> pendingChunks;
     pendingChunks.reserve(toUpload.size());
     for (auto& [ci, plain] : toUpload) {
@@ -308,9 +307,9 @@ void FileHandler::discardPending() {
     _pendingTruncateBoundary = UINT64_MAX;
 }
 
+// hasMidTruncate: truncate happened during the session but the file was later extended beyond it
 void FileHandler::loadChunkIntoDirty(uint64_t chunkIndex) {
     uint64_t numCommitted = committedChunkCount();
-    // hasMidTruncate: truncate happened during the session but the file was later extended beyond it
     bool hasMidTruncate = isMidTruncateActive();
     uint64_t clearStart = hasMidTruncate ? midTruncateClearStart() : numCommitted;
 

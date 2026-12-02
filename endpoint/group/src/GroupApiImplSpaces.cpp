@@ -210,9 +210,9 @@ std::optional<keytree::SpaceLogState> GroupApiImpl::spaceLogOf(const std::string
     return found == _spaceLogs.end() ? std::nullopt : std::optional<keytree::SpaceLogState>(found->second);
 }
 
+// Only forward, under one lock: two reads racing must not leave the earlier state as the mark.
 void GroupApiImpl::rememberSpaceLog(const keytree::SpaceLogState& state) {
     {
-        // Only forward, under one lock: two reads racing must not leave the earlier state as the mark.
         std::lock_guard lock(_spaceLogsMutex);
         const auto found = _spaceLogs.find(state.spaceId);
         if (found != _spaceLogs.end() && found->second.seq >= state.seq) {
@@ -583,10 +583,10 @@ std::uint64_t GroupApiImpl::spaceGeneration(const std::string& spaceId) {
     return generation == _spaceGenerations.end() ? 0 : generation->second;
 }
 
+// A new generation: an answer to a request sent before the delete is not kept. The verified history stays:
+// the Bridge never serves another Space under this id, so anything served under it is held to that history.
 void GroupApiImpl::dropSpace(const std::string& spaceId) {
     {
-        // A new generation: an answer to a request sent before the delete is not kept. The verified history stays:
-        // the Bridge never serves another Space under this id, so anything served under it is held to that history.
         std::lock_guard lock(_spaceLogsMutex);
         ++_spaceGenerations[spaceId];
     }
@@ -1669,9 +1669,9 @@ std::vector<SpaceDecryptResult> GroupApiImpl::decryptManyInSpace(
 
 // -- files and sequences ---------------------------------------------------------------------------------
 
+// The Space is read up front, so a caller who is no recipient learns it before the upload and not after.
 FileHandle GroupApiImpl::beginFileEncryptionInSpace(const std::string& spaceId, const Path& location) {
     const EnvelopeBinding binding = bindingOf(location, EnvelopeContent::File);
-    // Now, so that a caller who is no recipient learns it before the upload and not after.
     const group::server::SpaceInfo space = spaceInfo(spaceId);
     spaceKeyAt(space, space.keyVersion);
     return beginFileWrite([this, spaceId, binding](const core::Buffer& manifest) {

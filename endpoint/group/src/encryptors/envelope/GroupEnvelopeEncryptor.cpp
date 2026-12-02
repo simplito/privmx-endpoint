@@ -46,9 +46,9 @@ std::string GroupEnvelopeEncryptor::canonicalPath(const Path& path) {
     return canonical;
 }
 
+// With no segment every value of a group would be bound to the same spot, and any two could be swapped.
 EnvelopeBinding GroupEnvelopeEncryptor::bindLocation(const Path& location) {
     if (location.empty()) {
-        // With no segment every value of a group would be bound to the same spot, and any two could be swapped.
         throw InvalidEnvelopeFormatException("a location needs at least one segment");
     }
     return EnvelopeBinding{
@@ -212,22 +212,20 @@ std::string GroupEnvelopeEncryptor::wrapContentKey(
     return privmx::crypto::EciesEncryptor::encrypt(pubKey, domain + contentKey, ephemeralPrivKey);
 }
 
+// The key we resolved must be the key the envelope names, or a hostile server could steer us onto another epoch's
+// key. A blob that is not ours — above all an epoch-ladder rung — is refused: see ECIES_DOMAIN.
 std::string GroupEnvelopeEncryptor::unwrapContentKey(
     const privmx::crypto::PrivateKey& groupPrivKey,
     const std::string& groupPubKeyBase58,
     const std::string& wrap,
     const std::string& domain
 ) {
-    // The key we resolved must be the key the envelope names, or a hostile server could steer us onto another
-    // epoch's key with only the ECIES 4-byte checksum between us and a wrong answer.
     if (groupPrivKey.getPublicKey() !=
         privmx::crypto::PublicKeyCache::getInstance()->fromBase58DER(groupPubKeyBase58)) {
         throw InvalidEnvelopeFormatException("resolved key does not match the key named by the envelope");
     }
     std::string unwrapped = privmx::crypto::EciesEncryptor::decrypt(groupPrivKey, wrap);
     if (unwrapped.rfind(domain, 0) != 0 || unwrapped.size() != domain.size() + CONTENT_KEY_SIZE) {
-        // Not one of ours. Most importantly: an epoch-ladder rung, which is the same ECIES construction
-        // addressed to the same key but carries a grant private key. See ECIES_DOMAIN above.
         throw InvalidEnvelopeFormatException("wrapped key is not a group envelope key");
     }
     return unwrapped.substr(domain.size());
@@ -419,6 +417,8 @@ OpenedEnvelope GroupEnvelopeEncryptor::openSharedEnvelope(
 
 // -- type 2 --------------------------------------------------------------------------------------------
 
+// No author signature: the sender is anonymous by construction, so a signature by the throwaway key would attest
+// to nothing. The header is authenticated by being inside the encrypt-then-MAC payload.
 core::Buffer GroupEnvelopeEncryptor::packAnonymousEnvelope(
     const std::string& groupId,
     const privmx::crypto::PublicKey& groupPubKey,
@@ -430,8 +430,6 @@ core::Buffer GroupEnvelopeEncryptor::packAnonymousEnvelope(
 
     std::string out = header;
     EnvelopeWriter::putField(out, wrapContentKey(groupPubKey, contentKey));
-    // No author signature: the sender is anonymous by construction, so a signature by the throwaway key would
-    // attest to nothing. The header is authenticated by being inside this encrypt-then-MAC payload.
     out.append(_dataEncryptor
                    .encrypt(core::Buffer::from(header + binding.locationDigest + content.stdString()), contentKey)
                    .stdString());

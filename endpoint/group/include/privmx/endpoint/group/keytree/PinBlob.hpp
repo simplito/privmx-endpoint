@@ -29,8 +29,8 @@ namespace endpoint {
 namespace group {
 namespace keytree {
 
-// The body of the `group-pins` slot (sealed by core `LocalSeal`), and the rule two instances of one device merge
-// their pins by (`higher`). Integers big-endian, lp = u32 length || bytes:
+// The body of the `group-pins` slot (sealed by core `LocalSeal`), written by `encode` and read by `decode`, and
+// the rule two instances of one device merge their pins by (`higher`). Integers big-endian, lp = u32 length || bytes:
 //
 //   body   = u32 count || record*count                                   (sorted by groupId, no duplicates)
 //   record = lp(groupId) || lp(contextId) || u64 seq || lp(digest) || u64 date

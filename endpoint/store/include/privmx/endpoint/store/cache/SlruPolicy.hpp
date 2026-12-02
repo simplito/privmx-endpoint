@@ -27,16 +27,13 @@ enum class Segment : uint8_t {
     Protected = 1
 };
 
-// In-memory Segmented LRU (SLRU) eviction policy tracker.
-// Entries live in one of two segments:
+// In-memory Segmented LRU (SLRU) eviction policy tracker. Entries live in one of two segments:
 //   - Probationary: newly inserted or demoted entries; eviction target.
 //   - Protected:    entries promoted after a second access; shielded from eviction.
 // On touch:
-//   - New entry           → head of Probationary
-//   - Probationary hit    → promoted to head of Protected;
-//                           if Protected overflows its budget, its LRU tail
-//                           is demoted to head of Probationary
-//   - Protected hit       → moved to head of Protected
+//   - New entry        → head of Probationary
+//   - Probationary hit → head of Protected; if Protected overflows its budget, its LRU tail is demoted back
+//   - Protected hit    → moved to head of Protected
 // evictOne() always targets the tail of Probationary; if Probationary is empty it falls back to the tail of
 // Protected. All operations are O(1).
 class SlruPolicy {

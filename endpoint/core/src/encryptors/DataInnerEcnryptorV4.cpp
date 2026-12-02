@@ -73,11 +73,10 @@ core::Buffer DataInnerEncryptorV4::packDataWithSignature(const DataWithSignature
     return core::Buffer::from(packed);
 }
 
+// The caller has decrypted this, not validated it — anyone holding the symmetric key can choose these bytes.
+// Unchecked, a two-byte `\x01\xff` payload would read past the end and throw an unconverted std::out_of_range.
 DataInnerEncryptorV4::DataWithSignature DataInnerEncryptorV4::extractDataWithSignature(const core::Buffer& signedData) {
     const std::string& buf = signedData.stdString();
-    // The caller has decrypted this, not validated it — anyone holding the symmetric key can choose these
-    // bytes. Unchecked, a two-byte `\x01\xff` payload sends `substr(2 + 255)` past the end and throws
-    // std::out_of_range, which is not a PrivmxException and so escapes the endpoint APIs unconverted.
     if (buf.size() < 2 || buf[0] != 1) {
         throw UnsupportedTypeException();
     }

@@ -62,6 +62,8 @@ std::optional<privmx::crypto::PublicKey> LadderKeys::publicKeyOfEpoch(
     return std::nullopt;
 }
 
+// No anchor for this epoch means we cannot vouch for the key. Refusing is the safe answer: accepting an
+// unverifiable key is exactly how a substituted rung would slip through.
 bool LadderKeys::verifyAgainstRegistry(
     const privmx::crypto::PrivateKey& recovered,
     std::uint32_t epoch,
@@ -69,8 +71,6 @@ bool LadderKeys::verifyAgainstRegistry(
 ) {
     const auto published = publicKeyOfEpoch(epoch, registry);
     if (!published.has_value()) {
-        // No anchor for this epoch means we cannot vouch for the key. Refusing is the safe answer: accepting an
-        // unverifiable key is exactly how a substituted rung would slip through.
         return false;
     }
     return published.value() == recovered.getPublicKey();

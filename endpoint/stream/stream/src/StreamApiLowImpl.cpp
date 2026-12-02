@@ -60,10 +60,10 @@ StreamApiLowImpl::StreamApiLowImpl(
     );
 }
 
+// First no new notification, and the running ones finished (the executor waits for them): only then is the room
+// state torn down, under each room's lock.
 StreamApiLowImpl::~StreamApiLowImpl() {
     LOG_TRACE("~StreamApiLowImpl() Start");
-    // First no new notification, and the running ones finished (the executor waits for them): only then is the room
-    // state torn down, under each room's lock.
     _eventMiddleware->removeNotificationEventListener(_notificationListenerId);
     _eventMiddleware->removeConnectedEventListener(_connectedListenerId);
     _eventMiddleware->removeDisconnectedEventListener(_disconnectedListenerId);
@@ -139,9 +139,8 @@ void StreamApiLowImpl::processNotificationEvent(const core::NotificationEvent& n
                 raw, _keyProvider, _groupPrivKeyResolver
             );
         } catch (...) {
-            // E.g. the application's UserVerifier throwing. An update this client could not read may be the re-key
-            // of a removal: a live publication does not go on under the key it replaced. Rethrown, so it is logged
-            // as any failed notification.
+            // An update this client could not read may be the re-key of a removal, so a live publication does not
+            // go on under the key it replaced. Rethrown, so it is logged as any failed notification.
             if (streamRoomData.has_value()) {
                 stopPublication(*streamRoomData.value());
             }
@@ -263,9 +262,8 @@ std::shared_ptr<privmx::endpoint::stream::StreamApiLowImpl::StreamRoomData> Stre
     }
     auto streamRoom = getRawStreamRoom(streamRoomId);
     if (isRekeyNeeded(streamRoom)) {
-        // The data channel and the media send under the LOCAL key from the join on: never one a removed member
-        // holds. A member the room does not let re-key (or a re-key that did nothing) joins to receive only: no
-        // LOCAL key, so sending fails closed, and `publishStream` re-keys or is refused.
+        // The data channel and the media send under the LOCAL key from the join on, never one a removed member
+        // holds. A member the room does not let re-key joins to receive only: sending then fails closed.
         try {
             autoRotateStreamRoomKeys(streamRoomId);
             invalidateModuleKeysInCache(streamRoomId);
@@ -380,11 +378,8 @@ StreamPublishResult StreamApiLowImpl::publishStream(const StreamHandle& streamHa
     if (!room->publisherStream || room->publisherStream->streamHandle != streamHandle) {
         throw StreamHandleNotInitialized();
     }
-    // Where this client starts encrypting outgoing media under the room key — the stream module's equivalent of
-    // the item write the other modules guard. Receiving stays unguarded: decrypting what others publish is a read.
-    //
-    // No `withKeyRefresh` here: the Bridge does not epoch-check stream writes, so the client's own view of
-    // `staleGroups` is the whole trigger, and the re-key has to happen before the room key is used.
+    // Where this client starts encrypting outgoing media — the stream module's equivalent of the item write the
+    // other modules guard. No `withKeyRefresh`: the Bridge does not epoch-check stream writes.
     ensureRoomKeyIsFresh(*room);
     auto streamData = room->publisherStream;
     std::string sdp = room->webRtc->createOfferAndSetLocalDescription(room->streamRoomId, "publisher");
@@ -697,19 +692,15 @@ void StreamApiLowImpl::rotateStreamRoomKeys(
     );
 }
 
+// Read, never cached: the cache has no expiry, so a lost re-key would strand the sender on the replaced key. A
+// re-key the policy refuses has thrown by now, and the sender moves here, since streamRoomUpdated may be lost.
 void StreamApiLowImpl::ensureRoomKeyIsFresh(StreamRoomData& room) {
-    // Read, never cached: the module key cache has no expiry, so a lost re-key (or one missed while disconnected)
-    // would leave the sender on the key it replaced for as long as the cache lives.
     auto keys = getNewModuleKeysAndUpdateCache(room.streamRoomId);
     if (isRekeyNeeded(keys)) {
         autoRotateStreamRoomKeys(room.streamRoomId);
         keys = getNewModuleKeysAndUpdateCache(room.streamRoomId);
     }
-    // Backstop: a re-key that did not happen — a caller the room's `rotateKeys` policy refuses — has already
-    // thrown by now, so reaching here still stale would mean the rotation silently did nothing.
     assertRekeyNotNeeded(keys);
-    // The sender moves now: a streamRoomUpdated (ours, or another member's re-key) moves it only when it arrives, or
-    // never if it is lost.
     if (room.localKeyId != keys.currentKeyId) {
         applyRoomKeys(room, getRawStreamRoom(room.streamRoomId));
     }
@@ -861,9 +852,8 @@ void StreamApiLowImpl::applyRoomUpdate(StreamRoomData& room, const server::Strea
         }
         applyRoomKeys(room, getRawStreamRoom(room.streamRoomId));
     } catch (const std::exception& e) {
-        // Fail closed: no usable current key (V1 or unopenable), a failed re-key, or a state of another room. Left
-        // running, the publication would keep sending media and data channel frames under the old key. Not
-        // rethrown, so the app still gets its StreamRoomUpdatedEvent; the Bridge's streamUnpublished tells it.
+        // Fail closed: no usable current key, a failed re-key, or a state of another room. Left running, the
+        // publication would keep sending under the old key. Not rethrown: the app still gets its event.
         LOG_ERROR(
             "streamRoomUpdated: no usable fresh key to send under",
             room.publisherStream ? ", stopping the publication: " : ", receiving only: ", e.what()

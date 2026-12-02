@@ -68,9 +68,8 @@ private:
 
 class KeyProvider {
 public:
-    // Resolves a group's grant private key for a given epoch, on demand, for a single decrypt call.
-    // `KeyProvider` does not cache group keys itself — the resolver is supplied fresh by the caller each time,
-    // so any caching belongs to whoever owns the resolution logic (e.g. `GroupApiImpl`).
+    // Resolves a group's grant private key for a given epoch, on demand, for a single decrypt call. `KeyProvider`
+    // caches no group key itself: the resolver is supplied fresh each time, so caching is its owner's business.
     using GroupPrivKeyResolver = std::function<
         std::optional<privmx::crypto::PrivateKey>(const std::string& groupId, int64_t epoch)>;
 

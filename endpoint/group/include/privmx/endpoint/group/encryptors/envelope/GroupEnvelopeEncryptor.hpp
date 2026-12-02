@@ -391,7 +391,7 @@ private:
 
     // Domain label on the per-chunk key derivation. See `chunkKey` in the .cpp.
     static const std::string CHUNK_KEY_LABEL;
-    // Domain label on the location digest, and on a content key wrapped under a group's symmetric key.
+    // Domain label on the location digest (`bindLocation`).
     static const std::string LOCATION_LABEL;
     static const std::string KEY_WRAP_LABEL;
     static const std::string SPACE_KEY_DOMAIN;

@@ -59,8 +59,8 @@ void CommitEngine::commitWithRetry(const std::function<void()>& attempt) {
     }
 }
 
-// A concurrent commit — most often a self-update, which every member under a blanked node runs on its own — moved
-// the generations or versions this one was planned against; a fresh read and a fresh plan are all it takes.
+// A concurrent commit moved the generations or versions this one was planned against; a fresh read and a fresh
+// plan are all it takes. A rotation shows as a stale child generation, every other commit as a stale base one.
 bool CommitEngine::isRetryableCommitRejection(const privmx::endpoint::core::Exception& e) {
     const unsigned int code = e.getCode();
     if (code == privmx::endpoint::server::GroupRotatedAlreadyException().getCode() ||
@@ -68,8 +68,6 @@ bool CommitEngine::isRetryableCommitRejection(const privmx::endpoint::core::Exce
         return true;
     }
     if (code == privmx::endpoint::server::GroupTreeInvalidException().getCode()) {
-        // A rotation moves no node, so a self-update under it shows as its grant edge's stale child generation
-        // (the root's); every other commit sees it as a stale base generation.
         return e.getData().find("\"STALE_BASE_GENERATION\"") != std::string::npos ||
             e.getData().find("\"STALE_CHILD_GENERATION\"") != std::string::npos;
     }

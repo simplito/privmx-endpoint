@@ -104,9 +104,8 @@ public:
     std::shared_ptr<PinStoreInterface> getPinStore();
     // `<kind>/<scope>/<public key of identity>`, scope = `localStateScope()`.
     std::string localStateSlot(const std::string& kind, const crypto::PublicKey& identity);
-    // The group pins the store holds for `previous` (an identity key this user had before), opened with it and
-    // kept for every GroupApi created afterwards to adopt. Nothing stored: nothing to adopt. Throws
-    // LocalStateIntegrityException when the stored blob does not open (nothing is staged).
+    // The group pins the store holds for `previous` (an identity key this user had before), opened with it and kept
+    // for every GroupApi created afterwards to adopt. Throws LocalStateIntegrityException when the blob does not open.
     void adoptPreviousIdentity(const crypto::PrivateKey& previous);
     // The bodies `adoptPreviousIdentity` staged, by previous public key.
     std::map<std::string, std::string> getStagedPinBodies();

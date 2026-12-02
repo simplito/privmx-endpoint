@@ -431,6 +431,8 @@ privmx::crypto::PrivateKey GroupKeys::grantKeyForPubKey(
     throw InvalidEnvelopeFormatException("envelope names a group key that is not in this group's history");
 }
 
+// The resolver answers "no key" for anything but a rollback: the caller then holds no leaf in this group's tree
+// at that epoch.
 core::KeyProvider::GroupPrivKeyResolver GroupKeys::resolverOver(
     const VerifiedGroup* seatedRead,
     const ClimbWith* with
@@ -442,7 +444,6 @@ core::KeyProvider::GroupPrivKeyResolver GroupKeys::resolverOver(
         } catch (const GroupHistoryForkException&) {
             throw; // a rollback is not "no key": it must reach the caller as itself
         } catch (...) {
-            // caller holds no leaf in this group's tree at this epoch — skip
             return std::nullopt;
         }
     };

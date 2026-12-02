@@ -48,6 +48,8 @@ std::int64_t DeferredWork::backgroundWindowMs(const server::GroupInfo& group) {
     );
 }
 
+// The healer of a node commits within the window; everybody else under it waits the window out first and then
+// finds the node already refilled, unless that healer is gone. Jitter keeps them from colliding.
 void DeferredWork::scheduleSelfUpdate(
     const std::string& groupId,
     std::int64_t windowMs,
@@ -59,12 +61,12 @@ void DeferredWork::scheduleSelfUpdate(
     if (session->selfUpdate.has_value()) {
         return;
     }
-    // The healer of a node commits within the window; everybody else under it waits the window out first and then
-    // finds the node already refilled, unless that healer is gone. Jitter keeps them from colliding.
     const auto delay = std::chrono::milliseconds(healsFirst ? 0 : windowMs) + jitter(windowMs);
     session->selfUpdate = PendingSelfUpdate{std::chrono::steady_clock::now() + delay, windowMs, attempts};
 }
 
+// Jittered so a group's online members do not all check at once; the bridge's serialisation of repairs, and the
+// re-check right before each one, are what keep concurrent repairs within the per-span cap.
 void DeferredWork::scheduleLadderCheck(
     const std::string& groupId,
     const std::string& contextId,
@@ -76,11 +78,10 @@ void DeferredWork::scheduleLadderCheck(
     if (_ladderChecks.count(key) > 0) {
         return;
     }
-    // Jittered so a group's online members do not all check at once; the bridge's serialisation of repairs, and the
-    // re-check right before each one, are what keep concurrent repairs within the per-span cap.
     _ladderChecks[key] = {groupId, contextId, at, std::chrono::steady_clock::now() + jitter(windowMs)};
 }
 
+// Several threads resolve keys at once: only the one that moves the mark queues the check.
 void DeferredWork::scheduleObservedRotation(
     const std::string& groupId,
     const std::string& contextId,
@@ -88,7 +89,6 @@ void DeferredWork::scheduleObservedRotation(
     std::int64_t windowMs
 ) {
     {
-        // Several threads resolve keys at once: only the one that moves the mark queues the check.
         std::unique_lock<std::mutex> lock(_mutex);
         std::uint32_t& checked = _ladderCheckedAt[groupId];
         if (checked >= cur) {

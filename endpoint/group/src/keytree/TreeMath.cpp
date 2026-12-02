@@ -106,10 +106,10 @@ std::uint32_t TreeMath::parentStep(std::uint32_t nodeIndex) {
     return (nodeIndex | bit) & ~(bit << 1);
 }
 
+// The out-of-tree throw is unreachable for a left child: leftStep only decreases the index.
 std::uint32_t TreeMath::left(std::uint32_t nodeIndex, std::uint32_t numLeaves) {
     const std::uint32_t l = leftStep(nodeIndex);
     if (!exists(l, numLeaves)) {
-        // Unreachable for a left child: leftStep only decreases the index.
         throw std::logic_error("left child " + std::to_string(l) + " outside tree");
     }
     return l;

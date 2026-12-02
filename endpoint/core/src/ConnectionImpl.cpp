@@ -571,9 +571,9 @@ void ConnectionImpl::emitLibConnectionStateChange(bool connected) {
     emitLibConnectionStateChangeUnlocked(connected);
 }
 
+// The gateway state is read under the lock the listeners take, so a disconnect arriving here waits instead of
+// being swallowed by the guard and leaving a stale libConnected behind.
 void ConnectionImpl::emitLibConnectionStateFromGateway() {
-    // The gateway state is read under the lock the listeners take, so a disconnect arriving here
-    // waits instead of being swallowed by the guard and leaving a stale libConnected behind.
     std::lock_guard<std::mutex> lock(_connectedEventMutex);
     emitLibConnectionStateChangeUnlocked(_gateway->isConnected());
 }

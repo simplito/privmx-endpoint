@@ -65,8 +65,8 @@ ContainerBaseApi::ContainerRoster ContainerBaseApi::resolveRosterPubKeys(
     return ContainerRoster{.users = resolve(userIds), .managers = resolve(managerIds)};
 }
 
+// As for the author of anything this client reads: the application vouches for each pair.
 void ContainerBaseApi::assertUserKeysVerified(const std::string& contextId, const std::vector<UserWithPubKey>& users) {
-    // As for the author of anything this client reads: the application vouches for each pair.
     _connection.getImpl()->getUserVerifier()->assertKeysVerified(contextId, users);
 }
 
@@ -108,15 +108,14 @@ std::vector<server::KeyEntrySet> ContainerBaseApi::buildRosterKeyEntries(const C
     return keyEntries;
 }
 
+// Only the container's own policy reaches a client — "default" and "inherit" resolve on the bridge, against the
+// context. Anything but an explicit opt-out is taken as enforcing, so the stricter answer is the default.
 bool ContainerBaseApi::isForwardSecrecyEnforced(const Poco::Dynamic::Var& policy) {
-    // Only the container's own policy reaches a client — "default" and "inherit" resolve on the bridge, against
-    // the context. Anything but an explicit opt-out is taken as enforcing, so the stricter answer is the default.
     return Factory::parsePolicyServerObject(policy).forwardSecrecy.value_or("default") != "no";
 }
 
-// `forwardSecrecy: "no"` is the container's opt-out, and the bridge honours it by accepting an item write under a
-// key wrapped to a superseded group epoch. Refusing it here would strand a writer who cannot re-key the container
-// itself — the write the bridge was willing to take never goes out.
+// `forwardSecrecy: "no"` is the container's opt-out, and the bridge honours it. Refusing here would strand a
+// writer who cannot re-key the container itself: a write the bridge was willing to take would never go out.
 void ContainerBaseApi::assertRekeyNotNeeded(const server::ContainerInfoBase& c) const {
     if (!isForwardSecrecyEnforced(c.policy)) {
         return;

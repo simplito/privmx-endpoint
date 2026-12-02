@@ -397,6 +397,8 @@ core::DataIntegrityObject GroupDataSchemaMapper::assertDataIntegrity(const serve
     return dio;
 }
 
+// A shorter answer than one already seen is a validly tagged past state — a rollback, not an error the tag itself
+// can catch, because that older tag was genuine when it was made.
 void GroupDataSchemaMapper::assertNotBelowPins(const server::GroupInfo& groupInfo) {
     const auto it = _versionPins.find(groupInfo.id);
     if (it == _versionPins.end()) {
@@ -406,8 +408,6 @@ void GroupDataSchemaMapper::assertNotBelowPins(const server::GroupInfo& groupInf
     if (groupInfo.rosterVersion < pinned[0] ||
         groupInfo.publicMetaVersion < pinned[1] ||
         groupInfo.privateMetaVersion < pinned[2]) {
-        // A shorter answer than one already seen is a validly tagged *past* state — a rollback, not an error the
-        // tag itself can catch, because that older tag was genuine when it was made.
         throw GroupHistoryForkException();
     }
 }
