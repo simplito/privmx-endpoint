@@ -391,7 +391,7 @@ StreamPublishResult StreamApiLowImpl::publishStream(const StreamHandle& streamHa
     model.offer = sessionDescription;
     auto result = _serverApi->streamPublish(model);
     streamData->sessionId = result.sessionId;
-    // update/set sessionId in webrtc (for Janus - trickle)
+    // For Janus: trickle ICE needs the sessionId.
     room->webRtc->updateSessionId(room->streamRoomId, result.sessionId, std::string("publisher"));
     if (result.answer.has_value()) {
         room->webRtc->setAnswerAndSetRemoteDescription(
@@ -426,7 +426,7 @@ StreamPublishResult StreamApiLowImpl::updateStream(const StreamHandle& streamHan
     model.offer = sessionDescription;
     auto result = _serverApi->streamUpdate(model);
     streamData->sessionId = result.sessionId;
-    // update/set sessionId in webrtc (for Janus - trickle)
+    // For Janus: trickle ICE needs the sessionId.
     room->webRtc->updateSessionId(room->streamRoomId, result.sessionId, std::string("publisher"));
     if (result.answer.has_value()) {
         room->webRtc->setAnswerAndSetRemoteDescription(
@@ -516,7 +516,7 @@ SubscriberStreamHandle StreamApiLowImpl::createSubscriberStream(
     model.subscriptionsToAdd = mapSubscriptions(subscriptions);
     auto subscribeResult = _serverApi->streamsUpdateRemoteSubscriptions(model);
 
-    // update/set sessionId in webrtc (for Janus - trickle)
+    // For Janus: trickle ICE needs the sessionId.
     room->webRtc->updateSessionId(streamRoomId, subscribeResult.sessionId, std::string("subscriber"));
 
     room->subscriberStream = std::make_shared<SubscriptionData>(SubscriptionData{
@@ -552,7 +552,7 @@ void StreamApiLowImpl::updateSubscriberStream(
 
     auto result = _serverApi->streamsUpdateRemoteSubscriptions(model);
 
-    // update/set sessionId in webrtc (for Janus - trickle)
+    // For Janus: trickle ICE needs the sessionId.
     room->webRtc->updateSessionId(room->streamRoomId, result.sessionId, std::string("subscriber"));
 
     // recompute the effective subscription set: (current \ toRemove) + toAdd

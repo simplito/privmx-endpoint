@@ -550,6 +550,8 @@ void TreeVerifier::verify(const server::GroupInfo& group, Scope scope, const Env
     }
 }
 
+// For a pin that appeared or moved after `movesPin` looked (a concurrent read, or stored records merged in):
+// the latest statement moves it, so its committer's key must be accepted now too.
 void TreeVerifier::assertValidNow(
     const std::string& groupId,
     const std::string& contextId,
@@ -557,8 +559,6 @@ void TreeVerifier::assertValidNow(
     const Environment& environment,
     bool& checkedNow
 ) {
-    // For a pin that appeared or moved after `movesPin` looked (a concurrent read, or stored records merged in):
-    // the latest statement moves it, so its committer's key must be accepted now too.
     if (!checkedNow) {
         verifyStatements(groupId, contextId, {latest}, environment, true);
         checkedNow = true;
@@ -907,6 +907,8 @@ TreeVerifier::Openers TreeVerifier::openersAt(
     return known;
 }
 
+// Only the statements since the last answer: the same checks a fetch from seq 1 makes. Replayed forward from the
+// genesis roster, so each committer was a member when it signed.
 void TreeVerifier::chainFromGenesis(
     const std::string& groupId,
     const std::string& contextId,
@@ -915,8 +917,6 @@ void TreeVerifier::chainFromGenesis(
     const std::string& pinDigest,
     const Environment& environment
 ) {
-    // Only the statements since the last answer: the same checks a fetch from seq 1 makes. Replayed forward from
-    // the genesis roster, so each committer was a member when it signed.
     followChain(groupId, contextId, known.head, known.grantKeys, pinSeq, environment, [&](const CommitStatement& s) {
         known.byEpoch.emplace(s.keyVersion, s);
     });

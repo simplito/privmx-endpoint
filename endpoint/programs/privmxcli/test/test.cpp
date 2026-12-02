@@ -14,7 +14,6 @@ class CLITest : public testing::Test {
 protected:
     CLITest() {}
     void SetUp() override {
-        //reset all global variables
         session = {};
         func_aliases = {};
         config_auto_completion = false;

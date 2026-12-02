@@ -42,11 +42,11 @@ std::string LadderKeys::sealRung(
     return TreeKeys::wrapKey(key, to, signer, rungLabel(span));
 }
 
+// A rung sealed for another span does not open: relabelled, so not this rung's sealer's doing.
 std::optional<privmx::crypto::PrivateKey> LadderKeys::openRung(
     const ArchiveRung& rung,
     const privmx::crypto::PrivateKey& with
 ) {
-    // A rung sealed for another span does not open: relabelled, so not this rung's sealer's doing.
     return TreeKeys::unwrapKey(rung.blob, with, rungLabel(rung.span));
 }
 

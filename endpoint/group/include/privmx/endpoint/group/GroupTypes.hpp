@@ -161,9 +161,8 @@ struct StalePlan : std::exception {
     const char* what() const noexcept override { return "group commit planned behind the pinned state"; }
 };
 
-// Proceed: plan on the read. Done: the caller's own op landed (now or before). Reread: another op of this
-// client, or an earlier call of an event op past its window, was completed first; read again. Deferred: a
-// self-update yields to another op's commit.
+// Proceed: plan on the read. Done: the caller's own op landed. Reread: another op of this client was completed
+// first, so read again. Deferred: a self-update yields to another op's commit.
 enum class Settled {
     Proceed,
     Done,
@@ -171,9 +170,8 @@ enum class Settled {
     Deferred
 };
 
-// Which planes a carry-forward moves: after a removal or rotation, the planes behind the new epoch (or, with
-// history abandoned, starts them over empty); after a narrowing rules or roles commit, the planes whose author lost
-// that plane's rule (`PendingCarry`).
+// Which planes a carry-forward moves: NewEpoch the planes behind the new epoch (empty ones with history
+// abandoned), Policy those whose author lost that plane's rule under a narrowing (`PendingCarry`).
 enum class CarryScope {
     NewEpoch,
     Policy

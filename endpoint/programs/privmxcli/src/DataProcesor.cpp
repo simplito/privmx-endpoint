@@ -67,7 +67,6 @@ int DataProcesor::processLine(const string &input_line){
     if(_working_command_reading_string || _working_command_braces != 0 || _working_command_square_brackets !=0) return 1;
     ExecuteCommand(ParseCommand(_working_command));
     clean();
-    //execute command
     return 0;
 }
 

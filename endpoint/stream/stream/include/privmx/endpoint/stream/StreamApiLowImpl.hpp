@@ -91,7 +91,6 @@ public:
     StreamRoom getStreamRoom(const std::string& streamRoomId, const std::string& type = STREAM_TYPE_FILTER_FLAG);
 
     void deleteStreamRoom(const std::string& streamRoomId);
-    // Stream
     std::vector<StreamInfo> listStreams(const std::string& streamRoomId);
     void joinStreamRoom(
         const std::string& streamRoomId,
@@ -230,7 +229,6 @@ private:
     stream::SubscriberImpl _subscriber;
     std::shared_ptr<StreamRoomDataSchemaMapper> _streamRoomDataSchemaMapper;
 
-    // v3 webrtc
     privmx::utils::ThreadSaveMap<std::string, std::shared_ptr<StreamRoomData>> _streamRoomMap;
     // Held across a join, from the "already joined" check to the room's insertion: two joins of one room would both
     // subscribe, and the one stored second would drop the other's subscriptions with no way to remove them.

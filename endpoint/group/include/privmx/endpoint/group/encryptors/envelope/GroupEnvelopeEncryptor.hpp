@@ -177,10 +177,9 @@ public:
         PartialRange,
     };
 
-    // `chunksOpened` is how many chunks were actually opened, `chunksExpected` what the envelope calls for.
+    // `chunksOpened` is how many chunks were actually opened, `chunksExpected` what the envelope calls for. A
+    // seeked reader chose what to read, so neither completeness question applies and both checks would misfire.
     static ReadOutcome classifyRead(bool seeked, ByteCount chunksOpened, ByteCount chunksExpected, bool bufferEmpty) {
-        // A seeked reader chose what to read, so neither "did it all arrive" nor "was there anything left
-        // over" is a question this handle can answer. Both checks below would misfire.
         if (seeked) {
             return ReadOutcome::PartialRange;
         }

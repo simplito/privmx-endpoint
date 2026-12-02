@@ -229,8 +229,8 @@ void GroupApiImpl::setGroupVisibility(const std::string& groupId, const std::str
     });
 }
 
+// The op-effect table's add row names each newcomer once: refused here, before anything is read or signed.
 void GroupApiImpl::addGroupMembers(const std::string& groupId, const std::vector<GroupMemberToAdd>& newMembers) {
-    // The op-effect table's add row names each newcomer once: refused here, before anything is read or signed.
     std::set<std::string> named;
     for (const GroupMemberToAdd& newMember : newMembers) {
         if (!named.insert(newMember.user.userId).second) {
@@ -241,10 +241,9 @@ void GroupApiImpl::addGroupMembers(const std::string& groupId, const std::vector
     runDueWork(groupId);
 }
 
-// Once the removal commits the metadata entry sits one epoch behind, under a key the departed member still holds,
-// so it is carried up (outside the write on purpose — see the header). Returns the epoch this client ended at.
+// A pending carry runs first: after the removal its plane would be judged under the new rules. The metadata entry
+// then sits one epoch behind, under the departed member's key, and is carried up — outside the write, see header.
 int64_t GroupApiImpl::removeGroupMembers(const std::string& groupId, const std::vector<std::string>& userIds) {
-    // A narrowing's carry still to do runs first: after the removal its plane would be judged under the new rules.
     _metadata.retryPendingCarry(groupId);
     std::optional<bool> historyAbandoned;
     PriorRole prior;
@@ -1092,9 +1091,9 @@ void GroupApiImpl::rememberRoster(const server::GroupInfo& group) {
     );
 }
 
-// A change in a group can make a Space's key stale; the next write reads the Space again.
+// The rosters go before the keys: a reader between the two finds no roster and re-reads, rather than a roster
+// without keys. A change in a group can also make a Space's key stale; the next write reads the Space again.
 void GroupApiImpl::dropCachedGroup(const std::optional<std::string>& groupId) {
-    // Before the keys: a reader between the two finds no roster and re-reads, rather than a roster without keys.
     if (groupId.has_value()) {
         _rosters.erase(groupId.value());
     } else {
@@ -1160,8 +1159,8 @@ void GroupApiImpl::requireVerifiedWriter(
     }
 }
 
+// A cached head behind the pinned epoch is no current key (as in `currentEncKey`).
 void GroupApiImpl::requireCurrentKey(const std::string& groupId, const std::string& keyId) {
-    // A cached head behind the pinned epoch is no current key (as in `currentEncKey`).
     core::ModuleKeys keys = getModuleKeys(groupId);
     if (keyId != keys.currentKeyId || isRekeyNeeded(keys)) {
         keys = getNewModuleKeysAndUpdateCache(groupId);
@@ -1544,14 +1543,14 @@ DecryptedSharedEnvelope GroupApiImpl::decryptShared(
     };
 }
 
+// Public information only: no membership, no server call. That is the whole point: the sender is outside the
+// group and must stay able to write into it knowing nothing but its id and its identity key.
 Envelope GroupApiImpl::encryptAnonymously(
     const std::string& groupId,
     const std::string& groupPubKey,
     const Path& location,
     const core::Buffer& content
 ) {
-    // Public information only: no membership, no server call. That is the whole point: the sender is outside
-    // the group and must stay able to write into it knowing nothing but its id and its identity key.
     return _envelopeEncryptor.packAnonymousEnvelope(
         groupId, privmx::crypto::PublicKey::fromBase58DER(groupPubKey), content, bindingOf(location)
     );
@@ -2136,8 +2135,8 @@ void GroupApiImpl::adoptPreviousIdentity(const privmx::crypto::PrivateKey& previ
     _adoptedIdentities.insert(previousPub);
 }
 
+// Only for groups with no pin under the current key, and only as hints: whoever holds the previous key can write
+// its slot. Its version pins are not taken at all, or they would refuse honest answers as rollbacks.
 void GroupApiImpl::adoptBody(const keytree::TreeVerifier::PinSet& adopted) {
-    // Only for groups with no pin under the current key, and only as hints: whoever holds the previous key can
-    // write its slot. Its version pins are not taken at all, or they would refuse honest answers as rollbacks.
     _treeVerifier.mergeStored(adopted.tree, true);
 }

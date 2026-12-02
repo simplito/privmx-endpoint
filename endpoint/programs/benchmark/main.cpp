@@ -90,9 +90,7 @@ int main(int argc, char** argv) {
     auto contexts = contextsList.readItems;
     const auto context = contextsList.readItems[0];
     const std::string contextId = contexts[0].contextId;
-    // get function
     auto exec = GetTestFunction(benchmark_module, benchmark_grup);
-    // prepare init data
     auto initLoopData = PrepareInitData(connection, threadApi, storeApi, inboxApi, kvdbApi, eventApi, userId, userPubKey, benchmark_module, benchmark_grup);
     LOG_TRACE("Benchmark - init PrepareInitData")
     // Main

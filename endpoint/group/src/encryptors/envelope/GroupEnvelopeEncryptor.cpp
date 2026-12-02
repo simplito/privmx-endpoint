@@ -34,9 +34,9 @@ const std::string GroupEnvelopeEncryptor::SEQUENCE_MARK_LABEL = "privmx/group/se
 
 // -- header --------------------------------------------------------------------------------------------
 
+// Length-prefixed and kind-tagged, so no two different paths share an encoding: {"ab"} is not {"a","b"}, and a
+// name is not an identifier with the same bytes.
 std::string GroupEnvelopeEncryptor::canonicalPath(const Path& path) {
-    // Length-prefixed and kind-tagged, so no two different paths share an encoding: {"ab"} is not {"a","b"},
-    // and a name is not an identifier with the same bytes.
     std::string canonical = EnvelopeWriter::toBE(path.size(), 4);
     for (const PathSegment& segment : path) {
         canonical.push_back(segment.isId ? '\x01' : '\x00');
@@ -195,19 +195,19 @@ std::size_t GroupEnvelopeEncryptor::checkSealedPrefix(
     return offset;
 }
 
+// Binding the index makes a chunk unusable in any other position; binding the per-file key makes it unusable in
+// any other file. The label keeps this separate from future derivations off the same key.
 std::string GroupEnvelopeEncryptor::chunkKey(const std::string& fileKey, ChunkIndex index) {
-    // Binding the index makes a chunk unusable in any other position; binding the per-file key makes it
-    // unusable in any other file. The label keeps this separate from future derivations off the same key.
     return privmx::crypto::Crypto::hmacSha256(fileKey, CHUNK_KEY_LABEL + EnvelopeWriter::toBE(index, 4));
 }
 
+// The sender key is a throwaway, never retained: it carries out one ECDH with the reader's key. A fresh one per
+// wrap, because the ECIES layer derives its IV from it.
 std::string GroupEnvelopeEncryptor::wrapContentKey(
     const privmx::crypto::PublicKey& pubKey,
     const std::string& contentKey,
     const std::string& domain
 ) {
-    // Throwaway, never retained: it exists only to carry out one ECDH with the reader's key. A fresh one per
-    // wrap, because the ECIES layer derives its IV from the sender key.
     privmx::crypto::PrivateKey ephemeralPrivKey = privmx::crypto::PrivateKey::generateRandom();
     return privmx::crypto::EciesEncryptor::encrypt(pubKey, domain + contentKey, ephemeralPrivKey);
 }
@@ -703,14 +703,14 @@ std::string sequenceMarkBody(
 }
 } // namespace
 
+// The key says which sequence and which position: an item moved, replayed or lifted into another sequence does
+// not open.
 core::Buffer GroupEnvelopeEncryptor::packSequenceItem(
     const std::string& sequenceId,
     const std::string& sequenceKey,
     std::uint64_t index,
     const core::Buffer& data
 ) {
-    // The key says which sequence and which position: an item moved, replayed or lifted into another
-    // sequence does not open.
     const std::string key = privmx::crypto::Crypto::hmacSha256(
         sequenceKey, SEQUENCE_ITEM_LABEL + EnvelopeWriter::toBE(index, 8)
     );

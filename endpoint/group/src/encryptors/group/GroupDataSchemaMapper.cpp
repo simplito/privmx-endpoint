@@ -340,14 +340,14 @@ std::string GroupDataSchemaMapper::rosterTag(
     return privmx::utils::Hex::from(privmx::crypto::Crypto::hmacSha256(tagSubkey(key, "roster-tag"), payload));
 }
 
+// Each plane gets its own subkey, so separation does not rest on the preimages happening to be disjoint.
+// The domain prefix is redundant, and kept anyway: it makes the preimage say what it is.
 std::string GroupDataSchemaMapper::metaPlaneTag(
     const char* domain,
     const std::string& key,
     int64_t keyVersion,
     int64_t metaVersion
 ) {
-    // Each plane gets its own subkey, so separation does not rest on the preimages happening to be disjoint.
-    // The domain prefix is redundant, and kept anyway: it makes the preimage say what it is.
     const std::string payload = std::string(domain) +
         "\n" +
         std::to_string(keyVersion) +

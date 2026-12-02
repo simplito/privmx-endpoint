@@ -283,7 +283,6 @@ int main(int argc, char *argv[]){
         std::string prev_input = "";
         while(1){
             //temporary solution - wait for all thread to stop writing
-            // without colors
             std::this_thread::sleep_for(std::chrono::milliseconds(100));
             reset_c();
             std::string msg = "privmxcli >> ";

@@ -13,9 +13,9 @@ limitations under the License.
 
 using namespace privmx::endpoint::group;
 
+// Under the lock throughout, so get-or-create is atomic: two caches for one group would leave one of them
+// filling up with climbs nobody reads back.
 std::shared_ptr<keytree::TreeKeyCache> GroupSession::treeKeys() {
-    // Under the lock throughout, so get-or-create is atomic: two caches for one group would leave one of them
-    // filling up with climbs nobody reads back.
     std::lock_guard<std::mutex> lock(mutex);
     if (!_treeKeys) {
         _treeKeys = std::make_shared<keytree::TreeKeyCache>();

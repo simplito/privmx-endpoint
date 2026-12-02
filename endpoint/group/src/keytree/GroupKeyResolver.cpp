@@ -187,8 +187,8 @@ std::optional<std::string> GroupKeyResolver::ownUserId(const server::GroupInfo& 
     return userId;
 }
 
+// A node's left subtree is complete, so its lowest leaf is `2^level - 1` indices to the left of it.
 bool GroupKeyResolver::healsFirst(const server::GroupInfo& group, std::uint32_t node) {
-    // A node's left subtree is complete, so its lowest leaf is `2^level - 1` indices to the left of it.
     const std::uint32_t lowest = TreeMath::leafPosition(node - ((1u << TreeMath::level(node)) - 1));
     const auto& seats = group.leafAssignment.value();
     const auto own = static_cast<std::size_t>(group.ownLeafPosition.value());

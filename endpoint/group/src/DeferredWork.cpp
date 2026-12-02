@@ -40,9 +40,9 @@ void DeferredWork::scheduleSelfUpdateIfNeeded(const std::string& groupId, const 
     scheduleSelfUpdate(groupId, backgroundWindowMs(group), keytree::GroupKeyResolver::healsFirst(group, node.value()));
 }
 
+// Limit: 8 ms per seat, 1-120 s. One window holds the first healers of a fresh 16k group (~n/32 commits) at
+// the bridge's ~5-10 commits/s only with retries; a per-group rate limit on the bridge is the upgrade path.
 std::int64_t DeferredWork::backgroundWindowMs(const server::GroupInfo& group) {
-    // Limit: 8 ms per seat, 1-120 s. One window holds the first healers of a fresh 16k group (~n/32 commits) at
-    // the bridge's ~5-10 commits/s only with retries; a per-group rate limit on the bridge is the upgrade path.
     return std::clamp<std::int64_t>(
         group.numLeaves.value_or(1) * BACKGROUND_MS_PER_SEAT, BACKGROUND_WINDOW_MIN_MS, BACKGROUND_WINDOW_MAX_MS
     );

@@ -443,7 +443,6 @@ StreamPublishResult StreamApiImpl::updateStream(const StreamHandle& streamHandle
     }
     auto streamData = streamDataOpt.value();
 
-    // Add tracks to the peer connection
     std::vector<std::pair<std::string, libwebrtc::scoped_refptr<libwebrtc::RTCAudioTrack>>> audioTracksToAdd;
     std::vector<std::pair<std::string, libwebrtc::scoped_refptr<libwebrtc::RTCAudioTrack>>> audioTracksToRemove;
     streamData->audioTracks.forAll([&](const std::string& id, const std::shared_ptr<StreamAudioTrackInfo>& audio) {
