@@ -78,8 +78,7 @@ privmx::crypto::PrivateKey GroupKeys::resolveGroupPrivKey(
     // The resolver refuses an unseated read before any key, so a key comes off `verified`.
     if (resolved.key.has_value()) {
         // The climb to the current epoch went through, so the served path is the caller's to vouch for: refill
-        // whatever blanks a removal left on it, and re-key what somebody outside it set. Only recorded here: it runs
-        // at the end of a later GroupApi call on the group (`runDueWork`), never inside a container's key lookup.
+        // whatever blanks a removal left on it. Only recorded here: it runs later, in `runDueWork`.
         deferred.scheduleSelfUpdateIfNeeded(groupId, *verified);
         // A rotation this session saw happen: holding both keys, it can check (and repair) the new epoch's rungs.
         const std::uint32_t cur = keytree::GroupKeyResolver::epochOf(currentEpoch);
@@ -173,8 +172,6 @@ server::GroupGetKeyArchiveResult GroupKeys::fetchKeyArchive(
     server::GroupGetKeyArchiveResult archive = deps.serverApi.groupGetKeyArchive(params);
     // A window comes a page of rungs at a time: read on from the last page's top epoch while pages come full. That
     // epoch's rungs come again whole on the next page, so they are dropped from this one first.
-    // Every further page starts higher, at most at the window's top epoch, so a window takes at most one page per
-    // epoch: a bridge serving tops past the window, or pages that never end, gets no more requests than that.
     server::GroupGetKeyArchiveModel next = params;
     const std::int64_t to = params.toKeyVersion.value_or(INT64_MAX);
     for (std::size_t served = archive.rungs.size(); !params.spans.has_value() && served >= ARCHIVE_RUNGS_PER_PAGE;) {
@@ -332,8 +329,7 @@ core::DecryptedEncKeyV2 GroupKeys::encKeyById(
             });
         });
         // An epoch past the verified pin (a rotation this session has not read yet) has no opener to check its
-        // wrapper against: the group is read again, which moves the pin. The entry is still the one looked up:
-        // `groupGet` serves only the current epochs, and the lookup's epoch may be one already behind them.
+        // wrapper against: the group is read again, which moves the pin. The entry is still the one looked up.
         if (candidates.empty() || pastThePin) {
             moduleKeys = moduleKeysOf(true);
             if (auto current = filterToKeyId(moduleKeys.groupKeys, groupId, keyId);
@@ -346,8 +342,7 @@ core::DecryptedEncKeyV2 GroupKeys::encKeyById(
         throw core::EncryptionKeyValidationException("Group " + groupId + " publishes no key " + keyId);
     }
     // The key provider opens one route per group, the first; the opener check below must judge that route and no
-    // other. With every served route checked, a key a former member sealed to an old epoch's grant key passed as soon
-    // as the bridge listed beside it any epoch that member had opened.
+    // other, or a key a former member sealed to an old epoch's grant key would pass.
     candidates.erase(candidates.begin() + 1, candidates.end());
     candidates.front().keys.erase(candidates.front().keys.begin() + 1, candidates.front().keys.end());
 

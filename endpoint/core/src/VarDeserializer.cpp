@@ -60,7 +60,7 @@ Poco::JSON::Object::Ptr VarDeserializer::deserialize<Poco::JSON::Object::Ptr>(
     return val.extract<Poco::JSON::Object::Ptr>();
 }
 
-// // core
+// core
 
 template<>
 UserWithPubKey VarDeserializer::deserialize<UserWithPubKey>(const Poco::Dynamic::Var& val, const std::string& name) {

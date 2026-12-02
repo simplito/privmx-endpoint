@@ -52,11 +52,9 @@ public:
         RotateKvdbKeys = 22,
     };
 
-    /**
-     * `groupApi` is optional: without it the KvdbApi is group-unaware, exactly as when `KvdbApi::create` is
-     * called with no GroupApi. Passed through the constructor rather than as a `create` argument because a
-     * GroupApi is an object, not something that survives Var serialization.
-     */
+    // `groupApi` is optional: without it the KvdbApi is group-unaware, exactly as when `KvdbApi::create` is
+    // called with no GroupApi. Passed through the constructor rather than as a `create` argument because a
+    // GroupApi is an object, not something that survives Var serialization.
     KvdbApiVarInterface(
         core::Connection connection,
         const core::VarSerializer& serializer,

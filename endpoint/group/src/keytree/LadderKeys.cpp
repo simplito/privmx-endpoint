@@ -270,9 +270,7 @@ DescentResult LadderKeys::descend(
     }
 
     // The walk itself is LadderMath::walkDown; what is the group's own: a rung opens with an epoch's grant key, the
-    // key it gives must be the registry's, and a failed rung is blamed on its author and reported for repair. The
-    // span is sealed inside the blob, but the sealer is not authenticated (any holder of the epoch key can seal one),
-    // so one that does not open to its target's registered key is skipped for the next; blame only when none does.
+    // key it gives must be the registry's. A rung that does not open to it is skipped; blame only when none does.
     std::set<std::uint32_t> failedTargets; // at the current hop
     DescentFailure hopFailure = DescentFailure::None;
     std::optional<std::string> hopBlame;

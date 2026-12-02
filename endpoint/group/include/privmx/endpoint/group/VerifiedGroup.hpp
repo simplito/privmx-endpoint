@@ -60,11 +60,7 @@ public:
     );
 
     // The one reader of VerifiedGroup: reads the group (`model`) and checks the served tree against the commit
-    // statements before any key from it is used (TreeVerifier). Checks nothing for a group without a supported tree
-    // or a caller without a seat: there is nothing it could climb, and the callers refuse both. Any failure is
-    // re-read once and checked again: a torn read, or a concurrent read having pinned a newer state, passes the
-    // second time. `afterVerify` runs once the answer is in, whatever the check then does (it saves the pins the
-    // check moved).
+    // statements before any key from it is used. Any failure is re-read once and checked again.
     static GroupRead read(
         GroupReader& reader,
         keytree::TreeVerifier& treeVerifier,

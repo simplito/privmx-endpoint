@@ -38,7 +38,6 @@ std::string InboxEntryDataEncryptorV1::encrypt(
     dataSecuredBuffer.writeOneOctetLengthBuffer(filesMetaKeyBase64);
     dataSecuredBuffer.writeRaw(data.privateData.text);
 
-    // encrypt secured part with ecies
     privmx::crypto::ECIES ecies(userPriv, inboxPub);
     auto cipher = ecies.encrypt(dataSecuredBuffer.str());
     auto cipherWithKey = std::string("e")

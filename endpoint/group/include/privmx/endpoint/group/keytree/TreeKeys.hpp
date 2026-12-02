@@ -44,8 +44,7 @@ public:
     // ── Traversal ───────────────────────────────────────────────────────────
 
     // Climbs from the caller's leaf to the grant private key, verifying every recovered key against `state.nodes`
-    // and the grant key against `state.grantPublicKey`; recovered node keys are cached per node and generation.
-    // useCache=false when the node keys on the way are the point.
+    // and the grant key against `state.grantPublicKey`. useCache=false when the node keys on the way are the point.
     ClimbResult climbToGrantKey(
         const TreeGroupState& state,
         const std::string& ownUserId,
@@ -54,8 +53,7 @@ public:
     );
 
     // The resolution of a node, ascending: itself when keyed and filled, a seated leaf as itself, otherwise the
-    // resolution of its children — the set an edge-holder above it has to wrap to. Leaves come back as their node
-    // index (`2 * position`).
+    // resolution of its children. Leaves come back as their node index (`2 * position`).
     static std::vector<std::uint32_t> resolution(const TreeGroupState& state, std::uint32_t nodeIndex);
 
     // ── Commit shapes: who sits where afterwards, what gets blanked, whose path is refreshed ───────────────
@@ -72,10 +70,8 @@ public:
         const std::string& adderId
     );
 
-    // Refuses a remover who is among the leaving: the remover mints the next grant key. Blanks the leavers'
-    // knowledge closure, which needs `state.setters` for every filled node (std::invalid_argument otherwise).
-    // `keepSeated` is a reseat: the same blanks, the subjects left in their seats, so the remover's path wraps to the
-    // long-term keys they have now.
+    // Refuses a remover who is among the leaving. Blanks the leavers' knowledge closure, which needs
+    // `state.setters` for every filled node. `keepSeated` is a reseat: the subjects are left in their seats.
     static CommitShape shapeRemoval(
         const TreeGroupState& state,
         const std::vector<std::string>& leavingUserIds,
@@ -115,9 +111,8 @@ public:
         bool keepSeated = false
     );
 
-    // Next epoch, a fresh grant key, no node touched: the one grant edge, wrapped to the root's published key, or
-    // in a one-leaf tree (whose root is the sole member's leaf) to the rotator's own key, `signer`. `state` must
-    // carry every record (the "plan" view): the statement signs its tree hash, which a rotation leaves as it is.
+    // Next epoch, a fresh grant key, no node touched: the one grant edge, wrapped to the root's published key, or in
+    // a one-leaf tree to the rotator's own key, `signer`. `state` must carry every record (the "plan" view).
     CommitPlan planRotation(
         const TreeGroupState& state,
         const std::string& rotatorId,
@@ -160,9 +155,8 @@ private:
     // `node` if keyed, and every keyed ancestor of it up to the root: what a holder of `node`'s key can climb to.
     static void climbInto(std::uint32_t node, std::uint32_t numLeaves, std::set<std::uint32_t>& out);
 
-    // The edge that carries an ancestor's key down to the node we stand on, as the current state describes it: from a
-    // filled node still on our path above us, at that node's current generation. A leftover edge of an older state
-    // fails one of those and is passed over rather than followed into a key that no longer verifies.
+    // The edge that carries an ancestor's key down to the node we stand on: from a filled node still on our path
+    // above us, at that node's current generation. A leftover edge of an older state is passed over.
     template<typename AddressedToUs>
     static const TreeEdge* findClimbingEdge(
         const TreeGroupState& state,
@@ -185,8 +179,7 @@ private:
     }
 
     // The single planner behind every operation (§6): blank `shape.blanked`, mint fresh keys for
-    // `shape.filledOffPath` and the committer's keyed path, and wrap each of them to the resolution of its children
-    // on the resulting state.
+    // `shape.filledOffPath` and the committer's keyed path, and wrap each to the resolution of its children.
     CommitPlan commit(
         const TreeGroupState& state,
         CommitShape shape,

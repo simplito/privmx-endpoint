@@ -119,7 +119,6 @@ void PmxPeerConnectionObserver::OnAddTrack(
     [[maybe_unused]] libwebrtc::scoped_refptr<libwebrtc::RTCRtpReceiver> receiver
 ) {
     LOG_DEBUG("STREAMS ", "API ", _streamRoomId + ": ON ADD TRACK")
-    // set frame crypto to decrypt track
     _frameCryptors.set(
         receiver->track()->id().std_string(),
         privmx::webrtc::FrameCryptorFactory::frameCryptorFromRtpReceiver(
@@ -135,14 +134,12 @@ void PmxPeerConnectionObserver::OnAddTrack(
         LOG_TRACE("PmxPeerConnectionObserver::OnAddTrack streamId: ", streamId.std_string())
         streamIds.push_back(streamId.std_string());
     }
-    // Room interface
     std::shared_ptr<privmx::endpoint::stream::OnTrackInterface> roomOnTrackInterface = nullptr;
     {
         std::shared_lock<std::shared_mutex> lock(_onTrackInterfaceMutex);
         if (_roomOnTrackInterface)
             roomOnTrackInterface = _roomOnTrackInterface;
     }
-    // callback OnRemoteTrack
     for (const auto& stream : streams.std_vector()) {
         auto tmp = _streamOnTrackInterfacesMap->get(stream->id().std_string());
         if (tmp.has_value()) {
@@ -164,7 +161,6 @@ void PmxPeerConnectionObserver::OnAddTrack(
             TrackAction::ADDED
         );
     }
-    // callback on data
     if (dataType == DataType::VIDEO) {
         auto videoTrack = static_cast<libwebrtc::RTCVideoTrack*>(track.get());
         std::shared_ptr<RTCVideoRendererImpl> renderer = std::make_shared<RTCVideoRendererImpl>(
@@ -193,14 +189,12 @@ void PmxPeerConnectionObserver::OnRemoveTrack(
     std::vector<std::string> streamIds;
     for (const auto& streamId : receiver->stream_ids().std_vector())
         streamIds.push_back(streamId.std_string());
-    // Room interface
     std::shared_ptr<privmx::endpoint::stream::OnTrackInterface> roomOnTrackInterface = nullptr;
     {
         std::shared_lock<std::shared_mutex> lock(_onTrackInterfaceMutex);
         if (_roomOnTrackInterface)
             roomOnTrackInterface = _roomOnTrackInterface;
     }
-    // callback on track
     for (const auto& stream : streams.std_vector()) {
         auto tmp = _streamOnTrackInterfacesMap->get(stream->id().std_string());
         if (tmp.has_value()) {

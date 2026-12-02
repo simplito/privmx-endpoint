@@ -290,11 +290,6 @@ int main(int argc, char *argv[]){
             if(use_path.size() > 0) {
                 msg.append(use_path.substr(0,use_path.size()-1)+ " >> ");
             }
-            // without colors
-            // std::string msg = (std::string)get_reset_c() + "privmxcli >> ";
-            // if(use_path.size() > 0) {
-            //     msg.append((std::string)get_setcolor_c(Color::AQUA) + use_path.substr(0,use_path.size()-1)+ get_reset_c() +" >> ");
-            // }
             char *input = readline(msg.c_str());
             if(!input) break;
             std::string str_input = input;

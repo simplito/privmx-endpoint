@@ -155,7 +155,6 @@ constexpr ByteCount encryptedChunkSizeFor(ByteCount plainLen) {
 class GroupEnvelopeEncryptor {
 public:
     // 2 since the per-chunk key derivation moved from `sha256(fileKey || i)` to a keyed, labelled HMAC.
-    // Headers parse identically across the two, so without the bump a v1 file fails late, at the first MAC.
     // 3: every type gained the flags octet and the location binding; member types the key version.
     static constexpr std::uint8_t VERSION = 3;
 
@@ -194,9 +193,8 @@ public:
         return ReadOutcome::Complete;
     }
 
-    // The canonical form of a location, hashed. Two paths bind alike only if they have the same segments, each
-    // of the same kind (name or identifier) and the same bytes. An empty path is refused: "no location" is
-    // `EnvelopeBinding{}` and has to be asked for.
+    // The canonical form of a location, hashed. Two paths bind alike only if they have the same segments, each of
+    // the same kind and the same bytes. An empty path is refused: "no location" is `EnvelopeBinding{}`.
     static EnvelopeBinding bindLocation(const Path& location);
     // The one spelling of a path that `bindLocation` hashes: its segments, each with its kind and length.
     static std::string canonicalPath(const Path& path);
@@ -250,11 +248,8 @@ public:
         const privmx::crypto::PrivateKey& groupPrivKey,
         const EnvelopeBinding& binding
     );
-    // Types 5 and 6, as the recipient at `recipientIndex` in the header's list, with that recipient's private
-    // key. The signature and the binding are checked as everywhere. What is NOT established is the home group:
-    // `type` (a member of it, or an outsider to it), `groupId` and `keyVersion` in the result are the writer's
-    // signed claims - a recipient never held the home group's key to check them with. The result says so
-    // (`homeGroupUnverified`), and the caller decides membership against the group's roster or reports it unknown.
+    // Types 5 and 6, as the recipient at `recipientIndex` in the header's list, with that recipient's private key.
+    // What is NOT established is the home group: the result says so (`homeGroupUnverified`).
     OpenedEnvelope openSharedEnvelope(
         const core::Buffer& envelope,
         std::size_t recipientIndex,

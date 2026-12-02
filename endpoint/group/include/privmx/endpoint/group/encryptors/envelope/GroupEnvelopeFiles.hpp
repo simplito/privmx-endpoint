@@ -47,8 +47,7 @@ public:
     // The reader's finish: completeness check, then close and release whatever the outcome.
     EnvelopeFileState finish(FileHandle fileHandle);
     // The writer's finish: `seal` runs on the state under the handle's lock, and the handle is released only once it
-    // returns. A seal that throws (a network error, a key rotated meanwhile) leaves the handle open, to finish again
-    // or to `abort`: the upload is not lost.
+    // returns. A seal that throws leaves the handle open, to finish again or to `abort`: the upload is not lost.
     Envelope finishWrite(FileHandle fileHandle, const std::function<Envelope(const EnvelopeFileState&)>& seal);
     // Closes and releases a handle of either kind without finishing it.
     void abort(FileHandle fileHandle);

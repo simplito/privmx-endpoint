@@ -104,9 +104,7 @@ public:
     );
 
     // The spans a descent from `from` to `to` walks when every canonical rung (`rungSpansFor`) is stored: at each epoch
-    // the one with the smallest target not below `to`, the pick `planDescent` and `LadderKeys::descend` make. What a
-    // client asks the bridge for instead of every rung in between. `to` at or above `eraFloor` (the ladder floor);
-    // empty when `to >= from`.
+    // the one with the smallest target not below `to`. Empty when `to >= from`.
     static std::vector<RungSpan> canonicalDescent(std::uint32_t from, std::uint32_t to, std::uint32_t eraFloor);
 
     // The ways round a descent that stopped at `at`: every other canonical span at `at` reaching no lower than `to`,
@@ -146,11 +144,8 @@ public:
         return rungs;
     }
 
-    // Descends from `from`, whose key is `start`, to `goal`. At each version the rungs `rungsAt(version)` serves
-    // (each with a `span`) that point down to a version not below the goal are tried, lowest target first - the
-    // largest jump that does not overshoot, `O(log delta)` on an aligned set - until one `open(rung, key)`s to a key
-    // `verify(target, key)` accepts; `onStep(rung, key)` then, or `onRefused(rung, opened)` for each that did not.
-    // Wrong-direction rungs are never traversed: they are what would hand a removed member a later key.
+    // Descends from `from`, whose key is `start`, to `goal`, trying the rungs `rungsAt(version)` serves, lowest
+    // target first, until one `open`s to a key `verify` accepts. Wrong-direction rungs are never traversed.
     template<typename Key, typename RungsAt, typename Open, typename Verify, typename OnRefused, typename OnStep>
     static LadderWalk<Key> walkDown(
         std::uint32_t from,

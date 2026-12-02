@@ -136,7 +136,6 @@ std::string ChunkDataProvider::requestSegment(uint32_t segmentNumber) {
         fileData = _server->storeFileRead(fileDataModel);
     } catch (const core::Exception& e) {
         if (e.getCode() == privmx::endpoint::server::StoreFileVersionMismatchException().getCode()) {
-            // STORE_FILE_VERSION_MISMATCH
             throw store::FileVersionMismatchException(e);
         } else {
             throw;

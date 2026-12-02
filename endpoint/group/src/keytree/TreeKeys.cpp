@@ -409,9 +409,8 @@ CommitPlan TreeKeys::commit(
     plan.seq = state.commitSeq + 1;
     TreeGroupState post = postState(state, shape);
 
-    // Step 1: a fresh, independent random keypair for every node the commit mints: the off-path fills, then the
-    // committer's keyed path, root last. Deriving one from the key it replaces would let whoever held that key compute
-    // forward, and the server cannot detect it — confidentiality lives or dies on this line.
+    // A fresh, independent random keypair for every node the commit mints. Deriving one from the key it replaces
+    // would let whoever held that key compute forward, and the server cannot detect it.
     std::vector<std::uint32_t> toMint(shape.filledOffPath.begin(), shape.filledOffPath.end());
     const std::vector<std::uint32_t> path = TreeMath::keyedPath(shape.committerSeat, shape.numLeaves);
     toMint.insert(toMint.end(), path.begin(), path.end());

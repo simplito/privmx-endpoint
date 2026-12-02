@@ -190,21 +190,16 @@ private:
         std::shared_ptr<WebRTCInterface> webRtc
     );
 
-    /**
-     * Re-keys the room if its key has gone stale, then refuses to go on if it somehow still is. The sender then
-     * follows the room's current key, also when the update announcing it was lost.
-     */
+    // Re-keys the room if its key has gone stale, then refuses to go on if it somehow still is. The sender then
+    // follows the room's current key, also when the update announcing it was lost.
     void ensureRoomKeyIsFresh(StreamRoomData& room);
     // Unpublishes, closes the outgoing peer connection and drops the handle, each step whatever the others do (a
     // failure is logged); the publisher state is cleared afterwards.
     void stopPublication(StreamRoomData& room);
 
-    /**
-     * Re-keys a StreamRoom whose key has gone stale, without being asked to.
-     *
-     * The roster is the room's own — a re-key changes nothing but the key — so unlike `rotateStreamRoomKeys`
-     * this takes no arguments beyond the id and looks the members' public keys up itself.
-     */
+    // Re-keys a StreamRoom whose key has gone stale, without being asked to.
+    // The roster is the room's own — a re-key changes nothing but the key — so unlike `rotateStreamRoomKeys`
+    // this takes no arguments beyond the id and looks the members' public keys up itself.
     void autoRotateStreamRoomKeys(const std::string& streamRoomId);
 
     std::shared_ptr<StreamRoomData> getStreamRoomData(const std::string& streamRoomId);

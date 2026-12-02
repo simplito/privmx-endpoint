@@ -112,7 +112,6 @@ void ConnectionImpl::connectOver(
     _gatewayNotificationEventListener = _gateway->addNotificationEventListener(
         [&, this](const rpc::NotificationEvent& event) {
             if (event.type == "janus") {
-                // emit as raw
                 _eventMiddleware->emitNotificationEvent(event.type, convertJanusEventToCoreNotificationEvent(event));
             } else {
                 _eventMiddleware->emitNotificationEvent(

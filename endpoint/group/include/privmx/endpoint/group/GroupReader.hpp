@@ -36,8 +36,7 @@ public:
     server::GroupPublicInfo readPublicKey(const std::string& groupId);
 
     // Reads `groupIds` in one request per ServerApi::MAX_GROUPS_PER_GET_MANY and keeps each group served: the next
-    // plain `read` of that id returns it instead of asking again, once. An id the bridge answered with an error
-    // keeps nothing, so its `read` asks, and throws what the bridge says.
+    // plain `read` of that id returns it instead of asking again, once. An id answered with an error keeps nothing.
     void prefetch(const std::vector<std::string>& groupIds);
     void dropPrefetched();
 

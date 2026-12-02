@@ -109,7 +109,6 @@ void KvdbApiImpl::updateKvdb(
     const std::vector<core::GroupGrantWithKey>& groups
 ) {
 
-    // get current kvdb
     server::KvdbGetModel getModel;
     getModel.kvdbId = kvdbId;
     auto currentKvdb = _serverApi.kvdbGet(getModel).kvdb;
@@ -466,7 +465,6 @@ void KvdbApiImpl::assertKvdbExist(const std::string& kvdbId) {
 std::pair<core::ModuleKeys, int64_t> KvdbApiImpl::getModuleKeysAndVersionFromServer(std::string moduleId) {
     kvdb::server::KvdbGetModel params{.kvdbId = moduleId, .type = std::nullopt};
     auto kvdb = _serverApi.kvdbGet(params).kvdb;
-    // validate kvdb Data before returning data
     _kvdbDataSchemaMapper->assertDataIntegrity(kvdb);
     return std::make_pair(containerToModuleKeys(kvdb), kvdb.version);
 }

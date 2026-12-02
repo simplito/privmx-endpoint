@@ -60,8 +60,7 @@ void CommitEngine::commitWithRetry(const std::function<void()>& attempt) {
 }
 
 // A concurrent commit — most often a self-update, which every member under a blanked node runs on its own — moved
-// the generations or versions this one was planned against. Nothing about the request was wrong, so a fresh read
-// and a fresh plan are all it takes; anything else the bridge refuses is reported as it is.
+// the generations or versions this one was planned against; a fresh read and a fresh plan are all it takes.
 bool CommitEngine::isRetryableCommitRejection(const privmx::endpoint::core::Exception& e) {
     const unsigned int code = e.getCode();
     if (code == privmx::endpoint::server::GroupRotatedAlreadyException().getCode() ||
@@ -122,9 +121,8 @@ void CommitEngine::chainTo(keytree::CommitStatement& statement, const VerifiedGr
     // A clock behind the last committer's signs its date. The bridge takes a date equal to the previous one even
     // past its tolerance, so this never freezes; keep the max: the exception is equality, not "anything later".
     statement.date = std::max(statement.date, previous.date);
-    // What every reader will check, checked before this member signs it, on the verified read it was planned on
-    // (`describes` bound group.policy, group.creator and the roster to the latest statement). Without it, a mistaken
-    // app call by an honest member gives a malicious bridge a genuinely signed out-of-role statement to land.
+    // What every reader will check, checked before this member signs it: without it a mistaken app call by an
+    // honest member gives a malicious bridge a genuinely signed out-of-role statement to land.
     const std::set<std::string> users(group->users.begin(), group->users.end());
     const std::set<std::string> managers(group->managers.begin(), group->managers.end());
     if (const auto problem = keytree::TreeCommits::deltasProblem(statement, users, managers)) {
@@ -158,9 +156,8 @@ void CommitEngine::submit(
     if (statement.seq <= deps.treeVerifier.pinnedSeq(groupId)) {
         throw StalePlan{}; // planned behind a state this client verified (or committed) since
     }
-    // Under the lock: a concurrent commit of ours may have been refused as a lost race since this was planned. That
-    // is honest concurrency, so re-planned; a plan read that still serves no statement at that seq is refused there
-    // (`chainTo`).
+    // Under the lock: a concurrent commit of ours may have been refused as a lost race since this was planned.
+    // That is honest concurrency, so re-planned.
     if (!deps.treeVerifier.maySignAt(groupId, statement.seq)) {
         throw StalePlan{};
     }
@@ -250,14 +247,12 @@ Settled CommitEngine::settle(const std::string& groupId, const std::string& op, 
             return done;
         }
         // An event op (a rotation) found landed past its window is an earlier call's: this call is a new request,
-        // planned on a fresh read (`after` changed the group). Never Done then, or the key the caller wants replaced
-        // stays current with the call returning success.
+        // Never Done then, or the key the caller wants replaced stays current with the call returning success.
         return pending.namesEndState || commitDate() < pending.date + RELEASE_WINDOW_MS ? Settled::Done :
                                                                                           Settled::Reread;
     };
-    // Landed only when a verified read pinned it, or a statement chained above it, never on what the bridge serves as
-    // the head: a served head is unverified, and `landed` cannot refuse it (its `pinCommitted` passes over a statement
-    // below the pin). Before the gate, which lets go of the entry once the pin reaches its seq.
+    // Landed only when a verified read pinned it, or a statement chained above it, never on what the bridge serves
+    // as the head: a served head is unverified, and `landed` cannot refuse it.
     if (deps.treeVerifier.pinnedDigest(groupId) == pending.digest || landedBelowPin) {
         return finish(Settled::Proceed); // it landed; only the answer was lost
     }

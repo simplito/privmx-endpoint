@@ -82,8 +82,7 @@ bool GroupMetadata::carryMetadataForward(
 ) const {
     try {
         // One verified answer decides both whether a plane is carried and what it says: re-signing metadata this
-        // client has not attested would launder whatever the bridge served into an entry under the committer's name,
-        // and an unverified epoch would let the bridge talk this out of running.
+        // client has not attested would launder whatever the bridge served into an entry under the committer's name.
         const VerifiedGroup verified = deps.facade.readForKeys(groupId);
         const server::GroupInfo& group = *verified;
         bool carryPublic = false;
@@ -124,8 +123,7 @@ bool GroupMetadata::carryMetadataForward(
             return false;
         }
         // One write per carried plane, both off the one verified read: a metadata write moves neither the head nor
-        // the epoch it is checked against. A plane the caller holds no rule for is not written (the Bridge and every
-        // reader would refuse it): one whose author left stays unreadable until a holder of the rule rewrites it.
+        // the epoch it is checked against. A plane the caller holds no rule for is not written.
         const keytree::GroupRules rules = GroupDataSchemaMapper::rulesOf(group);
         const std::optional<std::string> self = keytree::GroupKeyResolver::ownUserId(group);
         const bool manager = self.has_value() &&

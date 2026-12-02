@@ -35,7 +35,6 @@ namespace group {
 
 // Deliberately 32-bit: the wire writes it as `u32be` into the chunk key, so the width is a format constraint.
 using ChunkIndex = std::uint32_t;
-// A count of bytes, or of chunks.
 using ByteCount = std::uint64_t;
 
 // What an envelope carries. Part of the signed (or sealed) header, so one kind is never opened as another: a
@@ -102,9 +101,7 @@ struct OpenedEnvelope {
     std::vector<WireRecipient> recipients;
     EnvelopeType type;
     // true when it was opened as a further recipient (`openSharedEnvelope`). The reader then never held the home
-    // group's key, so `groupId`, `keyId`, `keyVersion` and `type` are what the writer signed and nothing more:
-    // anyone in the context can write "from a member of group G" to a recipient. Whether the writer is a member
-    // of `groupId` is for the caller to establish against that group's roster, or to report as unknown.
+    // group's key, so `groupId`, `keyId`, `keyVersion` and `type` are the writer's signed claims and nothing more.
     bool homeGroupUnverified = false;
 };
 

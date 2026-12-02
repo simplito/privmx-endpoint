@@ -66,7 +66,6 @@ std::string WebRTCImpl::createAnswerAndSetDescriptions(
                                                                           ConnectionType::Subscriber;
     auto peerConnection = _peerConnectionManager->getConnectionWithSession(streamRoomId, connectionTypeEnum)
                               ->peerConnection;
-    // Set remote description
     std::promise<bool> tmp = std::promise<bool>();
     peerConnection->pc->SetRemoteDescription(
         sdp, type, [&]() { tmp.set_value(true); },
@@ -79,7 +78,6 @@ std::string WebRTCImpl::createAnswerAndSetDescriptions(
     if (tmp.get_future().wait_for(std::chrono::seconds(5)) == std::future_status::timeout) {
         throw stream::WebRTCException("SetRemoteDescriptionFailed");
     }
-    // Create answer
     std::promise<std::string> answer_spd = std::promise<std::string>();
     _bootstrapDataChannel = peerConnection->pc->CreateDataChannel(
         "JanusDataChannel", new libwebrtc::RTCDataChannelInit()

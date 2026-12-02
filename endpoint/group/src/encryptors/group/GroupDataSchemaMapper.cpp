@@ -215,8 +215,7 @@ void GroupDataSchemaMapper::assertPublicMetaIsAttested(
         throw GroupMembershipMismatchException();
     }
     // A member removed since may have written this, and still holds its key: nothing inside epoch N orders
-    // "written during N" against "written after N ended". `carryMetadataForward` carries the plane up
-    // to the new epoch under the remover's name; until it has, the plane reads as unattested.
+    // "written during N" against "written after N ended". Until `carryMetadataForward` runs it reads as unattested.
 }
 
 // The private plane's counterpart, against its own entry, its own tag domain and its own counter. The epoch
@@ -373,9 +372,7 @@ std::string GroupDataSchemaMapper::privateMetaTag(const std::string& key, int64_
 }
 
 // Head-entry integrity only: the DIO signature and field checksums, plus a comparison against the monotone version
-// pins that a per-entry tag cannot provide. Three pins, because the three counters move independently. Compares,
-// never stores: a response that passes here may still fail its tags or its author check, and a pin moved by such a
-// response would turn the next honest one into a fork (`storeVersionPins` runs once everything has passed).
+// pins. Compares, never stores: `storeVersionPins` runs once everything has passed.
 core::DataIntegrityObject GroupDataSchemaMapper::assertDataIntegrity(const server::GroupInfo& groupInfo) {
     // `history` is the same set of entries `data` is projected from, so the head of one is the head of the
     // other — and the roster plane's author comes out of `history`.

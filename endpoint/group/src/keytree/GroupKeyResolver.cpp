@@ -281,8 +281,7 @@ ResolveResult GroupKeyResolver::resolveWith(
     }
 
     // 0 asks for the current epoch. Anything else is checked before it is narrowed: a negative or oversized value
-    // must not wrap round into some real epoch, and an epoch past the current one has no key yet — answering it
-    // with the current key would hand out a key under a name it does not have.
+    // must not wrap round into some real epoch, and an epoch past the current one has no key yet.
     if (epoch < 0 || epoch > static_cast<std::int64_t>(std::numeric_limits<std::uint32_t>::max())) {
         result.failure = ResolveFailure::InvalidEpoch;
         return result;

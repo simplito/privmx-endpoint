@@ -102,7 +102,6 @@ bool EventApiImpl::isInternalContextEvent(
     Poco::JSON::Object::Ptr eventData,
     const std::optional<std::string>& internalContextEventType
 ) {
-    //check if type == "custom" and channel == "context/<contextId>/internal"
     LOG_TRACE("EventApiImpl", "isInternalContextEvent", "eventType: " + type)
     if (type == "custom") {
         auto channel = _subscriber.getSubscriptionQuery(subscriptions);
@@ -144,7 +143,6 @@ void EventApiImpl::processNotificationEvent(const std::string& type, const core:
     _guardedExecutor->exec([&, type, notification, channel]() {
         Poco::JSON::Object::Ptr data = notification.data.extract<Poco::JSON::Object::Ptr>();
         auto rawEvent = server::ContextCustomEventData::fromJSON(data);
-        // fix if not internal check
         if (channel == "context/custom/" INTERNAL_EVENT_CHANNEL_NAME "|contextId=" + rawEvent.id) {
             return;
         }

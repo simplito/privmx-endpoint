@@ -82,7 +82,6 @@ private:
     privmx::utils::ThreadSaveMap<std::string, std::shared_ptr<privmx::webrtc::FrameCryptor>> _frameCryptors;
 
     std::optional<std::function<void(libwebrtc::scoped_refptr<libwebrtc::RTCIceCandidate>)>> _onIceCandidate;
-    // onTrackInterfaces
     std::shared_mutex _onTrackInterfaceMutex;
     std::shared_ptr<OnTrackInterface> _roomOnTrackInterface;
     std::shared_ptr<privmx::utils::ThreadSaveMap<std::string, std::shared_ptr<OnTrackInterface>>>

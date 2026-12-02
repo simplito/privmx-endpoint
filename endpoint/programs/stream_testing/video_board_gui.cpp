@@ -130,7 +130,6 @@ void VideoPanel::OnPaint(wxPaintEvent& event)
     if(haveNewFrame) {
         std::shared_ptr<wxBitmap> tmp_bmp;
         {
-            // std::unique_lock<std::mutex> lock(m);
             tmp_bmp = bmp;
             haveNewFrame = false;
         }

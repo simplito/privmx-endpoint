@@ -235,14 +235,7 @@ keytree::TreeGroupState GroupOperations::climbForPlanning(
             );
         }
         // Garbled wraps must not let whoever garbled them block their own removal: the state is verified, and a
-        // removal wraps only fresh keys to public ones, so it plans without the climb whatever the blame says. The one
-        // exception uses no server data: a leaf that does not open with the session's key but climbs with a previous
-        // identity key this client was given (adoptPreviousIdentity) is our own key change, and renewLeaf restores
-        // it; planning on would abandon every member's history for nothing, unless the grant key is cached and
-        // history stays reachable anyway (a landed renewal caches it, so a member re-wrapping the leaf edge to the
-        // previous public key cannot bring the refusal back within the epoch). A garbled edge above the leaf opens with neither key, so renewLeaf cannot
-        // fix it and the removal goes on; so does one after a key changed without adoptPreviousIdentity (base
-        // behaviour: the removal abandons history).
+        // removal wraps only fresh keys to public ones, so it plans without the climb. One exception: renewLeaf.
         if (removing != nullptr && climb.failure != keytree::ClimbFailure::NotAMember) {
             const auto cachedGrantKey = cache->getGrantKey(keytree::GroupKeyResolver::epochOf(group->keyVersion));
             const bool historyStillReachable = cachedGrantKey.has_value() &&
@@ -457,7 +450,6 @@ void GroupOperations::add(const std::string& groupId, const std::vector<GroupMem
         throw core::Exception("bridge did not allocate a seat for every newcomer");
     }
 
-    // Handle for the whole operation
     const auto cache = deps.sessions.getOrCreate(groupId)->treeKeys();
     const VerifiedGroup& verified = requireVerified(read);
     const keytree::TreeGroupState state = climbForPlanning(verified, cache);
@@ -682,8 +674,7 @@ std::optional<bool> GroupOperations::remove(
     const VerifiedGroup& verified = requireVerified(read);
     const keytree::TreeGroupState state = climbForPlanning(verified, cache, &userIds);
     // Without the current grant key (a broken climb and nothing cached) the removal still goes through, and the
-    // epochs before it become unreachable. A malicious bridge can force this by garbling edges (edges are not in
-    // the tree hash) — it could destroy history anyway.
+    // epochs before it become unreachable. A malicious bridge could destroy history anyway.
     auto currentGrantKey = cache->getGrantKey(keytree::GroupKeyResolver::epochOf(currentEpoch));
     if (currentGrantKey.has_value() &&
         currentGrantKey->getPublicKey().toBase58DER() !=
@@ -691,9 +682,8 @@ std::optional<bool> GroupOperations::remove(
         currentGrantKey.reset(); // not the epoch's key: wrapped into the unit rung it would cut history off anyway
     }
     const bool abandonHistory = !currentGrantKey.has_value();
-    // Abandoning history (the Bridge's check, not a signed one) needs changeRules and both edit rules (the planes
-    // start over empty) beside the removal's own rules: refused here before signing. The deliberate trade-off:
-    // otherwise anyone holding removeMembers could wipe history by claiming a lost key.
+    // Abandoning history needs changeRules and both edit rules beside the removal's own: refused here before
+    // signing, or anyone holding removeMembers could wipe history by claiming a lost key.
     if (abandonHistory) {
         const std::string what = "a removal without the group's current key (it abandons the group's history)";
         try {
@@ -710,15 +700,13 @@ std::optional<bool> GroupOperations::remove(
         }
     }
     // Roster plane only: a removal must not wait on a metadata entry that may sit at an older epoch. With history
-    // abandoned the entry cannot be opened; the served roster, bound to the signed latest statement by
-    // `verifyTree`'s roster hash, stands in for it.
+    // abandoned the entry cannot be opened; the served roster, bound to the latest statement, stands in for it.
     const auto [attestedUsers, attestedManagers] = abandonHistory ?
         std::make_pair(currentGroup.users, currentGroup.managers) :
         mapper.validateAndGetAttestedRoster(currentGroup, keyProvider, groupPrivKeyResolver);
     keytree::TreeVerifier::assertSeatsMatchRoster(currentGroup, attestedUsers, attestedManagers);
     const std::string removerId = keytree::GroupKeyResolver::ownUserId(currentGroup).value();
 
-    // Handle for the whole operation
     keytree::TreeKeys tree(*cache);
     // Only the members the remover's path wraps to — never the departing ones, whose seats resolve to nobody.
     tree.setMemberKeyStrings(commitRecipientKeys(
@@ -1031,10 +1019,8 @@ bool GroupOperations::selfUpdate(
                 [&treeVerifier = deps.treeVerifier, &sessions = deps.sessions, groupId, contextId = group.contextId,
                  statement, users = attestedUsers, managers = attestedManagers, rules, grantKey = plan.grantKey] {
                     treeVerifier.pinCommitted(groupId, contextId, statement, users, managers, rules);
-                    // The epoch's own grant key (a self-update keeps the epoch; the climb checked it against the
-                    // verified state), now landed. A renewal planned on a scratch cache, so without this the next
-                    // removal would ask the leaf again, and the edges name no recipient: a member wrapping it back to
-                    // the previous public key would get the removal refused after every renewal.
+                    // The epoch's own grant key, now landed. A renewal plans on a scratch cache, so without this
+                    // the next removal would ask the leaf again and could be refused after every renewal.
                     sessions.getOrCreate(groupId)->treeKeys()->putGrantKey(
                         static_cast<std::uint32_t>(statement.keyVersion), grantKey
                     );

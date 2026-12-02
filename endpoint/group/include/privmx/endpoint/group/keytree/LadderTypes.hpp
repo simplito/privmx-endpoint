@@ -35,9 +35,7 @@ struct ArchiveRung {
     RungSpan span{0, 0};
     std::string blob; // ECIES ciphertext, base64. Opaque to the server.
     // Who to blame for detected tampering. `GroupKeyResolver::authenticated` sets it to the opener of `span.at` (from
-    // the signed statement) for a rung sealed under that opener's key and clears it for any other sealer, so the
-    // bridge alone cannot name a culprit. It is no proof of authorship: the seal is static ECDH, and anyone holding
-    // `sk_{span.at}` (every member of that epoch) can seal a rung under the opener's key and have it blamed on them.
+    // the signed statement). It is no proof of authorship: the seal is static ECDH.
     std::string author;
 };
 
@@ -71,8 +69,7 @@ struct DescentResult {
     // Oldest epoch actually recovered. Partial progress is cached and worth reporting.
     std::uint32_t reachedEpoch = 0;
     // Publisher of the offending rung, when `failure == Tampered`: the first rung at the failing hop that carries an
-    // author (opener-sealed) and opens to a wrong key, whichever candidate failed first. An unattributed rung (sealed
-    // by anybody else, e.g. a repair) never sets it, and cannot mask the opener's bad rung either.
+    // author and opens to a wrong key. An unattributed rung never sets it.
     std::optional<std::string> blame;
     // Rungs actually traversed, reported rather than inferred: a ladder carrying its skip rungs walks
     // `O(log delta)`, one that lost them walks `delta`.

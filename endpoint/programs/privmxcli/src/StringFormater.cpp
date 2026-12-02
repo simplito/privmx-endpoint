@@ -16,9 +16,6 @@ std::ostream& privmx::endpoint::privmxcli::StringFormater::toCPP(std::ostream& s
     stream << "\"";
     for (auto c : s) {
         switch (c) {
-            // case '\'':
-            //     stream << "\\'";
-            //     break;
             case '\"':
                 stream << "\\\"";
                 break;
@@ -65,9 +62,6 @@ std::ostream& privmx::endpoint::privmxcli::StringFormater::toPython(std::ostream
             case '\'':
                 stream << "\\'";
                 break;
-            // case '\"':
-            //     stream << "\\\"";
-            //     break;
             case '\\':
                 stream << "\\\\";
                 break;

@@ -60,8 +60,7 @@ void DeferredWork::scheduleSelfUpdate(
         return;
     }
     // The healer of a node commits within the window; everybody else under it waits the window out first and then
-    // finds (on a path read) the node already refilled, unless that healer is gone. Jitter keeps the healers of
-    // different nodes, and the stand-ins, from colliding on the generations they all refresh.
+    // finds the node already refilled, unless that healer is gone. Jitter keeps them from colliding.
     const auto delay = std::chrono::milliseconds(healsFirst ? 0 : windowMs) + jitter(windowMs);
     session->selfUpdate = PendingSelfUpdate{std::chrono::steady_clock::now() + delay, windowMs, attempts};
 }

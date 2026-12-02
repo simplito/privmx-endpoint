@@ -17,7 +17,6 @@ using namespace privmx::endpoint::group;
 // so without this prefix a rung could be replayed as a type 2 envelope and opened as message content.
 const std::string GroupEnvelopeEncryptor::ECIES_DOMAIN = "PMXENV1";
 
-// Domain label on the per-chunk key derivation. See `chunkKey`.
 const std::string GroupEnvelopeEncryptor::CHUNK_KEY_LABEL = "privmx/group/file-chunk";
 
 // Domain label on the location digest: a digest of a path can never be mistaken for a digest of anything else.

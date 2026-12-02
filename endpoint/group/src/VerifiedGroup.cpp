@@ -82,8 +82,7 @@ GroupRead VerifiedGroup::read(
         return GroupRead{.verified = std::nullopt, .unseated = std::move(group)};
     }
     // The hash binds the seat to a user id, not to this caller: every climb starts there and every commit signs as it.
-    // Checked before `verify` stores anything, so a served group with somebody else's seat (an envelope may name any
-    // group id) is never pinned; `verify` still proves the binding.
+    // Checked before `verify` stores anything, so a served group with somebody else's seat is never pinned.
     const auto assertOwnSeat = [&] {
         if (keytree::GroupKeyResolver::ownUserId(group) != connection.getImpl()->getMyUserId(group.contextId)) {
             throw GroupDataIntegrityException("the caller was served somebody else's seat");

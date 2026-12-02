@@ -41,10 +41,7 @@ namespace keytree {
 class TreeCommits {
 public:
     // Clock skew a statement's `date` may show against the checker's clock, both ways: the bridge's
-    // `CommitStatement.DATE_TOLERANCE_MS`. A reader allows a latest statement twice that ahead of its own clock, its
-    // own skew on top. That bounds how far a member and a misbehaving bridge can push the chain's dates ahead of real
-    // time, which matters because the UserVerifier is asked at each statement's date. It does not bound a freeze:
-    // the bridge takes a commit dated exactly as the statement it extends, however far ahead that one is.
+    // `CommitStatement.DATE_TOLERANCE_MS`. It bounds date creep, not a freeze.
     static constexpr std::uint64_t DATE_TOLERANCE_MS = 10 * 60 * 1000;
 
     // The domain tag of every preimage and sealed label in the key tree; the fields after it use core/BigEndian.hpp.
@@ -75,10 +72,8 @@ public:
         std::map<std::uint32_t, std::string>* subtreeHashes = nullptr
     );
 
-    // The same hash from one seat's view: its leaf, the records on its direct path (the others are absent from
-    // `state.nodes` or ignored) and the hash of each copath node, aligned with `TreeMath::copath`. Throws
-    // std::invalid_argument when the copath hashes do not fit the tree. The `CH` of each direct-path node goes into
-    // `subtreeHashes` when given.
+    // The same hash from one seat's view: its leaf, the records on its direct path and the hash of each copath node,
+    // aligned with `TreeMath::copath`. Throws std::invalid_argument when the copath hashes do not fit the tree.
     static std::string treeHashAlongPath(
         const TreeGroupState& state,
         std::uint32_t position,
@@ -90,8 +85,7 @@ public:
     static std::string rosterHash(std::vector<std::string> users, std::vector<std::string> managers);
 
     // Lowercase hex of `H("pmx-group-id\0" || lp(contextId) || lp(resourceId))`, as the bridge derives it at
-    // creation. It ties the id to the resourceId the creator signs at seq 1, so that statement cannot be served
-    // as another group's.
+    // creation. It ties the id to the resourceId the creator signs at seq 1.
     static std::string deriveGroupId(const std::string& contextId, const std::string& resourceId);
     // `hex(H("pmx-space-id\0" || lp(contextId) || lp(resourceId)))`, as the Bridge derives it.
     static std::string deriveSpaceId(const std::string& contextId, const std::string& resourceId);
@@ -105,9 +99,8 @@ public:
 
     // Identity of a statement as signed, for caching and for comparing two copies.
     static std::string digest(const CommitStatement& statement);
-    // Injective key of an operation a caller asked for (what a resend after an unknown outcome is matched by):
-    // lp(kind) || lp(part)*, lp = u32 big-endian length || bytes, so no separator a user id could hold makes two
-    // different operations equal.
+    // Injective key of an operation a caller asked for: lp(kind) || lp(part)*, lp = u32 big-endian length || bytes,
+    // so no separator a user id could hold makes two different operations equal.
     static std::string opKey(const std::string& kind, const std::vector<std::string>& parts = {});
 
     // A statement over the post state a plan describes. The roster lists are the post-commit roster; the deltas
@@ -133,9 +126,7 @@ public:
     static const std::vector<std::string>& ruleFields();
 
     // `hash` = `H("pmx-group-rules-v1\0" || lp(creator) || lp(field)* in `ruleFields` order)`. Strict: an object
-    // with exactly those eight fields, each "managers", "members" or "nobody"; anything else throws
-    // std::invalid_argument. Defaults are the signer's to fill, so such an object is never signed and, served, is
-    // an integrity error.
+    // with exactly those eight fields, each "managers", "members" or "nobody"; else std::invalid_argument.
     static GroupRules parseRules(const Poco::Dynamic::Var& policy, const std::string& creator);
 
     // The member of `rules` a field of `ruleFields` names. Throws std::invalid_argument on another name.
@@ -152,10 +143,7 @@ public:
     );
 
     // The role column of the op-effect table, on the rules and roster before `statement`: every rule the op touches.
-    // Create always (the committer is the creator); add `addMembers` (+ `changeRoles` seating a manager); remove
-    // `removeMembers` (+ `changeRoles` removing a manager); reseat `replaceMemberKeys`; roles `changeRoles`; policy
-    // `changeRules`; rotate and selfUpdate any member. A remove or roles statement that leaves a group that had
-    // managers with none is refused. False for an op without a row.
+    // A remove or roles statement that leaves a group that had managers with none is refused.
     static bool permits(
         const GroupRules& rules,
         const CommitStatement& statement,
@@ -163,11 +151,8 @@ public:
         const std::set<std::string>& managers
     );
 
-    // The roster-delta column of the op-effect table on the roster before `statement`: nullopt when the deltas fit the
-    // op, else what is wrong. Add, remove, reseat and roles carry deltas; an addition names newcomers only (an existing
-    // member is promoted by a roles statement), once each; a removal or reseat names members, never its committer; a
-    // role change names members, at least one of whom changes lists. Shared by `TreeVerifier`'s replay and the check
-    // before this client signs.
+    // The roster-delta column of the op-effect table on the roster before `statement`: nullopt when the deltas fit
+    // the op, else what is wrong. Shared by `TreeVerifier`'s replay and the check before this client signs.
     static std::optional<std::string> deltasProblem(
         const CommitStatement& statement,
         const std::set<std::string>& users,

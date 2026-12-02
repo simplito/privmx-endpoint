@@ -281,7 +281,6 @@ std::shared_ptr<privmx::endpoint::stream::StreamApiLowImpl::StreamRoomData> Stre
     std::vector<stream::Key> keys = generateWebRTCKeysFromStreamRoomInfo(streamRoom, sending);
     dataChannelMessageEncryptorV1 = std::make_shared<DataChannelMessageEncryptorV1>(keys);
     webRtc->updateKeys(streamRoomId, keys);
-    // setup event listener
     auto internalSubscriptionQuery{_subscriber.getInternalEventsSubscriptionQuery(streamRoomId)};
     auto updatedStreamRoom{
         _subscriber.buildQuery(EventType::STREAMROOM_UPDATE, EventSelectorType::STREAMROOM_ID, streamRoomId)
@@ -373,7 +372,6 @@ StreamHandle StreamApiLowImpl::createStream(const std::string& streamRoomId) {
     return streamHandle;
 }
 
-// Publishing stream
 StreamPublishResult StreamApiLowImpl::publishStream(const StreamHandle& streamHandle) {
     auto room = getStreamRoomData(streamHandle);
     // Held to the end: a room update arriving meanwhile waits, then sees the live publication. One handled before
@@ -400,7 +398,6 @@ StreamPublishResult StreamApiLowImpl::publishStream(const StreamHandle& streamHa
     streamData->sessionId = result.sessionId;
     // update/set sessionId in webrtc (for Janus - trickle)
     room->webRtc->updateSessionId(room->streamRoomId, result.sessionId, std::string("publisher"));
-    // Set remote description
     if (result.answer.has_value()) {
         room->webRtc->setAnswerAndSetRemoteDescription(
             room->streamRoomId, result.answer.value().sdp, result.answer.value().type, "publisher"
@@ -436,7 +433,6 @@ StreamPublishResult StreamApiLowImpl::updateStream(const StreamHandle& streamHan
     streamData->sessionId = result.sessionId;
     // update/set sessionId in webrtc (for Janus - trickle)
     room->webRtc->updateSessionId(room->streamRoomId, result.sessionId, std::string("publisher"));
-    // Set remote description
     if (result.answer.has_value()) {
         room->webRtc->setAnswerAndSetRemoteDescription(
             room->streamRoomId, result.answer.value().sdp, result.answer.value().type, "publisher"
@@ -554,7 +550,6 @@ void StreamApiLowImpl::updateSubscriberStream(
     if (!room->subscriberStream) {
         throw SubscriberStreamHandleNotInitialized();
     }
-    // Sending Request to Bridge
     server::StreamUpdateRemoteSubscriptionsModel model;
     model.streamRoomId = room->streamRoomId;
     model.subscriptionsToAdd = mapSubscriptions(subscriptionsToAdd);
@@ -805,7 +800,6 @@ std::string StreamApiLowImpl::buildSubscriptionQuery(
 
 std::pair<core::ModuleKeys, int64_t> StreamApiLowImpl::getModuleKeysAndVersionFromServer(std::string moduleId) {
     auto stream = getRawStreamRoom(moduleId);
-    // validate stream Data before returning data
     _streamRoomDataSchemaMapper->assertDataIntegrity(stream);
     return std::make_pair(containerToModuleKeys(stream), stream.version);
 }

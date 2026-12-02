@@ -47,8 +47,6 @@ void LoadingAnimation::start() {
                 
             }
             std::cout << "\b ";
-            // std::cout << "\x1b[2K";
-            // std::cout << "\r";
         }));
     }
 }

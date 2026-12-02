@@ -109,7 +109,6 @@ int main(int argc, char** argv) {
             if(!stop) {
                 N++;
                 run_timestamps.push_back(std::chrono::system_clock::now());
-                // std::cout << N << ": time - " << std::chrono::duration<double>{(run_timestamps[run_timestamps.size()-1] - run_timestamps[run_timestamps.size()-2])}.count()*1000 << "ms" << std::endl;
             }
         }
         cv.notify_all();

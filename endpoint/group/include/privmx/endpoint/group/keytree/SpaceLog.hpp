@@ -98,8 +98,7 @@ public:
     // H("pmx-space-roster-v1\0" || u32(#groups) || groups by id || u32(#users) || users by id).
     static std::string rosterHash(std::vector<SpaceLogGroup> groups, std::vector<SpaceLogUser> users);
     // Sets the deltas and the rosterHash that take `prior`'s recipients (none for a creation) to `groups` and
-    // `users`: a group whose epoch and key moved, in the same role, is refreshed; any other entry that differs is
-    // removed and added (which no statement may do: `apply` refuses it).
+    // `users`: a group whose epoch and key moved, in the same role, is refreshed.
     static void setRoster(
         SpaceStatement& statement,
         const std::optional<SpaceLogState>& prior,
@@ -120,19 +119,11 @@ public:
     );
 
     // The state after `statement`, which must be the one that may follow `prior` (std::nullopt: it is the first).
-    // Checks everything the statement itself can show: the chain, both signatures, the signer's standing among
-    // the recipients before it, that its deltas apply cleanly and only as its op allows (an add only adds absent
-    // recipients, a removal only removes present ones, a refresh only moves a recipient group to a later epoch and
-    // another key; each id once), that the result keeps a manager and hashes to its rosterHash, and the key version.
-    // A recipient group's pinned epoch and key move forward only, by any recipient: whether the key is the group's is
-    // the reader's to check (GroupApiImpl::requireGroupKeyRefreshesHold).
-    // What it cannot check is that `signer` is who holds `signerPubKey`: that is the caller's to ask the UserVerifier.
     // Throws GroupDataIntegrityException or GroupUnauthorizedSignerException.
     static SpaceLogState apply(const std::optional<SpaceLogState>& prior, const SpaceStatement& statement);
 
-    // A rung of the Space's key ladder: the key of version `target` sealed under the key of version `at` (target <
-    // at), AES-256-GCM with aad "pmx-space-rung\0" || lp(spaceId) || u64(at) || u64(target), as raw `iv || ciphertext
-    // || tag`. Unsigned: what it opens to is checked against the version's keyCommit by whoever uses it.
+    // A rung of the Space's key ladder: the key of version `target` sealed under the key of version `at`, AES-256-GCM
+    // with aad "pmx-space-rung\0" || lp(spaceId) || u64(at) || u64(target), as raw `iv || ciphertext || tag`.
     static std::string sealRung(
         const std::string& spaceId,
         std::uint64_t at,
@@ -149,9 +140,8 @@ public:
         const std::string& sealed
     );
 
-    // Verified states as the device keeps them (the Space pin store), by Space id. Per Space: u32-lp ids, u64
-    // numbers, its recipients, and one 32-byte commit per key version: about 250 B + 160 B a recipient + 32 B a key
-    // version. Decode is strict: nullopt on anything but what encode writes.
+    // Verified states as the device keeps them (the Space pin store), by Space id: u32-lp ids, u64 numbers, its
+    // recipients, and one 32-byte commit per key version. Decode is strict: nullopt on anything else.
     static std::string encodeStates(const std::map<std::string, SpaceLogState>& states);
     static std::optional<std::map<std::string, SpaceLogState>> decodeStates(const std::string& body);
 

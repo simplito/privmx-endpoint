@@ -66,8 +66,7 @@ public:
     );
 
     // Whether `wrappedBy` opened the epoch one of `routes` labels the key with (the group's creator or a remover,
-    // the only members who wrap an epoch's content key). Anybody in the context can wrap a key of their own to an
-    // epoch's public grant key; the opener, after `epochOpeners`, is a member's signed word.
+    // the only members who wrap an epoch's content key). The opener, after `epochOpeners`, is a member's signed word.
     static bool wrappedByEpochOpener(
         const std::vector<core::server::GroupKeysEntry>& routes,
         const std::string& wrappedBy,
@@ -75,8 +74,7 @@ public:
     );
 
     // The grant key of `epoch` (0: the current one). `seatedRead`: a read of this group the caller has already
-    // verified; its own current epoch then resolves off it rather than off a second read that would verify the same
-    // thing again. `with`: see ClimbWith.
+    // verified, so its own current epoch resolves off it rather than off a second read. `with`: see ClimbWith.
     privmx::crypto::PrivateKey resolveGroupPrivKey(
         const std::string& groupId,
         int64_t epoch,
@@ -107,10 +105,8 @@ public:
         const server::GroupGetKeyArchiveModel& params
     ) const;
 
-    // `resolver.resolve` for an epoch below the current one, fetching as little of the ladder as it can: first the
-    // canonical descent path (LadderMath::canonicalDescent), then, if a rung on it fails, the ways round the epoch it
-    // stopped at (LadderMath::detourSpans), and only then the closed window `[epoch, current]` as before. Every
-    // attempt is verified exactly as one over the whole window; an era boundary ends it at once.
+    // `resolver.resolve` for an epoch below the current one, fetching as little of the ladder as it can: the
+    // canonical descent, then the ways round where it stopped, then the closed window `[epoch, current]`.
     keytree::ResolveResult resolveDescending(
         keytree::GroupKeyResolver& resolver,
         const VerifiedGroup& group,
@@ -119,8 +115,7 @@ public:
     ) const;
 
     // Reaches back through the whole archive, however old the key is. A key past the cached head comes from
-    // `groupGetEpochKeys` by its id, not from a re-read of the group (`groupGet` serves only the current epochs).
-    // `moduleKeys`: the group's module keys, from the cache or (`fresh`) re-read; `resolver` opens their routes.
+    // `groupGetEpochKeys` by its id, not from a re-read of the group.
     core::DecryptedEncKeyV2 encKeyById(
         const std::string& groupId,
         const std::string& keyId,
@@ -133,8 +128,7 @@ public:
     ) const;
 
     // The sender only ever held a public key, so its epoch is recovered from the group's published history
-    // (`groupGetEpochKeys` by that key) rather than carried on the wire. `epochOut`: the epoch the key belongs to,
-    // set together with the key.
+    // (`groupGetEpochKeys` by that key) rather than carried on the wire.
     privmx::crypto::PrivateKey grantKeyForPubKey(
         const std::string& groupId,
         const std::string& groupPubKeyBase58,

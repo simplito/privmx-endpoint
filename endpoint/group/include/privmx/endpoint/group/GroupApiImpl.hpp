@@ -82,14 +82,11 @@ public:
     core::PagingList<GroupLogEntry> getGroupLog(const std::string& groupId, const core::PagingQuery& pagingQuery);
     bool renewLeaf(const std::string& groupId, const std::string& previousUserPrivKey);
     // After Connection::renewIdentity: the caller's own leaf of `groupId` re-wrapped with a previous identity key
-    // where the current one does not open it. Tried once per group by this GroupApi, before its first read of the
-    // group; a failure is logged and leaves the read to fail as it would have (renewLeaf remains).
+    // where the current one does not open it. Tried once per group; a failure is logged, never thrown.
     void renewOwnLeafOnce(const std::string& groupId);
 
-    // The pins the PinStore holds for `previous` (an earlier identity key of this user), taken only for groups
-    // with no pin under the current key (never replacing or raising one) and saved under the current key. No store,
-    // the current key, or adopted already: nothing. Throws core::LocalStateIntegrityException when the previous
-    // key's stored pins do not open (nothing adopted), and what the store throws.
+    // The pins the PinStore holds for `previous` (an earlier identity key of this user), taken only for groups with
+    // no pin under the current key. Throws core::LocalStateIntegrityException when those pins do not open.
     void adoptPreviousIdentity(const privmx::crypto::PrivateKey& previous);
 
     void updateGroupPublicMeta(const std::string& groupId, const core::Buffer& publicMeta, const int64_t version);
@@ -337,12 +334,10 @@ private:
     // concurrent commit (`isRetryableCommitRejection`) is rescheduled, up to MAX_SELF_UPDATE_ATTEMPTS in all.
     void selfUpdate(const std::string& groupId);
     // The flush point, at the end of a public call on `groupId` that succeeded: runs the group's due deferred work
-    // (`DeferredWork::run`), then `savePinsIfDue`. Best-effort: failures are logged, never thrown. Key
-    // resolution for containers only records work; nothing commits there.
+    // (`DeferredWork::run`), then `savePinsIfDue`. Best-effort: failures are logged, never thrown.
     void runDueWork(const std::string& groupId);
     // Saves the pins when a major move is marked, or a minor one and PIN_SAVE_IDLE_INTERVAL has passed since the last
-    // save. Never throws. Runs at the end of every verifying path (`SaveDuePins`), container key lookups included, so
-    // persisting rollback protection never waits for a GroupApi call.
+    // save. Never throws. Runs at the end of every verifying path (`SaveDuePins`).
     void savePinsIfDue() noexcept;
     struct SaveDuePins {
         GroupApiImpl& api;
@@ -469,10 +464,9 @@ private:
     );
 
     // -- spaces --
-    // A Space as the Bridge serves it, kept for a moment: writes are frequent and each needs the current key
-    // version and whether it is stale.
-    // ponytail: a time bound instead of events. A stale key is noticed up to SPACE_CACHE_MS late by a writer that
-    // made no change itself; subscribe to the Space's events and drop the entry on them if that window matters.
+
+    // A Space as the Bridge serves it, kept for a moment: writes are frequent and each needs the current key version.
+    // ponytail: a stale key is noticed up to SPACE_CACHE_MS late; subscribe to the Space's events if that matters.
     static constexpr std::int64_t SPACE_CACHE_MS = 5000;
     // decryptShared: recipient groups this client does not hold already, looked up at most (one request each).
     static constexpr std::size_t MAX_SHARED_LOOKUPS = 8;
@@ -512,9 +506,8 @@ private:
         std::string groupPubKey{};
     };
     void requireGroupKeyRefreshesHold(const std::string& contextId, const std::vector<GroupKeyRefresh>& refreshes);
-    // Why a refresh is refused, given the epoch the caller's own key tree gives its key (members only), the group's
-    // verified current epoch (when there is one) and, for an epoch below that, the key the group's verified chain
-    // opened it with (when it could be read); nullopt when it holds or nothing here can verify it.
+    // Why a refresh is refused, given the epoch the caller's own key tree gives its key, the group's verified current
+    // epoch and the key its verified chain opened it with; nullopt when it holds or nothing here can verify it.
     static std::optional<std::string> refusedRefresh(
         const GroupKeyRefresh& refresh,
         std::optional<std::int64_t> memberEpoch,
@@ -540,11 +533,8 @@ private:
         const std::vector<SpaceRecipient>& recipients,
         const std::vector<SpaceTarget>& targets
     );
-    // The key at `keyVersion`, cached per (Space, generation, version). The current version is unwrapped from the
-    // caller's entry served with `space`; an earlier one is descended to from it down the Space's key ladder
-    // (`spaceGetKeyArchive`, only the rungs on the way), every key checked against the verified keyCommit.
-    // When the ladder does not lead there (a rung someone who is no manager sealed wrong), the caller's own wrap of
-    // that version, or of one on the way, if the Bridge still has it.
+    // The key at `keyVersion`, cached per (Space, generation, version): unwrapped from the caller's entry, or
+    // descended to down the Space's key ladder, every key checked against the verified keyCommit.
     SpaceKeyUse spaceKeyAt(const server::SpaceInfo& space, std::int64_t keyVersion);
     // The key of `keyVersion` from the caller's own entry among `entries` (its user's, else a group's it is in),
     // signed by a verified user and the one the version's keyCommit names. Not cached.
@@ -554,8 +544,7 @@ private:
         const std::vector<server::SpaceKeyEntry>& entries
     );
     // A pruning manager's check of the ladder since `space.keysPrunedBelow`: a repair rung (at most `room`) for each
-    // canonical span with no rung that opens to the committed key, and whether every span then holds - only then
-    // may the rotation prune the earlier wraps.
+    // canonical span with no rung that opens to the committed key, and whether every span then holds.
     std::pair<std::vector<server::SpaceRung>, bool> spaceLadderRepairs(
         const server::SpaceInfo& space,
         std::size_t room
@@ -595,9 +584,8 @@ private:
     bool spaceKeyIsStale(const server::SpaceInfo& space);
     SpaceState toSpaceState(const server::SpaceInfo& space);
     privmx::utils::ThreadSaveMap<std::string, CachedSpace> _spaces;
-    // The highest key version each Space was seen at. Not dropped on a reconnect: it only ever moves forward.
-    // Guards the four below. The verified state of each Space this process has read: it only moves forward, and
-    // is not dropped on a reconnect.
+    // Guards the four below. The verified state of each Space this process has read: it only moves forward, and is
+    // not dropped on a reconnect.
     std::mutex _spaceLogsMutex;
     std::map<std::string, keytree::SpaceLogState> _spaceLogs;
     std::map<std::string, keytree::SpaceLogState> _spacePins; // what the device's store held at first use
@@ -626,13 +614,8 @@ private:
     // Lock order: GroupSession::commitMutex -> _pinSaveMutex -> _pinsMovedMutex. _pinsMovedMutex is a leaf, like
     // GroupSession::mutex and DeferredWork's lock (see CommitEngine and DeferredWork).
 
-    // Pins kept in the connection's PinStore, shared by every GroupApi of this identity on this Bridge.
-    // `loadPins` merges the slot into memory once, at construction; `savePins` merges memory into the slot
-    // (compare-and-swap, `PinBlob::higher`) and the result back into memory. `pinsMoved` only marks them; saves run
-    // after every own commit but a self-update before the call returns, in `runDueWork` (a major move at once, minor
-    // ones once PIN_SAVE_IDLE_INTERVAL has passed since the last save) and at the end of every verification
-    // (`SaveDuePins`), on disconnect and in the destructor. A failed
-    // save is logged and retried in full like a minor move; the pins in memory keep protecting this instance meanwhile.
+    // Pins kept in the connection's PinStore, shared by every GroupApi of this identity on this Bridge. `loadPins`
+    // merges the slot into memory once; `savePins` merges memory into the slot (`PinBlob::higher`) and back.
     void loadPins();
     void pinsMoved(bool major);
     bool savePins(bool all = false);

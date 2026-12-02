@@ -24,9 +24,6 @@ limitations under the License.
 
 using namespace privmx::endpoint::core;
 
-/**
- * using acccess token
- */
 std::string BackendRequester::backendRequest(
     const std::string& serverUrl,
     const std::string& accessToken,
@@ -39,7 +36,6 @@ std::string BackendRequester::backendRequest(
     return _backendRequest(serverUrl, headers, method, paramsAsJson);
 }
 
-/** public */
 std::string BackendRequester::backendRequest(
     const std::string& serverUrl,
     const std::string& method,
@@ -77,14 +73,13 @@ std::string BackendRequester::backendRequest(
         request_json->set("method", method);
         request_json->set("params", paramsObject);
 
-        // preparing data to be signed
         std::string requestPayload{utils::Utils::stringify(request_json)};
         std::string requestData{
             "POST\n/api\n" + requestPayload + "\n"
-        }; // UPPERCASE(HTTP_METHOD()) + "\n" + URI() + "\n" + RequestBody + "\n";
+        };
         auto timestamp = utils::Utils::getNowTimestampStr();
         std::string nonce{utils::Base64::from(crypto::Crypto::randomBytes(16))};
-        std::string dataToSign{timestamp + ";" + nonce + ";" + requestData}; //= `${timestamp};${nonce};${requestData}`;
+        std::string dataToSign{timestamp + ";" + nonce + ";" + requestData};
 
         auto signature = utils::Base64::from(crypto::Crypto::hmacSha256(apiKeySecret, dataToSign).substr(0, 20));
 
