@@ -96,6 +96,24 @@ DECLARE_ENDPOINT_EXCEPTION(EndpointGroupException, IncompleteEpochLadderExceptio
 DECLARE_ENDPOINT_EXCEPTION(EndpointGroupException, InvalidEnvelopeFormatException, "Malformed group envelope", 0x0012)
 DECLARE_ENDPOINT_EXCEPTION(EndpointGroupException, EnvelopeTruncatedFileException, "Encrypted file is shorter than its envelope declares", 0x0013)
 DECLARE_ENDPOINT_EXCEPTION(EndpointGroupException, CannotExtractGroupCustomEventException, "Cannot extract GroupCustomEvent", 0x0014)
+DECLARE_ENDPOINT_EXCEPTION(EndpointGroupException, EnvelopeWrongLocationException, "Envelope was written for another location", 0x0015)
+DECLARE_ENDPOINT_EXCEPTION(EndpointGroupException, EnvelopeWrongKindException, "Envelope is not the kind this call reads", 0x0016)
+DECLARE_ENDPOINT_EXCEPTION(EndpointGroupException, EnvelopeNotARecipientException, "Caller is not among the envelope's recipients", 0x0017)
+DECLARE_ENDPOINT_EXCEPTION(EndpointGroupException, EnvelopeWrongGroupException, "Envelope was written for another group", 0x0018)
+DECLARE_ENDPOINT_EXCEPTION(EndpointGroupException, EnvelopeWrongAuthorException, "Envelope was written by someone other than the expected author", 0x0019)
+DECLARE_ENDPOINT_EXCEPTION(EndpointGroupException, EnvelopeUnverifiedAuthorException, "The UserVerifier does not accept the key the envelope was signed with for its author", 0x001A)
+DECLARE_ENDPOINT_EXCEPTION(EndpointGroupException, EnvelopeAuthorNotMemberException, "The envelope's author is not a member of the group", 0x001B)
+DECLARE_ENDPOINT_EXCEPTION(EndpointGroupException, EnvelopeStaleEpochException, "Envelope is not from the group's current epoch", 0x001C)
+DECLARE_ENDPOINT_EXCEPTION(EndpointGroupException, EnvelopeAuthorNotStatedException, "A read must name the expected author or say that any author is accepted", 0x001D)
+DECLARE_ENDPOINT_EXCEPTION(EndpointGroupException, EnvelopeSequenceOrderException, "Sequence item or mark is out of order, repeated, or does not match what was read", 0x001E)
+DECLARE_ENDPOINT_EXCEPTION(EndpointGroupException, EnvelopeFileCorruptedException, "Encrypted file data is not what its envelope lists", 0x001F)
+DECLARE_ENDPOINT_EXCEPTION(EndpointGroupException, SpaceRecipientUnavailableException, "The caller cannot see the current key of a recipient Group of the Space", 0x0020)
+// 0x0021 and 0x0022: reserved, no longer thrown by the Endpoint. Kept, with their codes, for the wrappers that raise
+// them.
+DECLARE_ENDPOINT_EXCEPTION(EndpointGroupException, GroupAlreadyExistsException, "A Group or Space already exists, or existed, under this subject", 0x0021)
+DECLARE_ENDPOINT_EXCEPTION(EndpointGroupException, GroupWrongCreatorException, "The Group or Space was created by someone other than the expected user", 0x0022)
+// 0x0023 was GroupSubjectReboundException (removed with pinGroupToSubject): reserved, never reused.
+DECLARE_ENDPOINT_EXCEPTION(EndpointGroupException, CannotExtractSpaceChangedEventException, "Cannot extract SpaceChangedEvent", 0x0024)
 // clang-format on
 } // namespace group
 } // namespace endpoint

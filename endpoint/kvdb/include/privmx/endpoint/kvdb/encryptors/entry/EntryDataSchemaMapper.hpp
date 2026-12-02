@@ -89,7 +89,7 @@ public:
         const core::Buffer& publicMeta,
         const core::Buffer& privateMeta,
         const core::Buffer& data,
-        const std::string& authorPubKey,
+        const std::string& lastModifierPubKey,
         const std::optional<core::Error>& error,
         int64_t schemaVersion
     );

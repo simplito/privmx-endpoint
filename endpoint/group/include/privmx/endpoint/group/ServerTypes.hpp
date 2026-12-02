@@ -173,10 +173,38 @@ JSON_STRUCT(GroupArchiveRung, GROUP_ARCHIVE_RUNG_FIELDS);
     F(treeCommits, std::optional<std::vector<GroupTreeCommit>>)                                                        \
     F(copathHashes, std::optional<std::vector<std::string>>)                                                           \
     F(eraFloor, std::optional<int64_t>)                                                                                \
-    F(archivePrunedBelow, std::optional<int64_t>)                                                                      \
     F(policy, Poco::Dynamic::Var)                                                                                      \
-    F(history, std::vector<GroupHistoryEntryInfo>)
+    F(history, std::vector<GroupHistoryEntryInfo>)                                                                     \
+    F(visibleTo, std::optional<std::string>)
 JSON_STRUCT(GroupInfo, GROUP_INFO_FIELDS);
+
+// What `groupGetPublicKey` serves somebody who may hold no seat: the identity key, the roster and the latest
+// statement, which is what vouches for the key (TreeVerifier::verifyListed). No tree, no keys, no metadata.
+#define GROUP_PUBLIC_INFO_FIELDS(F)                                                                                    \
+    F(id, std::string)                                                                                                 \
+    F(contextId, std::string)                                                                                          \
+    F(resourceId, std::optional<std::string>)                                                                          \
+    F(creator, std::string)                                                                                            \
+    F(users, std::vector<std::string>)                                                                                 \
+    F(managers, std::vector<std::string>)                                                                              \
+    F(rosterVersion, int64_t)                                                                                          \
+    F(keyVersion, int64_t)                                                                                             \
+    F(groupPubKey, std::string)                                                                                        \
+    F(policy, Poco::Dynamic::Var)                                                                                      \
+    F(visibleTo, std::string)                                                                                          \
+    F(treeCommit, GroupTreeCommit)
+JSON_STRUCT(GroupPublicInfo, GROUP_PUBLIC_INFO_FIELDS);
+
+#define GROUP_GET_PUBLIC_KEY_MODEL_FIELDS(F) F(groupId, std::string)
+JSON_STRUCT(GroupGetPublicKeyModel, GROUP_GET_PUBLIC_KEY_MODEL_FIELDS);
+
+#define GROUP_GET_PUBLIC_KEY_RESULT_FIELDS(F) F(group, GroupPublicInfo)
+JSON_STRUCT(GroupGetPublicKeyResult, GROUP_GET_PUBLIC_KEY_RESULT_FIELDS);
+
+#define GROUP_SET_VISIBILITY_MODEL_FIELDS(F)                                                                           \
+    F(groupId, std::string)                                                                                            \
+    F(visibleTo, std::string)
+JSON_STRUCT(GroupSetVisibilityModel, GROUP_SET_VISIBILITY_MODEL_FIELDS);
 
 #define GROUP_SUMMARY_FIELDS(F)                                                                                        \
     F(id, std::string)                                                                                                 \
@@ -192,7 +220,8 @@ JSON_STRUCT(GroupInfo, GROUP_INFO_FIELDS);
     F(privateMetaVersion, int64_t)                                                                                     \
     F(rosterVersion, int64_t)                                                                                          \
     F(keyVersion, int64_t)                                                                                             \
-    F(policy, Poco::Dynamic::Var)
+    F(policy, Poco::Dynamic::Var)                                                                                      \
+    F(visibleTo, std::optional<std::string>)
 // Constant size: no roster and no statement, so `groupPubKey` is unvouched (TreeVerifier::pinnedAt).
 JSON_STRUCT(GroupSummary, GROUP_SUMMARY_FIELDS);
 
@@ -215,7 +244,8 @@ JSON_STRUCT(GroupKeyEntrySetForNewGroup, GROUP_KEY_ENTRY_SET_FOR_NEW_GROUP_FIELD
     F(groupPubKey, std::string)                                                                                        \
     F(groupKeys, std::optional<GroupKeyEntrySetForNewGroup>)                                                           \
     F(tree, GroupTreeState)                                                                                            \
-    F(commit, GroupTreeCommit)
+    F(commit, GroupTreeCommit)                                                                                         \
+    F(visibleTo, std::optional<std::string>)
 JSON_STRUCT(GroupCreateModel, GROUP_CREATE_MODEL_FIELDS);
 
 // The public metadata plane's write. CAS-guarded on `publicMetaVersion` and nothing else, so a concurrent
@@ -237,8 +267,8 @@ JSON_STRUCT(GroupUpdatePublicMetaModel, GROUP_UPDATE_PUBLIC_META_MODEL_FIELDS);
     F(version, int64_t)
 JSON_STRUCT(GroupUpdatePrivateMetaModel, GROUP_UPDATE_PRIVATE_META_MODEL_FIELDS);
 
-// A policy change is a signed commit: the policy travels as `commit.policy`, bound by its `policyHash`, and
-// lands under the same CAS as any commit. It touches neither metadata counter and appends no entry.
+// A rules change (op "policy") is a signed commit: the rules object travels as `commit.policy`, bound by its
+// `policyHash` (the rulesHash), and lands under the same CAS as any commit. It touches neither metadata counter and appends no entry.
 #define GROUP_UPDATE_POLICY_MODEL_FIELDS(F)                                                                            \
     F(id, std::string)                                                                                                 \
     F(commit, GroupTreeCommit)                                                                                         \
@@ -285,6 +315,15 @@ JSON_STRUCT(GroupDeletedEventData, GROUP_DELETED_EVENT_DATA_FIELDS);
     F(keyVersion, int64_t)                                                                                             \
     F(changeKind, std::string)
 JSON_STRUCT(GroupChangedEventData, GROUP_CHANGED_EVENT_DATA_FIELDS);
+// `spaceDeleted` carries the two ids only; the rest stays at its default.
+#define SPACE_CHANGED_EVENT_DATA_FIELDS(F)                                                                             \
+    F(spaceId, std::string)                                                                                            \
+    F(contextId, std::string)                                                                                          \
+    F(keyVersion, std::optional<int64_t>)                                                                              \
+    F(publicMetaVersion, std::optional<int64_t>)                                                                       \
+    F(privateMetaVersion, std::optional<int64_t>)                                                                      \
+    F(changeKind, std::optional<std::string>)
+JSON_STRUCT(SpaceChangedEventData, SPACE_CHANGED_EVENT_DATA_FIELDS);
 
 // One newcomer. Their seat is `transition.positions[i]` — named in one place, so the two cannot disagree.
 // A batch is not k additions sent together: the newcomers' paths overlap, so the delta re-keys their union once.
@@ -303,6 +342,202 @@ JSON_STRUCT(GroupAddMemberEntry, GROUP_ADD_MEMBER_ENTRY_FIELDS);
     F(expectedRosterVersion, int64_t)                                                                                  \
     F(commit, GroupTreeCommit)
 JSON_STRUCT(GroupAddMembersModel, GROUP_ADD_MEMBERS_MODEL_FIELDS);
+
+// A change of role for members already in the group: a roster entry and a `roles` statement, no key.
+#define GROUP_SET_ROLES_MODEL_FIELDS(F)                                                                                \
+    F(id, std::string)                                                                                                 \
+    F(changes, std::vector<GroupAddMemberEntry>)                                                                       \
+    F(keyId, std::string)                                                                                              \
+    F(data, Poco::Dynamic::Var)                                                                                        \
+    F(commit, GroupTreeCommit)                                                                                         \
+    F(expectedKeyVersion, int64_t)                                                                                     \
+    F(expectedRosterVersion, int64_t)
+JSON_STRUCT(GroupSetRolesModel, GROUP_SET_ROLES_MODEL_FIELDS);
+
+// -- spaces: a key in versions, wrapped for several groups and users ---------------------------------------------------
+
+// One of `groupId` and `userId` (with `pubKey`) is set.
+#define SPACE_RECIPIENT_FIELDS(F)                                                                                      \
+    F(groupId, std::optional<std::string>)                                                                             \
+    F(userId, std::optional<std::string>)                                                                              \
+    F(pubKey, std::optional<std::string>)                                                                              \
+    F(role, std::string)
+JSON_STRUCT(SpaceRecipient, SPACE_RECIPIENT_FIELDS);
+
+#define SPACE_KEY_RECIPIENT_FIELDS(F)                                                                                  \
+    F(groupId, std::optional<std::string>)                                                                             \
+    F(groupKeyVersion, std::optional<int64_t>)                                                                         \
+    F(userId, std::optional<std::string>)
+JSON_STRUCT(SpaceKeyRecipient, SPACE_KEY_RECIPIENT_FIELDS);
+
+// `data` and `signature` are the client's (base64); the Bridge checks only that every recipient has an entry.
+#define SPACE_KEY_ENTRY_FIELDS(F)                                                                                      \
+    F(keyVersion, int64_t)                                                                                             \
+    F(recipient, SpaceKeyRecipient)                                                                                    \
+    F(data, std::string)                                                                                               \
+    F(signature, std::string)
+JSON_STRUCT(SpaceKeyEntry, SPACE_KEY_ENTRY_FIELDS);
+
+// The key of `targetKeyVersion` sealed under the key of `atKeyVersion` (keytree::SpaceLog::sealRung), base64.
+#define SPACE_RUNG_FIELDS(F)                                                                                           \
+    F(atKeyVersion, int64_t)                                                                                           \
+    F(targetKeyVersion, int64_t)                                                                                       \
+    F(data, std::string)
+JSON_STRUCT(SpaceRung, SPACE_RUNG_FIELDS);
+
+// `groupPubKey`: the group's identity key at `groupKeyVersion`, as the Space's statements pin it.
+#define SPACE_GROUP_FIELDS(F)                                                                                          \
+    F(groupId, std::string)                                                                                            \
+    F(role, std::string)                                                                                               \
+    F(groupKeyVersion, int64_t)                                                                                        \
+    F(groupPubKey, std::optional<std::string>)
+JSON_STRUCT(SpaceGroup, SPACE_GROUP_FIELDS);
+
+#define SPACE_USER_FIELDS(F)                                                                                           \
+    F(userId, std::string)                                                                                             \
+    F(pubKey, std::string)                                                                                             \
+    F(role, std::string)
+JSON_STRUCT(SpaceUser, SPACE_USER_FIELDS);
+
+// A recipient group's key moved to a later epoch (its role stays).
+#define SPACE_GROUP_KEY_FIELDS(F)                                                                                      \
+    F(groupId, std::string)                                                                                            \
+    F(groupKeyVersion, int64_t)                                                                                        \
+    F(groupPubKey, std::string)
+JSON_STRUCT(SpaceGroupKey, SPACE_GROUP_KEY_FIELDS);
+
+// One signed statement of a Space's history: what changed (deltas) and a hash of the whole roster after it. Hashes
+// are hex, signatures base64. See keytree/SpaceLog.hpp.
+#define SPACE_STATEMENT_FIELDS(F)                                                                                      \
+    F(spaceId, std::string)                                                                                            \
+    F(contextId, std::string)                                                                                          \
+    F(seq, int64_t)                                                                                                    \
+    F(prevDigest, std::string)                                                                                         \
+    F(op, std::string)                                                                                                 \
+    F(date, int64_t)                                                                                                   \
+    F(keyVersion, int64_t)                                                                                             \
+    F(keyCommit, std::string)                                                                                          \
+    F(rosterHash, std::string)                                                                                         \
+    F(addedGroups, std::vector<SpaceGroup>)                                                                            \
+    F(addedUsers, std::vector<SpaceUser>)                                                                              \
+    F(removedGroups, std::vector<std::string>)                                                                         \
+    F(removedUsers, std::vector<std::string>)                                                                          \
+    F(refreshedGroups, std::vector<SpaceGroupKey>)                                                                     \
+    F(signer, std::string)                                                                                             \
+    F(signerPubKey, std::string)                                                                                       \
+    F(via, std::string)                                                                                                \
+    F(signature, std::string)                                                                                          \
+    F(viaSignature, std::string)
+JSON_STRUCT(SpaceStatement, SPACE_STATEMENT_FIELDS);
+
+#define SPACE_GET_STATEMENTS_MODEL_FIELDS(F)                                                                           \
+    F(id, std::string)                                                                                                 \
+    F(fromSeq, int64_t)                                                                                                \
+    F(limit, int64_t)
+JSON_STRUCT(SpaceGetStatementsModel, SPACE_GET_STATEMENTS_MODEL_FIELDS);
+
+#define SPACE_GET_STATEMENTS_RESULT_FIELDS(F) F(statements, std::vector<SpaceStatement>)
+JSON_STRUCT(SpaceGetStatementsResult, SPACE_GET_STATEMENTS_RESULT_FIELDS);
+
+#define SPACE_INFO_FIELDS(F)                                                                                           \
+    F(id, std::string)                                                                                                 \
+    F(contextId, std::string)                                                                                          \
+    F(creator, std::string)                                                                                            \
+    F(createDate, int64_t)                                                                                             \
+    F(lastModifier, std::string)                                                                                       \
+    F(lastModificationDate, int64_t)                                                                                   \
+    F(groups, std::vector<SpaceGroup>)                                                                                 \
+    F(users, std::vector<SpaceUser>)                                                                                   \
+    F(keyId, std::string)                                                                                              \
+    F(keyVersion, int64_t)                                                                                             \
+    F(keyIsStale, bool)                                                                                                \
+    F(seq, int64_t)                                                                                                    \
+    F(keys, std::vector<SpaceKeyEntry>)                                                                                \
+    F(publicMeta, Poco::Dynamic::Var)                                                                                  \
+    F(privateMeta, Poco::Dynamic::Var)                                                                                 \
+    F(publicMetaVersion, int64_t)                                                                                      \
+    F(privateMetaVersion, int64_t)                                                                                     \
+    F(keysPrunedBelow, std::optional<int64_t>)
+// `keysPrunedBelow`: the version the last honoured prune was made at (0: never). The rungs of the versions after it
+// have not been checked by a pruning manager.
+JSON_STRUCT(SpaceInfo, SPACE_INFO_FIELDS);
+
+#define SPACE_CREATE_MODEL_FIELDS(F)                                                                                   \
+    F(contextId, std::string)                                                                                          \
+    F(resourceId, std::string)                                                                                         \
+    F(recipients, std::vector<SpaceRecipient>)                                                                         \
+    F(keyId, std::string)                                                                                              \
+    F(keys, std::vector<SpaceKeyEntry>)                                                                                \
+    F(statement, SpaceStatement)                                                                                       \
+    F(publicMeta, Poco::Dynamic::Var)                                                                                  \
+    F(privateMeta, Poco::Dynamic::Var)
+JSON_STRUCT(SpaceCreateModel, SPACE_CREATE_MODEL_FIELDS);
+
+#define SPACE_CREATE_RESULT_FIELDS(F) F(spaceId, std::string)
+JSON_STRUCT(SpaceCreateResult, SPACE_CREATE_RESULT_FIELDS);
+
+#define SPACE_ID_MODEL_FIELDS(F) F(id, std::string)
+JSON_STRUCT(SpaceIdModel, SPACE_ID_MODEL_FIELDS);
+
+#define SPACE_GET_RESULT_FIELDS(F) F(space, SpaceInfo)
+JSON_STRUCT(SpaceGetResult, SPACE_GET_RESULT_FIELDS);
+
+// The Space's key ladder, a page at a time by `atKeyVersion` ascending (all rungs of a version together):
+// `nextKeyVersion` is where the next page starts. `keys`: the caller's own entries (its user's and its groups') of the
+// page's versions that still have them - a manager's rotation prunes the earlier versions' entries, anyone else's
+// keeps them, since the Bridge cannot check a rung. An earlier version is read by descending the rungs.
+#define SPACE_GET_KEY_ARCHIVE_MODEL_FIELDS(F)                                                                          \
+    F(id, std::string)                                                                                                 \
+    F(fromKeyVersion, std::optional<int64_t>)                                                                          \
+    F(toKeyVersion, std::optional<int64_t>)                                                                            \
+    F(limit, std::optional<int64_t>)
+JSON_STRUCT(SpaceGetKeyArchiveModel, SPACE_GET_KEY_ARCHIVE_MODEL_FIELDS);
+
+#define SPACE_GET_KEY_ARCHIVE_RESULT_FIELDS(F)                                                                         \
+    F(rungs, std::vector<SpaceRung>)                                                                                   \
+    F(keys, std::vector<SpaceKeyEntry>)                                                                                \
+    F(nextKeyVersion, std::optional<int64_t>)
+JSON_STRUCT(SpaceGetKeyArchiveResult, SPACE_GET_KEY_ARCHIVE_RESULT_FIELDS);
+
+#define SPACE_LIST_MODEL_EXTRA_FIELDS(F)
+JSON_STRUCT_EXT(SpaceListModel, core::server::ContainerListModel, SPACE_LIST_MODEL_EXTRA_FIELDS);
+
+#define SPACE_LIST_RESULT_FIELDS(F)                                                                                    \
+    F(spaces, std::vector<SpaceInfo>)                                                                                  \
+    F(count, int64_t)
+JSON_STRUCT(SpaceListResult, SPACE_LIST_RESULT_FIELDS);
+
+#define SPACE_ADD_RECIPIENTS_MODEL_FIELDS(F)                                                                           \
+    F(id, std::string)                                                                                                 \
+    F(recipients, std::vector<SpaceRecipient>)                                                                         \
+    F(keys, std::vector<SpaceKeyEntry>)                                                                                \
+    F(statement, SpaceStatement)
+JSON_STRUCT(SpaceAddRecipientsModel, SPACE_ADD_RECIPIENTS_MODEL_FIELDS);
+
+// A rotation; with `groups` or `users`, a removal - which is a rotation those recipients are left out of.
+#define SPACE_ROTATE_KEY_MODEL_FIELDS(F)                                                                               \
+    F(id, std::string)                                                                                                 \
+    F(keyId, std::string)                                                                                              \
+    F(keys, std::vector<SpaceKeyEntry>)                                                                                \
+    F(rungs, std::vector<SpaceRung>)                                                                                   \
+    F(repairRungs, std::optional<std::vector<SpaceRung>>)                                                              \
+    F(prune, std::optional<bool>)                                                                                      \
+    F(statement, SpaceStatement)                                                                                       \
+    F(expectedKeyVersion, int64_t)                                                                                     \
+    F(groups, std::optional<std::vector<std::string>>)                                                                 \
+    F(users, std::optional<std::vector<std::string>>)
+// `repairRungs` (earlier versions' spans with no rung that opens to the committed key) and `prune` (drop the wraps
+// of the earlier versions) only from a manager's statement; `prune` only once every rung since the last prune checks.
+JSON_STRUCT(SpaceRotateKeyModel, SPACE_ROTATE_KEY_MODEL_FIELDS);
+
+#define SPACE_ROTATE_KEY_RESULT_FIELDS(F) F(keyVersion, int64_t)
+JSON_STRUCT(SpaceRotateKeyResult, SPACE_ROTATE_KEY_RESULT_FIELDS);
+
+#define SPACE_UPDATE_META_MODEL_FIELDS(F)                                                                              \
+    F(id, std::string)                                                                                                 \
+    F(meta, Poco::Dynamic::Var)                                                                                        \
+    F(version, int64_t)
+JSON_STRUCT(SpaceUpdateMetaModel, SPACE_UPDATE_META_MODEL_FIELDS);
 
 // Removing several at once is not a convenience: done one at a time each removal advances the epoch on its own,
 // so every container the group can read goes stale k times and the rotation budget is charged k times.
@@ -358,18 +593,6 @@ JSON_STRUCT(GroupGetTreeCommitsModel, GROUP_GET_TREE_COMMITS_MODEL_FIELDS);
     F(genesisManagers, std::optional<std::vector<std::string>>)
 JSON_STRUCT(GroupGetTreeCommitsResult, GROUP_GET_TREE_COMMITS_RESULT_FIELDS);
 
-#define GROUP_CUT_ERA_MODEL_FIELDS(F)                                                                                  \
-    F(id, std::string)                                                                                                 \
-    F(newFloor, int64_t)                                                                                               \
-    F(expectedKeyVersion, int64_t)
-JSON_STRUCT(GroupCutEraModel, GROUP_CUT_ERA_MODEL_FIELDS);
-
-#define GROUP_PRUNE_ARCHIVE_MODEL_FIELDS(F)                                                                            \
-    F(id, std::string)                                                                                                 \
-    F(belowEpoch, int64_t)                                                                                             \
-    F(expectedKeyVersion, int64_t)
-JSON_STRUCT(GroupPruneArchiveModel, GROUP_PRUNE_ARCHIVE_MODEL_FIELDS);
-
 // One more rung for a span an epoch already published; the bridge records the caller as its author.
 #define GROUP_REPAIR_RUNG_MODEL_FIELDS(F)                                                                              \
     F(id, std::string)                                                                                                 \
@@ -409,7 +632,6 @@ JSON_STRUCT(GroupGetEpochKeysResult, GROUP_GET_EPOCH_KEYS_RESULT_FIELDS);
 #define GROUP_GET_KEY_ARCHIVE_RESULT_FIELDS(F)                                                                         \
     F(keyVersion, int64_t)                                                                                             \
     F(eraFloor, int64_t)                                                                                               \
-    F(archivePrunedBelow, std::optional<int64_t>)                                                                      \
     F(keyHistory, std::vector<GroupKeyHistoryEntry>)                                                                   \
     F(rungs, std::vector<GroupArchiveRung>)
 JSON_STRUCT(GroupGetKeyArchiveResult, GROUP_GET_KEY_ARCHIVE_RESULT_FIELDS);

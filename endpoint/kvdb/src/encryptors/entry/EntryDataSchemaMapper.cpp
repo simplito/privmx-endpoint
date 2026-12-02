@@ -79,8 +79,7 @@ std::tuple<KvdbEntry, core::DataIntegrityObject> EntryDataSchemaMapper::decrypt(
 
 KvdbEntryDataSchema::Version EntryDataSchemaMapper::getDataStructureVersion(const server::KvdbEntryInfo& entry) {
     return core::DataSchemaMapperUtils::mapVersionedData(
-        entry.kvdbEntryValue, KvdbEntryDataSchema::Version::UNKNOWN,
-        [](int64_t v) {
+        entry.kvdbEntryValue, KvdbEntryDataSchema::Version::UNKNOWN, [](int64_t v) {
             switch (v) {
             case KvdbEntryDataSchema::Version::VERSION_5:
                 return KvdbEntryDataSchema::Version::VERSION_5;
@@ -149,7 +148,7 @@ KvdbEntry EntryDataSchemaMapper::toLibKvdbEntry(
     const core::Buffer& publicMeta,
     const core::Buffer& privateMeta,
     const core::Buffer& data,
-    const std::string& authorPubKey,
+    const std::string& lastModifierPubKey,
     const std::optional<core::Error>& error,
     int64_t schemaVersion
 ) {
@@ -160,11 +159,13 @@ KvdbEntry EntryDataSchemaMapper::toLibKvdbEntry(
                 .key = entry.kvdbEntryKey,
                 .createDate = entry.createDate,
                 .author = entry.author,
+                .lastModificationDate = entry.lastModificationDate,
+                .lastModifier = entry.lastModifier,
             },
         .publicMeta = publicMeta,
         .privateMeta = privateMeta,
         .data = data,
-        .authorPubKey = authorPubKey,
+        .lastModifierPubKey = lastModifierPubKey,
         .version = entry.version,
         .error = error,
         .schemaVersion = schemaVersion

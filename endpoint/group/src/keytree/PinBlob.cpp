@@ -21,6 +21,8 @@ limitations under the License.
 #include <privmx/endpoint/core/BigEndian.hpp>
 #include <privmx/utils/Logger.hpp>
 
+#include "privmx/endpoint/group/keytree/TreeCommits.hpp"
+
 using namespace privmx::endpoint::group::keytree;
 namespace be = privmx::endpoint::core::bigendian;
 using Pin = TreeVerifier::Pin;
@@ -57,10 +59,10 @@ std::string PinBlob::record(const std::string& groupId, const Pin& pin, const Pl
     be::putU64(out, pin.rosterVersion);
     be::putLp(out, pin.roster.hash);
     be::putLp(out, pin.rules.creator);
-    be::putLp(out, pin.rules.update);
-    be::putLp(out, pin.rules.rotateKeys);
-    be::putLp(out, pin.rules.updatePolicy);
-    be::putLp(out, pin.rules.ownerCanBeRemovedFromManagers);
+    GroupRules rules = pin.rules;
+    for (const std::string& field : TreeCommits::ruleFields()) {
+        be::putLp(out, TreeCommits::ruleOf(rules, field));
+    }
     be::putLp(out, pin.rules.hash);
     be::putLp(out, pin.treeHash);
     be::putU64(out, pin.refusedSeq);
@@ -183,10 +185,9 @@ std::optional<PinSet> PinBlob::decode(const std::string& body) {
             pin.rosterVersion = in.u64();
             pin.roster.hash = in.lp();
             pin.rules.creator = in.lp();
-            pin.rules.update = in.lp();
-            pin.rules.rotateKeys = in.lp();
-            pin.rules.updatePolicy = in.lp();
-            pin.rules.ownerCanBeRemovedFromManagers = in.lp();
+            for (const std::string& field : TreeCommits::ruleFields()) {
+                TreeCommits::ruleOf(pin.rules, field) = in.lp();
+            }
             pin.rules.hash = in.lp();
             pin.treeHash = in.lp();
             pin.refusedSeq = in.u64();

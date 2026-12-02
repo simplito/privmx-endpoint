@@ -3,6 +3,7 @@
 
 #include "privmx/endpoint/core/Buffer.hpp"
 #include "privmx/endpoint/core/Types.hpp"
+#include <cstdint>
 
 namespace privmx {
 namespace endpoint {
@@ -31,6 +32,16 @@ struct ServerMessageInfo {
      * ID of the user who created the message
      */
     std::string author;
+
+    /**
+     * message's last modification timestamp
+     */
+    int64_t lastModificationDate;
+
+    /**
+     * ID of the user who last modified the message
+     */
+    std::string lastModifier;
 };
 
 /**
@@ -58,9 +69,9 @@ struct Message {
     core::Buffer data;
 
     /**
-     * public key of an author of the message
+     * public key of the user who last modified the message
      */
-    std::string authorPubKey;
+    std::string lastModifierPubKey;
 
     /**
      * Set when retrieval or decryption of the message failed, empty otherwise.

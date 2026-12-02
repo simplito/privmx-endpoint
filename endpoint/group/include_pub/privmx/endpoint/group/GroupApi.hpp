@@ -1,6 +1,7 @@
 #ifndef _PRIVMXLIB_ENDPOINT_GROUP_GROUPAPI_HPP_
 #define _PRIVMXLIB_ENDPOINT_GROUP_GROUPAPI_HPP_
 
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
@@ -20,7 +21,10 @@ class GroupApiImpl;
 /**
  * 'GroupApi' is a class representing Endpoint's API for Groups.
  *
- * A membership, key or policy change that failed may still take effect: the Bridge may have applied it and lost or
+ * A Group created before group rules existed (Bridge 3.1.0) is refused with server::GroupRulesUnsupportedException
+ * on every commit: it must be recreated.
+ *
+ * A membership, key or rules change that failed may still take effect: the Bridge may have applied it and lost or
  * refused the answer. For a bounded time, or until the Group changes in some other way, this client resends that
  * change before it makes any other change to the Group: a retry of the same call resends it (and returns once it is
  * found applied), and a different call completes it first. Key refreshes never hold anything back.
@@ -61,10 +65,10 @@ public:
      * rights) to the created Group
      * @param publicMeta public (unencrypted) metadata
      * @param privateMeta private (encrypted) metadata
-     * @param policies Group's policies. Who may add, remove, rotate and change the policy (`update`, `rotateKeys`,
-     * `updatePolicy`, `ownerCanBeRemovedFromManagers`) is signed into the Group's state with the creator;
-     * `inherit`/`default` (or absent) mean the built-in defaults (manager, manager, manager, yes), not the
-     * Context's; the Context can only deny further. The creator must hold `update` under them, or it could not write the Group's metadata.
+     * @param rules Group's rules (GroupRules), signed into the Group's state with the creator; an unset one takes
+     * its default ("managers"). GroupRulesUpdate::createImmutable is the preset of a Group
+     * whose membership, roles and rules never change. The creator must hold `editPublicMeta` and `editPrivateMeta`
+     * under them, or it could not write the Group's metadata.
      * @return ID of the created Group
      */
     std::string createGroup(
@@ -73,8 +77,39 @@ public:
         const std::vector<core::UserWithPubKey>& managers,
         const core::Buffer& publicMeta,
         const core::Buffer& privateMeta,
-        const std::optional<core::ContainerPolicy>& policies = std::nullopt
+        const std::optional<GroupRulesUpdate>& rules = std::nullopt,
+        const std::optional<core::Buffer>& idSeed = std::nullopt,
+        const std::string& visibleTo = "members"
     );
+
+    /**
+     * The ID of a Group created with `idSeed`: every client computes the same one from the Context and the seed,
+     * so no server has to be asked which Group belongs to an entity.
+     *
+     * A seed anybody can compute is a name anybody can take first. Creating a Group under a seed fails when one
+     * exists or ever existed; a caller who finds a Group under a derived ID checks who created it against who owns
+     * the entity before trusting it: `Group::creator` for a member, `GroupPublicKey::creator` (getGroupPublicKey)
+     * for a writer outside the Group, before `encryptAsOutsider` or naming it in `alsoFor`.
+     */
+    static std::string deriveGroupId(const std::string& contextId, const core::Buffer& idSeed);
+
+    /** `getGroup` for several Groups. One result per ID, in order; a Group that fails reports its own code. */
+    std::vector<GroupResult> getGroups(const std::vector<std::string>& groupIds);
+
+    /**
+     * The Group's current identity key, read and verified against the Group's latest statement. For a member,
+     * and for any user of the Context when the Group is visible to the Context (`setGroupVisibility`). `creator`
+     * is held to the same statement: what a writer outside the Group checks a Group found by `deriveGroupId` by.
+     */
+    GroupPublicKey getGroupPublicKey(const std::string& contextId, const std::string& groupId);
+
+    /**
+     * Sets who beside the members may read the Group's identity key, roster and statements: "members" or
+     * "context". Allowed by the `changeVisibility` rule (checked here on a verified read, and by the Bridge); the
+     * visibility itself is the Bridge's setting, not signed. Making a Group visible to the Context is what lets
+     * someone outside it write to it with `encryptAsOutsider`; it also shows the roster to every user of the Context.
+     */
+    void setGroupVisibility(const std::string& groupId, const std::string& visibleTo);
 
     /**
      * Adds members to a tree-backed Group, without advancing its key epoch.
@@ -89,6 +124,8 @@ public:
      *
      * A failed call may still take effect (see the class note); it is resent only while the UserVerifier still
      * vouches for the newcomers' keys.
+     *
+     * Allowed by the `addMembers` rule; adding a manager also needs `changeRoles`.
      *
      * @param groupId ID of the Group
      * @param newMembers the members to add, each with their public key and the role they take
@@ -105,17 +142,28 @@ public:
      * Incremental: only the leavers are named, and the roster that remains is derived from the Group's own
      * verified history. Metadata carries through untouched.
      *
-     * A failed call may still take effect (see the class note).
+     * Allowed by the `removeMembers` rule; removing a manager also needs `changeRoles`. The caller cannot remove
+     * itself (it mints the new epoch's key, so it would hold the key meant to exclude it): another member removes
+     * it. Refused when it would leave a Group that has managers with none. A failed call may still take effect (see
+     * the class note).
+     *
+     * The metadata planes are carried up to the new epoch under the caller's name, each only if the caller holds its
+     * rule (`editPublicMeta` / `editPrivateMeta`). A plane written by a removed member that the caller may not carry
+     * is refused by readers until a member holding the rule rewrites it (a warning is logged).
      *
      * When the caller's own leaf does not open, the removal still goes through (a member that garbled it cannot
      * block its own removal) and, unless this session holds the current Group key, abandons the Group's history for
-     * every member. After the caller's identity key changed and Connection::adoptPreviousIdentity was called, it is
-     * refused instead while the previous key still opens the leaf: call renewLeaf first.
+     * every member, which needs `changeRules`, `editPublicMeta` and `editPrivateMeta` beside the removal's own
+     * rules, and is refused by the Bridge while a Space names the Group. Without those rules it is refused before
+     * anything is sent (GroupUnauthorizedSignerException): the caller has lost the Group's current key; recover it
+     * with renewLeaf if its identity key changed, or leave the removal to a member who still holds the key or has
+     * those rules. After the caller's identity key changed and Connection::adoptPreviousIdentity was
+     * called, it is refused instead while the previous key still opens the leaf: call renewLeaf first.
      *
      * @param groupId ID of the Group
      * @param userIds IDs of the members to remove
      */
-    void removeGroupMembers(const std::string& groupId, const std::vector<std::string>& userIds);
+    int64_t removeGroupMembers(const std::string& groupId, const std::vector<std::string>& userIds);
 
     /**
      * Replaces the Group's key without changing who is in it: the key epoch advances, and a fresh Group key is
@@ -127,15 +175,80 @@ public:
      * take the old key for the current one. Content sealed before stays readable to the members.
      *
      * Not a remedy for a lost device: a device holding the identity key opens the new epoch as well. Change the
-     * identity key first, then rotate. Charged to the Group's rotation budget; allowed by the `rotateKeys` policy
-     * (managers, by default).
+     * identity key first, then rotate. Charged to the Group's rotation budget; any member may rotate.
      *
      * A failed call may still take effect (see the class note). A call made after it was found applied is a new
      * rotation.
      *
      * @param groupId ID of the Group
      */
-    void rotateGroupKey(const std::string& groupId);
+    int64_t rotateGroupKey(const std::string& groupId);
+
+    /**
+     * Lets members back in after their identity key was replaced and they cannot renew their own leaf (renewLeaf
+     * needs the previous key): everything they could open is re-keyed, the key epoch advances **once**, and the
+     * caller's new wraps go to the identity keys the Context lists for them now. They keep their seats, their roles
+     * and their place on the roster; whoever still holds a previous key reads nothing written from here on.
+     *
+     * The members' current keys go through the Connection's UserVerifier like any key this client wraps to: with
+     * key continuity on (Connection::useKeyContinuity), accept the change first (Connection::acceptKeyChange).
+     *
+     * Allowed by the `replaceMemberKeys` rule. The caller cannot be among `userIds`. A caller that has lost the
+     * Group's current key abandons its history, under the same extra rules and with the same refusal as
+     * removeGroupMembers (renewLeaf, or a member who still holds the key, then). A failed call may still take
+     * effect (see the class note).
+     *
+     * @param groupId ID of the Group
+     * @param userIds IDs of the members whose key is replaced
+     * @return the Group's key epoch after the call
+     */
+    int64_t replaceGroupMemberKeys(const std::string& groupId, const std::vector<std::string>& userIds);
+
+    /**
+     * Changes the role of members already in the Group. No key moves: a role decides what the Bridge and the other
+     * members accept from somebody, not what they can read.
+     *
+     * Allowed by the `changeRoles` rule. Refused when it would leave a Group that has managers with none. A failed
+     * call may still take effect (see the class note).
+     *
+     * A demotion refuses a metadata plane written by an author who loses that plane's rule with it: carried
+     * forward under the caller's name as for updateGroupRules.
+     *
+     * @param groupId ID of the Group
+     * @param changes the members and the role each takes ("user" or "manager")
+     */
+    void setGroupRoles(const std::string& groupId, const std::vector<GroupRoleChange>& changes);
+
+    /**
+     * Changes the Group's rules (GroupRules), as a signed commit by a member the current rules allow `changeRules`.
+     *
+     * The rules and the creator are part of the Group's signed state; every member follows the change along the
+     * commit chain. The call is refused for non-members and, before anything is signed, for a member without
+     * `changeRules`. It may be retried internally when another commit lands concurrently. No key, epoch or roster
+     * moves, and neither metadata version moves.
+     *
+     * A narrowing of `editPublicMeta` or `editPrivateMeta` refuses that plane when its author loses the rule: this
+     * call carries such a plane forward under the caller's name, and is refused before signing when the caller itself
+     * would lose that plane's rule while such a plane exists. Until that carry-forward completes (it is retried by
+     * this client's next call on the Group if it fails), `getGroup` returns a set `error` for such a plane,
+     * also to concurrent readers; any write of the plane by a member holding its rule repairs it.
+     *
+     * @param groupId ID of the Group
+     * @param rules the rules to change; an unset one stays as it is
+     */
+    void updateGroupRules(const std::string& groupId, const GroupRulesUpdate& rules);
+
+    /**
+     * The Group's history: every signed statement since its creation, verified from the first to the one the Group
+     * is at now (the chain, what each kind of statement may change, the role of whoever signed it).
+     *
+     * Reads the whole chain on every call, so its cost grows with the Group's age, not with `limit`.
+     *
+     * @param groupId ID of the Group
+     * @param pagingQuery `skip`, `limit` and `sortOrder` ("asc": oldest first, "desc": newest first)
+     * @return the statements in the requested window, and how many there are in all
+     */
+    core::PagingList<GroupLogEntry> getGroupLog(const std::string& groupId, const core::PagingQuery& pagingQuery);
 
     /**
      * Re-wraps the caller's own leaf to its current identity key after that key changed in the Context.
@@ -165,7 +278,7 @@ public:
      * Updates a Group's public (unencrypted) metadata, and nothing else.
      *
      * The three things a Group's metadata used to be updated by one call — public metadata, private metadata
-     * and policies — are three separate calls, each with its own permission on the Bridge. This one cannot
+     * and rules — are three separate calls, each with its own permission on the Bridge. This one cannot
      * touch the other two: the request it sends has no field to carry them in, so the permission bounds what
      * the call can *do*, not merely what it is meant for.
      *
@@ -178,6 +291,8 @@ public:
      * the Group and build the update again. The version checked is `Group::publicMetaVersion` alone, so a
      * concurrent private-metadata write cannot make this one lose.
      *
+     * Allowed by the `editPublicMeta` rule.
+     *
      * @param groupId ID of the Group to update
      * @param publicMeta public (unencrypted) metadata
      * @param version current `publicMetaVersion` of the updated Group
@@ -188,33 +303,13 @@ public:
      * Updates a Group's private (encrypted) metadata, and nothing else.
      *
      * The counterpart of `updateGroupPublicMeta`, with its own permission on the Bridge and its own version
-     * counter: the version checked is `Group::privateMetaVersion` alone.
+     * counter: the version checked is `Group::privateMetaVersion` alone. Allowed by the `editPrivateMeta` rule.
      *
      * @param groupId ID of the Group to update
      * @param privateMeta private (encrypted) metadata
      * @param version current `privateMetaVersion` of the updated Group
      */
     void updateGroupPrivateMeta(const std::string& groupId, const core::Buffer& privateMeta, const int64_t version);
-
-    /**
-     * Sets a Group's policies, as a signed commit by a member the current policy allows `updatePolicy`.
-     *
-     * The rules that govern commits (`update`, `rotateKeys`, `updatePolicy`, `ownerCanBeRemovedFromManagers`) and
-     * the creator are part of the Group's signed state; every member follows the change along the commit chain. The
-     * call is refused for non-members and, before anything is signed, for a member without `updatePolicy`. It may be
-     * retried internally when another commit lands concurrently. No key, epoch or roster moves, and neither metadata
-     * version moves.
-     *
-     * A narrowing of `update` refuses metadata written by an author who loses it: this call carries such a plane
-     * forward under the caller's name, and is refused before signing when the caller itself would lose `update`
-     * while such a plane exists. Until that carry-forward completes (it is retried by this client's next call on the
-     * Group if it fails), `getGroup` returns a set `error` for such a plane, also to concurrent readers;
-     * any metadata write by a member holding `update` repairs it.
-     *
-     * @param groupId ID of the Group to update
-     * @param policies Group's policies
-     */
-    void updateGroupPolicy(const std::string& groupId, const core::ContainerPolicy& policies);
 
     /**
      * Deletes a Group by given Group ID.
@@ -246,276 +341,505 @@ public:
     core::PagingList<GroupSummary> listGroups(const std::string& contextId, const core::PagingQuery& pagingQuery);
 
     /**
-     * Seals content for a Group, as one of its members.
+     * "Bound to no location": the one Path accepted where a location goes, for a value that belongs to no spot
+     * in the application's data. An empty Path is refused: leaving the location out has to be said.
      *
-     * The returned envelope is self-contained: it names the Group and the key version it was sealed under, so
-     * any member can `decrypt` it later — including after the Group's key has rotated — without being told
-     * anything alongside it. It is signed with your own key, so a reader also learns that you wrote it.
+     * What is given up: the application's server can move such an envelope to another record of the same
+     * Group, or hand back an older one, and nothing here notices. The author, the epoch and the Group are
+     * checked as always. An envelope written with no location never opens with one, and the other way round
+     * (EnvelopeWrongLocationException both ways).
+     */
+    static Path noLocation();
+
+    /**
+     * The bytes of an identifier, for a PathSegment with `isId` set. Spells every identifier one way: a UUID
+     * (32 hex digits, 8-4-4-4-12, or that in braces; any case) becomes its 16 bytes, anything else its bytes
+     * as given, each behind a byte that says which it is. Two clients that spell one identifier differently
+     * would otherwise bind to two different paths.
+     */
+    static core::Buffer idFromString(const std::string& identifier);
+
+    /**
+     * The part of an envelope (a message's or a file's) readable without any key: for a server that refuses
+     * writes early, such as one from a stale epoch. Nothing in it is authenticated.
+     */
+    static EnvelopeHeader peekEnvelope(const core::Buffer& envelope);
+    /**
+     * The plain part of a sequence item or mark. For a server that refuses stale writes: remember the epoch of
+     * a sequence when its header arrives (`peekEnvelope` gives its `sequenceId`), then match every item to it.
+     */
+    static SequenceItemHeader peekSequenceItem(const core::Buffer& itemOrMark);
+
+    /**
+     * Seals content for a Group, as one of its members, bound to a location in the application's data.
      *
-     * Requires membership. To seal for a Group you are not in, use `encryptAnonymously`.
+     * The envelope opens only with the same `location`: a server that stores it under another record gets
+     * EnvelopeWrongLocationException on every reader. It is signed with the caller's key and names the caller.
+     * `options.alsoFor` adds readers beside the Group: other Groups, single users.
      *
-     * @param groupId ID of the Group to seal for
+     * @param groupId ID of the Group to seal for; the caller must be a member
+     * @param location where the value lives, at least one segment, or `noLocation()`
      * @param content data to encrypt
      * @return the envelope
      */
-    Envelope encrypt(const std::string& groupId, const core::Buffer& content);
+    Envelope encrypt(
+        const std::string& groupId,
+        const Path& location,
+        const core::Buffer& content,
+        const EncryptOptions& options = {}
+    );
+
+    /**
+     * Opens an envelope written by a member of `groupId` with `encrypt`.
+     *
+     * Each of the four reading calls takes exactly one kind of envelope and throws EnvelopeWrongKindException
+     * for the others:
+     *   decrypt              written by a member of this Group
+     *   decryptFromOutsider  written to this Group, signed, by a non-member
+     *   decryptAnonymous     written to this Group, unsigned
+     *   decryptShared        written in another Group, shared through `alsoFor`
+     * So what a non-member wrote is never shown as a member's, and what nobody signed is never shown as
+     * somebody's.
+     *
+     * Checked before anything is returned: the envelope names `groupId` (EnvelopeWrongGroupException), it
+     * was written for `location` (EnvelopeWrongLocationException), the epoch its header claims is the epoch
+     * of the key that opened it, its author is the expected one (EnvelopeWrongAuthorException), the
+     * UserVerifier accepts the signing key for that author (EnvelopeUnverifiedAuthorException), and the author
+     * is a member of the Group now (EnvelopeAuthorNotMemberException).
+     *
+     * A removed member keeps the keys of the epochs they were in. For content that arrived as new, set
+     * `options.currentEpochOnly` (EnvelopeStaleEpochException), and have the application's server refuse
+     * envelopes that are not from the current epoch (`peekEnvelope`).
+     */
+    DecryptedEnvelope decrypt(
+        const std::string& groupId,
+        const Path& location,
+        const Envelope& envelope,
+        const DecryptOptions& options
+    );
+
+    /** `decrypt` for a page of envelopes of one Group. Never throws for a bad item: each reports its own code. */
+    std::vector<DecryptResult> decryptMany(const std::string& groupId, const std::vector<DecryptItem>& items);
+
+    /**
+     * Seals content for a Group the caller is not a member of, signed by the caller: they can write and prove
+     * it was them, and cannot read it back. The Group opens it with `decryptFromOutsider`.
+     *
+     * The Group's current key is read and verified here; none is passed in.
+     * @param contextId ID of the Context the Group is in
+     */
+    Envelope encryptAsOutsider(
+        const std::string& contextId,
+        const std::string& groupId,
+        const Path& location,
+        const core::Buffer& content,
+        const EncryptOptions& options = {}
+    );
 
     /**
      * Seals content for a Group without revealing, or proving, who sent it.
-     *
-     * Needs only public information — the Group's ID and its identity public key, both readable from
-     * `Group::groupPubKey` — so it works whether or not you are a member, and makes no server call. A
-     * throwaway keypair is generated per call and discarded, which is what makes the result unattributable:
-     * members open it with `decrypt`, which reports `ENVELOPE_ANONYMOUS` and no author.
-     *
-     * You cannot read back what you sealed here. Only the Group can.
-     *
-     * If the Group later rotates its identity key, envelopes already sealed to the old one stay readable, as
-     * long as the Group's history has not been pruned past that point.
-     *
-     * @param groupId ID of the Group to seal for
+     * Needs only public information - the Group's ID and its identity public key - and makes no server call.
+     * The Group opens it with `decryptAnonymous`, which reports no sender.
      * @param groupPubKey the Group's identity public key (base58-DER encoded)
-     * @param content data to encrypt
-     * @return the envelope
      */
     Envelope encryptAnonymously(
         const std::string& groupId,
         const std::string& groupPubKey,
+        const Path& location,
         const core::Buffer& content
     );
 
     /**
-     * Opens an envelope sealed by `encrypt` or by `encryptAnonymously`.
-     *
-     * Which of the two it was is reported as `DecryptedEnvelope::type`, and that decides what the result's
-     * `authorPubKey` is worth: `ENVELOPE_FROM_MEMBER` means the signature was verified and the author is who
-     * it says; `ENVELOPE_ANONYMOUS` means the sender is unknown and `authorPubKey` is empty. Branch on the
-     * type, not on the field being non-empty.
-     *
-     * A file envelope is not accepted here — open one with `beginFileDecryption`.
-     *
-     * @param envelope envelope to open
-     * @return the content, and what could be established about its author
+     * Opens an envelope written to `groupId`, and signed, by someone who is not a member (`encryptAsOutsider`).
+     * The sender is who they say; whether they may write here is the application's question to answer.
      */
-    DecryptedEnvelope decrypt(const Envelope& envelope);
-
-    /**
-     * Begins sealing a file for a Group, as one of its members.
-     *
-     * ## How sealing a file works
-     *
-     * The library never touches your storage or your network. It converts bytes and hands them straight back;
-     * where they come from and where they go is entirely yours. You drive it in three steps:
-     *
-     *   1. `beginFileEncryption` — name the Group and declare the plaintext size. You get a handle, not data.
-     *   2. `encryptFileChunk` — push plaintext in, take ciphertext out. As many times as you like.
-     *   3. `finishFileEncryption` — get the envelope.
-     *
-     * Keep **both** outputs. The ciphertext is the file. The envelope is a small header naming the Group, the
-     * key version, the author and the size, and without it nobody can open the ciphertext — not even a member
-     * of the Group. Store them however suits you: two files, two columns, the envelope prepended to the
-     * ciphertext. The library has no opinion, because it never sees your storage.
-     *
-     *     FileHandle h = api.beginFileEncryption(groupId, plaintextSize);
-     *     while (source.hasMore()) {
-     *         sink.write(api.encryptFileChunk(h, source.read(1 << 20)));  // may write nothing; that is normal
-     *     }
-     *     Envelope envelope = api.finishFileEncryption(h);  // keep this alongside the ciphertext
-     *
-     * Memory stays flat no matter how large the file — but only if you write each `encryptFileChunk` result
-     * out as it arrives. Collecting the ciphertext in a buffer defeats the whole design, and in a WebAssembly
-     * build will exhaust the heap.
-     *
-     * The size is declared up front, as it is for a Store file, and enforced at `finishFileEncryption`:
-     * supplying less than you promised is an error, because it cannot be told apart from a file cut short.
-     *
-     * Calls on one handle may come from several threads; they are applied one at a time, in no guaranteed
-     * order, and a call after the handle is finished is refused. Push chunks in order, from one caller, to get
-     * the file you meant.
-     *
-     * @param groupId ID of the Group to seal for
-     * @param size total size of the plaintext file, in bytes
-     * @return handle to seal file data with
-     */
-    FileHandle beginFileEncryption(const std::string& groupId, const FileSize size);
-
-    /**
-     * Begins sealing a file for a Group without revealing, or proving, who sent it.
-     *
-     * The file counterpart of `encryptAnonymously`. Driven exactly like `beginFileEncryption` — same
-     * `encryptFileChunk`, same `finishFileEncryption`, and the ciphertext it produces is byte-for-byte the
-     * same shape. Only the envelope differs, in how it wraps the file key.
-     *
-     * Needs public information only: the Group's ID and its identity public key. No membership, no server
-     * call. A throwaway keypair is generated and discarded, so the result is unattributable — and therefore
-     * unreadable to you afterwards. Only the Group can open it.
-     *
-     * Because nothing about it is attributable, nothing about it is authorised or metered either. If you
-     * accept these from the open internet, bound the size and the volume in your own transport.
-     *
-     * @param groupId ID of the Group to seal for
-     * @param groupPubKey the Group's identity public key (base58-DER encoded)
-     * @param size total size of the plaintext file, in bytes
-     * @return handle to seal file data with
-     */
-    FileHandle beginFileEncryptionAnonymously(
+    DecryptedOutsiderEnvelope decryptFromOutsider(
         const std::string& groupId,
-        const std::string& groupPubKey,
-        const FileSize size
+        const Path& location,
+        const Envelope& envelope,
+        const DecryptOptions& options
+    );
+
+    /** Opens an unsigned envelope written to `groupId` (`encryptAnonymously`). There is no sender to report. */
+    DecryptedAnonymousEnvelope decryptAnonymous(
+        const std::string& groupId,
+        const Path& location,
+        const Envelope& envelope
     );
 
     /**
-     * Seals the next piece of a file: takes plaintext, returns ciphertext.
+     * Opens an envelope written in another Group and shared with the caller through `alsoFor`: as a user, or
+     * as a member of one of the recipient Groups. The caller need not know which. `location` is the one the
+     * author wrote it at.
      *
-     * You supply the bytes — nothing is read from anywhere. Blocks may be any size up to 4 MiB and need not
-     * align with anything; the library finds its own internal boundaries.
+     * The result has a sender, not an author. Check `senderMembership`: anyone in the Context can address an
+     * envelope to the caller and name any Group as its origin.
      *
-     * The return covers whichever internal chunks this call completed, so it is **empty whenever your block
-     * did not finish one**, and larger than your block when it finished several. Neither is an error. Write
-     * whatever comes back straight out, in the order it comes back.
+     * The recipient Groups are named by the envelope's unsigned header: those this client already holds (read or
+     * pinned) are tried first, and at most 8 others are looked up (a request each). An envelope whose route to the
+     * caller lies past them reads as not addressed to the caller.
      *
-     * @param fileHandle handle from `beginFileEncryption` or `beginFileEncryptionAnonymously`
-     * @param plainChunk plaintext to append, at most 4 MiB
-     * @return ciphertext to store, possibly empty
+     * Throws EnvelopeNotARecipientException when the caller is not among the recipients, and
+     * InvalidParamsException for `options.currentEpochOnly`: a recipient has no epoch of the author's Group to hold
+     * the envelope to.
+     * @param contextId ID of the Context the envelope was written in
+     */
+    DecryptedSharedEnvelope decryptShared(
+        const std::string& contextId,
+        const Path& location,
+        const Envelope& envelope,
+        const DecryptOptions& options
+    );
+
+    // ── Files: the caller moves the bytes, in chunks ──
+    //
+    // A file comes out as two things: the ciphertext, which `encryptFileChunk` hands back call by call, and the
+    // envelope, which `finishFileEncryption` returns. Store both; the envelope is small.
+    //
+    //     FileHandle h = api.beginFileEncryption(groupId, location);
+    //     while (source.hasMore()) sink.write(api.encryptFileChunk(h, source.read(1 << 17)));
+    //     Envelope envelope = api.finishFileEncryption(h);
+    //
+    // The envelope is made when the file ends, and the writer signs in it the size and a digest of every
+    // chunk. So the size need not be known up front, a file cut short is detected, and the content is the
+    // author's: a member who rewrites the stored ciphertext is caught at the chunk they touched.
+    //
+    // Every `encryptFileChunk` call returns all the ciphertext of what it was given: nothing is held back for
+    // the finish. Each call makes one chunk (more when it is given above 128 KiB), and every chunk costs 36
+    // bytes of envelope, so feed it blocks of tens of kilobytes or more, not single lines.
+    //
+    // ponytail: the chunk list lives in the envelope: 36 bytes per chunk, about 300 KB of envelope per GB at
+    // 128 KiB blocks. Move to a Merkle tree with the proofs beside the ciphertext when that is too big.
+
+    /**
+     * Begins encrypting a file for a Group, as one of its members.
+     *
+     * @param groupId ID of the Group
+     * @param location where the file lives in the application's data; the envelope opens nowhere else
+     * @param options further readers of the file, as for `encrypt`
+     * @return handle to encrypt file data with
+     */
+    FileHandle beginFileEncryption(
+        const std::string& groupId,
+        const Path& location,
+        const EncryptOptions& options = {}
+    );
+
+    /** As `beginFileEncryption`, for a writer who is not a member of the Group. The file counterpart of `encryptAsOutsider`. */
+    FileHandle beginFileEncryptionAsOutsider(
+        const std::string& contextId,
+        const std::string& groupId,
+        const Path& location,
+        const EncryptOptions& options = {}
+    );
+
+    /** The file counterpart of `encryptAnonymously`: nobody signs the file, and no server call is made. */
+    FileHandle beginFileEncryptionAnonymously(
+        const std::string& groupId,
+        const std::string& groupPubKey,
+        const Path& location
+    );
+
+    /**
+     * Encrypts the next piece of a file.
+     *
+     * @param fileHandle handle from one of the `beginFileEncryption...` calls
+     * @param plainChunk the next bytes of the file
+     * @return their ciphertext, whole; append it to what the earlier calls returned
      */
     core::Buffer encryptFileChunk(const FileHandle fileHandle, const core::Buffer& plainChunk);
 
     /**
-     * Finishes sealing a file and releases its handle.
+     * Ends the file and releases its handle. When it throws (the Group's or Space's key could not be read, a
+     * network error) the handle stays open: call it again, or `abortFile`.
      *
-     * Returns the envelope — the one piece without which the ciphertext is unopenable. Store it.
-     *
-     * Throws if less plaintext arrived than was declared. The handle is released either way, so there is no
-     * need — and no way — to close it again after a failure.
-     *
-     * @param fileHandle handle from `beginFileEncryption` or `beginFileEncryptionAnonymously`
-     * @return the envelope, needed to read the file back
+     * @return the file envelope; keep it next to the ciphertext
      */
     Envelope finishFileEncryption(const FileHandle fileHandle);
 
     /**
-     * Begins opening a sealed file.
-     *
-     * ## How opening a file works
-     *
-     * The mirror of sealing, and again the library is only a converter: you fetch the ciphertext from
-     * wherever you put it, push it through, and take plaintext out.
-     *
-     *     FileHandle h = api.beginFileDecryption(envelope);
-     *     while (storage.hasMore()) {
-     *         sink.write(api.decryptFileChunk(h, storage.read(1 << 20)));
-     *     }
-     *     DecryptedFileInfo info = api.finishFileDecryption(h);  // who sent it, and was it whole
-     *
-     * Feed the ciphertext in the order it was produced. Block sizes need not match the ones used when
-     * sealing, and need not match each other.
-     *
-     * To read only part of a file rather than all of it, see `seekInEncryptedFile`.
-     *
-     * Accepts envelopes from both `beginFileEncryption` and `beginFileEncryptionAnonymously`; which one it
-     * was is reported by `finishFileDecryption`.
-     *
-     * @param envelope envelope returned by `finishFileEncryption`
-     * @return handle to open file data with
+     * Releases a file handle of either kind (from a `beginFileEncryption...` or a `beginFileDecryption...` call)
+     * without finishing it: no envelope is made, no completeness is checked. For an upload or a read given up.
      */
-    FileHandle beginFileDecryption(const Envelope& envelope);
+    void abortFile(const FileHandle fileHandle);
 
     /**
-     * Opens the next piece of a file: takes ciphertext, returns plaintext.
+     * Begins decrypting a file a member of the Group wrote. Checks the envelope exactly as `decrypt` checks a
+     * message's: the location, the Group, the kind, and the author - who must be named, or accepted as anyone.
      *
-     * You supply the bytes. Note the difference from `StoreApi::readFromFile`, which fetches for you and
-     * takes a *length* as its second argument — here the second argument is the data itself, and nothing is
-     * fetched.
+     * @param envelope what `finishFileEncryption` returned
+     * @return handle to decrypt file data with
+     */
+    FileHandle beginFileDecryption(
+        const std::string& groupId,
+        const Path& location,
+        const Envelope& envelope,
+        const DecryptOptions& options
+    );
+    /** The file counterparts of `decryptFromOutsider`, `decryptAnonymous` and `decryptShared`. */
+    FileHandle beginFileDecryptionFromOutsider(
+        const std::string& groupId,
+        const Path& location,
+        const Envelope& envelope,
+        const DecryptOptions& options
+    );
+    FileHandle beginAnonymousFileDecryption(const std::string& groupId, const Path& location, const Envelope& envelope);
+    FileHandle beginSharedFileDecryption(
+        const std::string& contextId,
+        const Path& location,
+        const Envelope& envelope,
+        const DecryptOptions& options
+    );
+
+    /**
+     * Decrypts the next piece of a file. The ciphertext may be cut any way: bytes that do not yet make a
+     * whole chunk wait for the next call, so a call may return nothing.
      *
-     * As on the sealing side, the return covers whichever internal chunks this call completed: empty when it
-     * completed none, several chunks' worth when it completed several.
-     *
-     * @param fileHandle handle from `beginFileDecryption`
-     * @param cipherChunk ciphertext to append, at most 4 MiB
-     * @return plaintext, possibly empty
+     * A chunk is checked against the digest the writer put in the envelope before it is returned: every byte
+     * that comes out is the writer's. A chunk that was changed, moved or swapped throws
+     * `EnvelopeFileCorruptedException` at that chunk. `finishFileDecryption` adds only that the file is complete.
      */
     core::Buffer decryptFileChunk(const FileHandle fileHandle, const core::Buffer& cipherChunk);
 
+    /** Which ciphertext bytes hold plaintext bytes [from, to): for an HTTP Range request. */
+    CipherRange getFileCipherRange(const FileHandle fileHandle, const FilePosition from, const FilePosition to);
+
     /**
-     * Moves the read cursor to `position` in the plaintext, and returns where to resume feeding ciphertext.
+     * Moves reading to `position` in the plaintext.
      *
-     * ## Why it returns an offset rather than just moving a cursor
+     * A chunk only opens whole, so reading continues from the start of the chunk that holds `position`; the
+     * bytes before `position` in it are dropped for you.
      *
-     * You are the source of the bytes, so the library cannot fetch anything for you — it can only tell you
-     * what to fetch. And it has to tell you, because the two coordinate spaces do not line up: the file is
-     * sealed in chunks, each slightly larger than the plaintext it carries, so plaintext byte 1'000'000 does
-     * not sit at ciphertext byte 1'000'000. Only the library knows that mapping.
-     *
-     * A chunk is also the smallest thing that can be opened, so the offset you get back points at the start
-     * of the chunk *containing* `position`, never at `position` itself. The head of that chunk is then
-     * discarded for you, so what comes out of the next `decryptFileChunk` still begins exactly at `position`.
-     *
-     * ## Reading a range
-     *
-     * To read `length` plaintext bytes starting at `from`:
-     *
-     *     FileHandle h = api.beginFileDecryption(envelope);
-     *     CipherOffset at = api.seekInEncryptedFile(h, from);
-     *
-     *     std::string out;
-     *     while (out.size() < length) {
-     *         core::Buffer block = storage.read(at, 1 << 20);  // your storage, your transport
-     *         if (block.size() == 0) break;                    // ran off the end of the ciphertext
-     *         at += block.size();
-     *         out += api.decryptFileChunk(h, block).stdString();
-     *     }
-     *     out.resize(length);                                  // front is exact, tail may overshoot
-     *     api.finishFileDecryption(h);
-     *
-     * The output starts exactly where you asked and may run past where you stopped asking, because opening
-     * happens a whole chunk at a time — trim the tail yourself. Stop feeding as soon as you have enough;
-     * there is no need to read on to the end of the file.
-     *
-     * Seek as often as you like on one handle, forwards or backwards. Anything buffered from the previous
-     * position is discarded.
-     *
-     * ## What it is for
-     *
-     * Playing media from the middle, reading a header out of a large file without transferring the rest,
-     * building a preview, resuming an interrupted read, or answering HTTP range requests from sealed storage.
-     *
-     * ## What it costs
-     *
-     * Seeking gives up the truncation guarantee for this handle, and `DecryptedFileInfo::complete` comes back
-     * false to say so. A reader that deliberately skips most of a file cannot also confirm the skipped parts
-     * were ever there.
-     *
-     * Everything you *do* read stays fully authenticated: a chunk cannot be forged, reordered, moved to a
-     * different position in the file, or lifted from another file. Only "is the rest of it present" becomes
-     * unanswerable. If you need that guarantee as well, read the file start to finish on a separate handle.
-     *
-     * @param fileHandle handle from `beginFileDecryption`
-     * @param position new cursor position in the plaintext, from 0 to the file size
-     * @return ciphertext byte offset to resume feeding from
+     * @return where in the ciphertext to continue reading from
      */
     CipherOffset seekInEncryptedFile(const FileHandle fileHandle, const FilePosition position);
 
     /**
-     * Finishes opening a file, reports where it came from, and releases its handle.
-     *
-     * Call it even when you are sure you are done. Each chunk verifies on its own, so a missing tail is
-     * detectable here and nowhere else: this is the only point at which "the file ended early" can be
-     * distinguished from "the file ended".
-     *
-     * Throws if less ciphertext arrived than the envelope declares — unless you seeked, in which case a short
-     * read is what you asked for, and it reports `complete = false` instead of throwing. The handle is
-     * released either way.
-     *
-     * The provenance arrives here rather than at `beginFileDecryption` because this is the first moment the
-     * file is known to have been received whole; attributing it earlier would attribute something that might
-     * still turn out to be truncated. Check `DecryptedFileInfo::type` before trusting `authorPubKey`, and
-     * `DecryptedFileInfo::complete` before treating the file as whole.
-     *
-     * @param fileHandle handle from `beginFileDecryption`
-     * @return which Group the file was sealed for, who — if anyone — is provably its author, and whether all
-     *         of it arrived
+     * Ends reading and releases the handle. Throws `EnvelopeTruncatedFileException` when chunks the envelope
+     * lists never arrived - unless the reader seeked, in which case `complete` is false instead.
      */
     DecryptedFileInfo finishFileDecryption(const FileHandle fileHandle);
+
+    // ── Sequences: many small items from one author, in order ──
+    //
+    // For what is too frequent to sign one by one: edits of a shared document, live captions, cursors.
+    // The author signs once, in the header (an envelope bound to `location`). Each item is then encrypted
+    // under the sequence's own key with its position, at the cost of a symmetric operation.
+    //
+    // What a reader knows about an item:
+    // - at once: nobody without the Group's key made, changed, moved or replayed it, and how many items
+    //   before it are missing;
+    // - after the next checkpoint or the close verifies: the author wrote it. Until then another *member*
+    //   could have forged it, because every member can open the header and learn the sequence's key.
+    // Sign with encrypt() instead when each item must be the author's the moment it is read.
+    //
+    // A sequence belongs to one epoch. After a removal or a rotation appendToSequence throws
+    // EnvelopeStaleEpochException: begin a new sequence. Old ones stay readable.
+    //
+    // ponytail: sequences have one audience. Share a sequence by sharing the Group, until someone needs more.
+
+    /**
+     * @param checkpointEvery a checkpoint is made by itself after this many items, so a writer cannot forget
+     * to make any; 0 turns that off, for a writer that calls checkpointSequence on its own schedule.
+     */
+    SequenceHandle beginSequence(const std::string& groupId, const Path& location, int64_t checkpointEvery = 64);
+    /** The signed header. Send or store it before the items. */
+    core::Buffer getSequenceHeader(const SequenceHandle sequence);
+    SequenceAppendResult appendToSequence(const SequenceHandle sequence, const core::Buffer& data);
+    /** A signature over everything appended so far. Send it like an item. */
+    core::Buffer checkpointSequence(const SequenceHandle sequence);
+    /** A final checkpoint that also says nothing follows. Frees the handle. */
+    core::Buffer finishSequence(const SequenceHandle sequence);
+
+    /**
+     * Opens a sequence for reading; checks the header as decrypt() checks an envelope.
+     * @param resumeFrom a checkpoint of this sequence to start after, for a reader that joins late or
+     * continues another day. Without it, reading starts at item 0.
+     */
+    SequenceHandle openSequence(
+        const std::string& groupId,
+        const Path& location,
+        const core::Buffer& header,
+        const DecryptOptions& options,
+        const std::optional<core::Buffer>& resumeFrom = std::nullopt
+    );
+    /**
+     * Items must arrive in order. A skipped one is reported in `missing`; one earlier than, or repeating, the last
+     * one read throws. A mark puts the reader back to its count, also when verifySequenceMark refuses it: items at or
+     * after that count may then arrive (and be returned) again, so a reader de-duplicates by `SequenceItem::index`.
+     */
+    SequenceItem readSequenceItem(const SequenceHandle sequence, const core::Buffer& item);
+    /**
+     * Checks a checkpoint or a close against the items read. Throws `EnvelopeSequenceOrderException` if any
+     * item was missing or forged; reading may go on, and the next mark attests what follows this one only
+     * (`SequenceMarkInfo::attestedFrom`), not what came before it.
+     */
+    SequenceMarkInfo verifySequenceMark(const SequenceHandle sequence, const core::Buffer& mark);
+    /** Frees a handle from openSequence, or from beginSequence without finishing it. */
+    void closeSequence(const SequenceHandle sequence);
+
+    // ── Spaces: one key for several Groups ──
+    //
+    // For an application's own container on its own database: records that the same Groups read all the time.
+    // alsoFor wraps a value's key once per recipient, for every value. A Space wraps its key once per recipient
+    // when it is created and when the key is replaced; writing a value wraps nothing.
+    //
+    // Earlier keys. Only the current key version is wrapped to the recipients. Each new version also seals the
+    // earlier ones it skips to (a key ladder: about two 60-byte rungs a version, whatever the number of recipients),
+    // so whoever holds the current key reads every earlier version: about 2*log2(versions back) requests the first
+    // time, then from memory for the session. Every key so derived is checked against the commitment the Space's
+    // signed statement made for its version. A rung that gives another key is passed by: the reader tries the other
+    // rungs of that version, then its own wrap of that version or of one on the way, and fails with
+    // GroupDataIntegrityException otherwise. Earlier wraps are kept until a manager's rotation prunes them, which it
+    // does only once it has checked every rung since the last prune and added a repair rung where one did not hold.
+    // So once the ladder holds, a recipient reads the whole history, a newcomer included, and a removed one gets no
+    // later key. Bad rungs are repaired at the next manager rotation and the earlier wraps pruned then, except where a
+    // manager filled a span with four bad rungs (the Bridge keeps no more): that blocks pruning, not rotations. Until
+    // the repair a newcomer (who has no earlier wraps) may not reach the versions behind bad rungs. The number of key versions has no ceiling of
+    // its own; the Bridge's rotation rate limit stays.
+    //
+    // With a PinStore set, the device keeps each Space's verified state: the next session checks only the
+    // statements since, and refuses a history served behind it or rewritten under it (GroupHistoryForkException).
+    //
+    // A Space has a signed history, like a Group: every change of its recipients or its key is a statement signed
+    // by a recipient and chained to the one before. The Bridge stores the statements, the wraps and the rungs; who
+    // the recipients are, which key is current and who made the Space is what the statements add up to, replayed
+    // and checked here. The Bridge cannot add a recipient or plant a key, and neither can a user of the Context
+    // who is no recipient: a statement needs a recipient's own signature, or the key of a recipient Group.
+    // A statement carries only what it changes (recipients added, removed, or a recipient Group's key moved to a
+    // later epoch) and a hash of the whole list after it, so its size does not grow with the number of recipients;
+    // the list itself is what the verified statements add up to.
+    //
+    // A stale key. When a recipient Group removes a member, that member still holds the Space's key. The Bridge
+    // marks the Space (SpaceState::keyIsStale), and the next write by someone who can reach every recipient
+    // Group's current key makes a new one first. Until then what is written can be read by the removed member,
+    // if the application's server gives them the ciphertext. Where that window matters, call rotateSpaceKey
+    // right after the removal, or use alsoFor.
+    //
+    // Every writer must see each recipient Group. Each write (encryptInSpace, a file or a sequence written in the
+    // Space) checks every recipient Group's current epoch against the one the Space's key was wrapped to, and a
+    // Group the writer cannot verify counts as moved on: the write tries to replace the key and fails with
+    // SpaceRecipientUnavailableException, even while the key is fresh. In practice a Space's recipient Groups are
+    // visible to the Context (setGroupVisibility) or have every writer among their members.
+    //
+    // A Space has its own kind of envelope: decrypt() refuses it and decryptInSpace refuses the others
+    // (EnvelopeWrongKindException). No outsiders and no alsoFor: to let someone write, make them a recipient.
+    // Files and sequences use the chunk and item calls above with the handles returned here.
+    //
+    // ponytail: the Space is read from the Bridge at most every 5 seconds per Space, not on every write. A writer
+    // notices a stale key up to that much later, unless it is subscribed to the Space's events (SpaceChangedEvent):
+    // each one drops the cached read, so the next write reads the Space again.
+
+    /**
+     * @param recipients the Groups and users the key is wrapped for; the caller must be among them as a manager,
+     * themselves or through a Group. Every writer must be able to see each recipient Group (visible to the Context,
+     * or the writer a member): see the note above.
+     * @param publicMeta, privateMeta at most 64 KiB of content per plane (the Bridge's limit)
+     * @param idSeed when set, the Space's ID is deriveSpaceId(contextId, idSeed) instead of random. The ID of a
+     * deleted Space is never taken again: creating under its seed is refused (server::DuplicateResourceIdException).
+     * @return the Space's ID
+     */
+    std::string createSpace(
+        const std::string& contextId,
+        const std::vector<SpaceRecipient>& recipients,
+        const core::Buffer& publicMeta,
+        const core::Buffer& privateMeta,
+        const std::optional<core::Buffer>& idSeed = std::nullopt
+    );
+    static std::string deriveSpaceId(const std::string& contextId, const core::Buffer& idSeed);
+    /**
+     * The one spelling of a path, as bytes: what a high-level client gives deriveGroupId and deriveSpaceId as the seed
+     * of a Group or Space addressed by its subject. Two paths give the same bytes only when they have the same
+     * segments, each of the same kind.
+     */
+    static core::Buffer encodePath(const Path& path);
+    SpaceState getSpace(const std::string& spaceId);
+    core::PagingList<SpaceState> listSpaces(const std::string& contextId, const core::PagingQuery& pagingQuery);
+    void deleteSpace(const std::string& spaceId);
+    /**
+     * The current key is wrapped for them, one wrap each however long the Space's history: they read the earlier
+     * versions down the key ladder, so they read what is already there (see the note above). An added Group every
+     * writer cannot see blocks their writes (see the note above).
+     *
+     * Checked against the Space's verified history before anything is sent. When every recipient named is already
+     * in the Space, in the role and (for a user) with the key given, the call succeeds and does nothing: a retry
+     * after a lost reply cannot be told from this. An empty list, a recipient named twice, a mix of present and
+     * absent recipients, or one present in another role or with another key throws InvalidParamsException.
+     */
+    void addSpaceRecipients(const std::string& spaceId, const std::vector<SpaceRecipient>& recipients);
+    /**
+     * Makes a new key the removed do not get.
+     *
+     * Checked against the Space's verified history before anything is sent. When every recipient named is already
+     * out of the Space, the call succeeds and does nothing (it returns the current key version): a retry after a
+     * lost reply cannot be told from this. An empty list or a mix of present and absent recipients throws
+     * InvalidParamsException, and so does a removal that would leave the Space with no manager: the client refuses
+     * it before sending, so the Bridge's SpaceLastManagerException is not what the caller sees.
+     * @return the new key version (the current one when nothing was removed)
+     */
+    int64_t removeSpaceRecipients(const std::string& spaceId, const std::vector<SpaceRecipientRef>& recipients);
+    /**
+     * Makes a new key, wrapped for every recipient's current key, and its rungs to the earlier keys. Throws
+     * SpaceRecipientUnavailableException when the caller cannot see a recipient Group's current key, and
+     * server::SpaceRotationRateLimitException when the Bridge's rotation limit for the Space is reached (its data
+     * says when to retry).
+     * @return the new key version
+     */
+    int64_t rotateSpaceKey(const std::string& spaceId);
+    /** `meta`: at most 64 KiB of content per plane (the Bridge's limit), here and for updateSpacePrivateMeta. */
+    void updateSpacePublicMeta(const std::string& spaceId, const core::Buffer& meta, int64_t version);
+    void updateSpacePrivateMeta(const std::string& spaceId, const core::Buffer& meta, int64_t version);
+
+    /**
+     * One symmetric encryption and one signature. When the key is stale, it is replaced first, by any recipient:
+     * nothing is written under a key a removed member holds. The replacement moves each recipient Group whose epoch
+     * moved to its current key; a reader checks that key against what it can verify of the Group (refusing one
+     * shown wrong), and takes one it cannot verify (a Group hidden from that reader) as the recipient signed it. A
+     * known gap the owner accepted: with a lying Bridge, a member of the Space could so show such a reader a made-up
+     * key for that Group, and a made-up list of recipients signed with it.
+     * A caller who cannot see a recipient Group gets SpaceRecipientUnavailableException, also under a fresh key
+     * (see the note above).
+     */
+    core::Buffer encryptInSpace(const std::string& spaceId, const Path& location, const core::Buffer& data);
+    /** `options.currentEpochOnly` means the Space's current key version. */
+    DecryptedSpaceEnvelope decryptInSpace(
+        const std::string& spaceId,
+        const Path& location,
+        const core::Buffer& envelope,
+        const DecryptOptions& options
+    );
+    std::vector<SpaceDecryptResult> decryptManyInSpace(
+        const std::string& spaceId,
+        const std::vector<DecryptItem>& items
+    );
+    /** The recipient Groups are checked as by encryptInSpace when the file is finished (finishFileEncryption). */
+    FileHandle beginFileEncryptionInSpace(const std::string& spaceId, const Path& location);
+    FileHandle beginFileDecryptionInSpace(
+        const std::string& spaceId,
+        const Path& location,
+        const core::Buffer& envelope,
+        const DecryptOptions& options
+    );
+    /**
+     * The recipient Groups are checked as by encryptInSpace here, and again by each item appended: a Group the
+     * writer cannot see ends the sequence (EnvelopeStaleEpochException).
+     */
+    SequenceHandle beginSequenceInSpace(const std::string& spaceId, const Path& location, int64_t checkpointEvery = 64);
+    SequenceHandle openSequenceInSpace(
+        const std::string& spaceId,
+        const Path& location,
+        const core::Buffer& header,
+        const DecryptOptions& options,
+        const std::optional<core::Buffer>& resumeFrom = std::nullopt
+    );
+    /** Who wrote the sequence opened with openSequenceInSpace, and how they had access. */
+    SpaceOrigin getSpaceSequenceOrigin(const SequenceHandle sequence);
+    /**
+     * The Space's history: every change of its recipients and its key, verified from the creation. Each
+     * statement is signed by a recipient - themselves, or through a recipient Group, shown by that Group's key -
+     * and each entry gives what it changed (SpaceLogEntry: added, removed, and refreshed Groups).
+     */
+    core::PagingList<SpaceLogEntry> getSpaceLog(const std::string& spaceId, const core::PagingQuery& pagingQuery);
 
     /**
      * Subscribe for the Group events on the given subscription query.

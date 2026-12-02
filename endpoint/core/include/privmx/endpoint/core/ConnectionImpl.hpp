@@ -27,6 +27,7 @@ limitations under the License.
 #include "privmx/endpoint/core/DefaultUserVerifierInterface.hpp"
 #include "privmx/endpoint/core/EventMiddleware.hpp"
 #include "privmx/endpoint/core/HandleManager.hpp"
+#include "privmx/endpoint/core/KeyContinuityVerifier.hpp"
 #include "privmx/endpoint/core/KeyProvider.hpp"
 #include "privmx/endpoint/core/PinStoreInterface.hpp"
 #include "privmx/endpoint/core/ServerApi.hpp"
@@ -106,6 +107,21 @@ public:
     // The keys `adoptPreviousIdentity` was called with, other than the current one (stored pins or not): the only
     // knowledge of an identity key change this client has that the Bridge did not supply.
     std::vector<crypto::PrivateKey> previousIdentities();
+    // `adoptPreviousIdentity`, and from then on a GroupApi re-wraps the caller's own leaf with `previous` by itself
+    // (once per group) where the current key does not open it.
+    void renewIdentity(const crypto::PrivateKey& previous);
+    bool renewsLeaves();
+    // Replaces the UserVerifier with the built-in key-continuity one (KeyContinuityVerifier), which knows this
+    // connection's own keys from the start.
+    void useKeyContinuity();
+    // Accepts a user's key change in the key-continuity verifier. Throws InvalidParamsException when that verifier is
+    // not the one in use: the application's own decides then, and is the thing to update.
+    void acceptKeyChange(
+        const std::string& contextId,
+        const std::string& userId,
+        const std::string& previousPubKey,
+        const std::string& newPubKey
+    );
     std::string getMyUserId(const std::string& contextId);
     DataIntegrityObject createDIO(
         const std::string& contextId,
@@ -140,6 +156,9 @@ private:
     NotificationEvent convertRpcNotificationEventToCoreNotificationEvent(const rpc::NotificationEvent& event);
     NotificationEvent convertJanusEventToCoreNotificationEvent(const rpc::NotificationEvent& event);
     void processNotificationEvent(const std::string& type, const core::NotificationEvent& notification);
+    void emitLibConnectionStateChangeUnlocked(bool connected);
+    void emitLibConnectionStateChange(bool connected);
+    void emitLibConnectionStateFromGateway();
 
     const int64_t _connectionId;
     privfs::RpcGateway::Ptr _gateway;
@@ -151,18 +170,25 @@ private:
     std::shared_ptr<EventMiddleware> _eventMiddleware;
     std::shared_ptr<HandleManager> _handleManager;
     std::shared_ptr<UserVerifier> _userVerifier;
-    std::shared_ptr<PinStoreInterface> _pinStore;        // under _mutex
-    std::map<std::string, std::string> _stagedPinBodies; // under _mutex
-    std::vector<crypto::PrivateKey> _previousIdentities; // under _mutex
-    bool _public = false;                                // set once, in connectPublic, before the impl is shared
+    std::shared_ptr<KeyContinuityVerifier> _keyContinuity; // under _mutex; set by useKeyContinuity, null otherwise
+    bool _renewsLeaves = false;                            // under _mutex
+    std::shared_ptr<PinStoreInterface> _pinStore;          // under _mutex
+    std::map<std::string, std::string> _stagedPinBodies;   // under _mutex
+    std::vector<crypto::PrivateKey> _previousIdentities;   // under _mutex
+    bool _public = false;                                  // set once, in connectPublic, before the impl is shared
     std::shared_ptr<ContextProvider> _contextProvider;
     std::shared_mutex _mutex;
     std::shared_ptr<SubscriberImpl> _subscriber;
     std::optional<ServerApi> _serverApi;
     std::shared_ptr<privmx::utils::GuardedExecutor> _guardedExecutor;
-    int _gatewayNotificationEventListener, _gatewayConnectedEventListener, _gatewayDisconnectedEventListener,
-        _gatewaySessionLostEventListener;
-    int _notificationListenerId;
+    // -1 is never handed out as a listener id, so an unregistered listener removes nothing.
+    int _gatewayNotificationEventListener = -1, _gatewayConnectedEventListener = -1,
+        _gatewayDisconnectedEventListener = -1, _gatewaySessionLostEventListener = -1;
+    int _notificationListenerId = -1;
+    // libConnected and libDisconnected report transitions, so each is emitted once per flip of this.
+    bool _connectedEventEmitted = false;
+    // Also held while the gateway state is read, so an event cannot overtake that read.
+    std::mutex _connectedEventMutex;
 };
 
 } // namespace core

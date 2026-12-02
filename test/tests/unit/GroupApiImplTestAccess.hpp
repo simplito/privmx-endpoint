@@ -28,6 +28,10 @@ struct GroupApiImplTestAccess {
     static constexpr std::uint64_t RELEASE_WINDOW_MS = CommitEngine::RELEASE_WINDOW_MS;
 
     static void selfUpdate(GroupApiImpl& api, const std::string& groupId) { api.selfUpdate(groupId); }
+    // The key member envelopes are sealed with now: to build one the honest client never would.
+    static core::DecryptedEncKeyV2 currentEncKey(GroupApiImpl& api, const std::string& groupId) {
+        return api.currentEncKey(groupId);
+    }
     // The flush point does nothing from here on, so what a test counts never depends on the random due times.
     // Self-updates are then only the explicit `selfUpdate` above, pin saves only the synchronous ones.
     static void stopDueWork(GroupApiImpl& api) { api._dueWorkOff = true; }
@@ -49,6 +53,16 @@ struct GroupApiImplTestAccess {
         api.runDueWork(groupId);
     }
     static bool savePins(GroupApiImpl& api) { return api.savePins(); }
+    static GroupEnvelopeFiles& files(GroupApiImpl& api) { return api._envelopeFiles; }
+    using GroupKeyRefresh = GroupApiImpl::GroupKeyRefresh;
+    static std::optional<std::string> refusedRefresh(
+        const GroupKeyRefresh& refresh,
+        std::optional<std::int64_t> memberEpoch,
+        const std::optional<core::GroupEpochInfo>& current,
+        const std::optional<std::string>& chainKey = std::nullopt
+    ) {
+        return GroupApiImpl::refusedRefresh(refresh, memberEpoch, current, chainKey);
+    }
     // As if the last pin save (or failed attempt) were PIN_SAVE_IDLE_INTERVAL ago: no clock to move in a unit test.
     static void agePinSave(GroupApiImpl& api) {
         std::lock_guard<std::mutex> lock(api._pinsMovedMutex);
@@ -83,5 +97,9 @@ struct GroupApiImplTestAccess {
     }
     // The group key resolver the key provider is handed (containers, envelopes, the group's own metadata).
     static core::KeyProvider::GroupPrivKeyResolver groupKeyResolver(GroupApiImpl& api) { return api._groupPrivKeyResolver; }
+    // A Space's key at `keyVersion`, as a read of it gets it (the current one unwrapped, an earlier one descended to).
+    static std::string spaceKey(GroupApiImpl& api, const std::string& spaceId, std::int64_t keyVersion) {
+        return api.spaceKeyAt(api.spaceInfo(spaceId, true), keyVersion).key;
+    }
 };
 } // namespace privmx::endpoint::group

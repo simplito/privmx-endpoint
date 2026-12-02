@@ -47,9 +47,18 @@ using namespace privmx::endpoint::group::keytree;
 // What the bridge derives from the context and the resourceId the genesis statement signs.
 const std::string GROUP_ID = TreeCommits::groupId("ctx", "res");
 
-// What the test groups are created with unless a test says otherwise: every member may commit, so the existing tests,
+// What the test groups are created with unless a test says otherwise: every rule "members", so the existing tests,
 // whose removers and adders are plain users, keep their meaning.
-const Poco::Dynamic::Var OPEN_POLICY = policyOf({{"update", "user"}, {"rotateKeys", "user"}, {"updatePolicy", "user"}});
+const Poco::Dynamic::Var OPEN_POLICY = policyOf(
+    {{"addMembers", "members"},
+     {"removeMembers", "members"},
+     {"replaceMemberKeys", "members"},
+     {"changeRoles", "members"},
+     {"changeRules", "members"},
+     {"changeVisibility", "members"},
+     {"editPublicMeta", "members"},
+     {"editPrivateMeta", "members"}}
+);
 
 // The Bridge's own error scope; `bridge` is taken by the fake instances the tests hold.
 namespace srv = privmx::endpoint::server;
@@ -189,7 +198,7 @@ public:
     std::vector<std::string> users() const { return usersOf(state, managers); }
 
     // The rules the stored policy and creator sign.
-    GroupRules rules() const { return TreeCommits::rules(policy, creator); }
+    privmx::endpoint::group::keytree::GroupRules rules() const { return TreeCommits::rules(policy, creator); }
 
     // The shared lost-race check: a statement not extending the stored latest is answered ROTATED_ALREADY.
     void assertExtendsHead(const server::GroupTreeCommit& wire) const {
@@ -213,7 +222,7 @@ public:
         std::vector<std::string> removed,
         const std::set<std::string>& postManagers,
         std::vector<std::string> addedManagers = {},
-        const std::optional<GroupRules>& postRules = std::nullopt
+        const std::optional<privmx::endpoint::group::keytree::GroupRules>& postRules = std::nullopt
     ) {
         CommitStatement statement;
         ASSERT_NO_THROW(statement = TreeCommits::fromWire(wire));
@@ -457,7 +466,7 @@ public:
         assertExtendsHead(commit);
         ASSERT_TRUE(seatOf(state, committer).has_value()) << "only a seated member commits";
         ASSERT_TRUE(commit.policy.has_value());
-        const GroupRules next = TreeCommits::rules(commit.policy.value(), creator);
+        const privmx::endpoint::group::keytree::GroupRules next = TreeCommits::rules(commit.policy.value(), creator);
         checkStatement(commit, CommitOp::Policy, committer, state, rosterVersion, {}, {}, {}, managers, {}, next);
         policy = commit.policy.value();
         commits.push_back(commit);

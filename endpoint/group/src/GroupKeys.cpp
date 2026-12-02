@@ -133,14 +133,11 @@ keytree::ResolveResult GroupKeys::resolveDescending(
     // Anything but a broken or missing rung is the answer: the whole window would refuse the same way.
     const auto settled = [](const keytree::ResolveResult& resolved) {
         return resolved.failure != keytree::ResolveFailure::DescentFailed ||
-            resolved.descent == keytree::DescentFailure::EraBoundary ||
-            resolved.descent == keytree::DescentFailure::Pruned;
+            resolved.descent == keytree::DescentFailure::EraBoundary;
     };
     const std::uint32_t current = keytree::GroupKeyResolver::epochOf(group->keyVersion);
     const std::uint32_t floor = deps.sessions.of(group->id)->treeKeys()->raiseFloor(
-        keytree::GroupKeyResolver::ladderFloor(
-            group->eraFloor.value_or(1), group->archivePrunedBelow, group->keyVersion
-        )
+        keytree::GroupKeyResolver::ladderFloor(group->eraFloor.value_or(1), group->keyVersion)
     );
     // Below the floor the descent ends at the floor whatever was fetched, so the path goes no lower.
     const std::uint32_t goal = std::max(static_cast<std::uint32_t>(epoch), floor);
@@ -157,11 +154,6 @@ keytree::ResolveResult GroupKeys::resolveDescending(
         const server::GroupGetKeyArchiveResult around = fetchKeyArchive(group, detour);
         archive.rungs.insert(archive.rungs.end(), around.rungs.begin(), around.rungs.end());
         archive.eraFloor = std::max(archive.eraFloor, around.eraFloor);
-        if (around.archivePrunedBelow.has_value()) {
-            archive.archivePrunedBelow = std::max(
-                archive.archivePrunedBelow.value_or(1), around.archivePrunedBelow.value()
-            );
-        }
         resolved = resolver.resolve(group, epoch, ownKey, archive);
         if (settled(resolved)) {
             return resolved;
@@ -205,7 +197,7 @@ server::GroupGetKeyArchiveResult GroupKeys::fetchKeyArchive(
     deps.sessions.of(group->id)->treeKeys()->raiseFloor(
         std::min(
             keytree::GroupKeyResolver::ladderFloor(
-                archive.eraFloor, archive.archivePrunedBelow, keytree::GroupKeyResolver::newestEpoch(group, archive)
+                archive.eraFloor, keytree::GroupKeyResolver::newestEpoch(group, archive)
             ),
             keytree::GroupKeyResolver::epochOf(group->keyVersion)
         )
@@ -252,8 +244,6 @@ std::string GroupKeys::describeResolveFailure(const keytree::ResolveResult& reso
         switch (resolved.descent) {
         case keytree::DescentFailure::EraBoundary:
             return "History before this era is not available to you";
-        case keytree::DescentFailure::Pruned:
-            return "History this old has been pruned and is no longer recoverable";
         case keytree::DescentFailure::Tampered:
             return "Epoch ladder verification failed" + blameSuffix(resolved.blame, "rung published by");
         default:
@@ -309,10 +299,17 @@ core::DecryptedEncKeyV2 GroupKeys::encKeyById(
     const std::string& keyId,
     const std::function<core::ModuleKeys(bool fresh)>& moduleKeysOf,
     core::KeyProvider& keyProvider,
-    const core::KeyProvider::GroupPrivKeyResolver& resolver
+    const core::KeyProvider::GroupPrivKeyResolver& resolver,
+    std::int64_t* epochOut
 ) const {
     if (const auto session = deps.sessions.find(groupId)) {
-        if (auto cached = session->envelopeKeys.get(keyId); cached.has_value()) {
+        // A key without its epoch is no cache entry: the epoch is what a claimed key version is checked against,
+        // and "unknown" must never read as an epoch.
+        const auto cachedEpoch = session->envelopeKeyEpochs.get(keyId);
+        if (auto cached = session->envelopeKeys.get(keyId); cached.has_value() && cachedEpoch.has_value()) {
+            if (epochOut != nullptr) {
+                *epochOut = cachedEpoch.value();
+            }
             return cached.value();
         }
     }
@@ -387,19 +384,34 @@ core::DecryptedEncKeyV2 GroupKeys::encKeyById(
         )) {
         throw core::EncryptionKeyValidationException("Group key " + keyId + " was not wrapped by its epoch's opener");
     }
-    deps.sessions.of(groupId)->envelopeKeys.set(keyId, found);
+    const std::optional<std::int64_t> routeEpoch = candidates.front().keys.front().groupEpoch;
+    if (!routeEpoch.has_value() || routeEpoch.value() < 1) {
+        throw core::EncryptionKeyValidationException("Group key " + keyId + " is served without its epoch");
+    }
+    const std::int64_t epoch = routeEpoch.value();
+    const auto session = deps.sessions.of(groupId);
+    session->envelopeKeyEpochs.set(keyId, epoch);
+    session->envelopeKeys.set(keyId, found);
+    if (epochOut != nullptr) {
+        *epochOut = epoch;
+    }
     return found;
 }
 
 privmx::crypto::PrivateKey GroupKeys::grantKeyForPubKey(
     const std::string& groupId,
-    const std::string& groupPubKeyBase58
+    const std::string& groupPubKeyBase58,
+    std::int64_t* epochOut
 ) const {
     // A published grant public key's epoch is immutable, so the lookup is memoized like the envelope keys.
     // Without it every anonymous envelope pays a `groupGet` here on top of `resolveGroupPrivKey`'s.
     if (const auto session = deps.sessions.find(groupId)) {
         if (auto cached = session->envelopeGrantEpochs.get(groupPubKeyBase58); cached.has_value()) {
-            return resolveGroupPrivKey(groupId, cached.value(), nullptr, nullptr);
+            privmx::crypto::PrivateKey key = resolveGroupPrivKey(groupId, cached.value(), nullptr, nullptr);
+            if (epochOut != nullptr) {
+                *epochOut = cached.value();
+            }
+            return key;
         }
     }
 
@@ -414,6 +426,9 @@ privmx::crypto::PrivateKey GroupKeys::grantKeyForPubKey(
             const privmx::crypto::PrivateKey key = resolveGroupPrivKey(groupId, entry.keyVersion, nullptr, nullptr);
             if (key.getPublicKey() == target) {
                 deps.sessions.of(groupId)->envelopeGrantEpochs.set(groupPubKeyBase58, entry.keyVersion);
+                if (epochOut != nullptr) {
+                    *epochOut = entry.keyVersion;
+                }
                 return key;
             }
         }

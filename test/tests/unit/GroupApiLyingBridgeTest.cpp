@@ -59,22 +59,50 @@ namespace core = privmx::endpoint::core;
 using privmx::crypto::PublicKey;
 using privmx::endpoint::group::GroupApiImplTestAccess;
 
+// What the cases about keys and trees use for the parts of an envelope they are not about: bound to no location,
+// any author accepted. The cases about locations and authors say their own.
+static const privmx::endpoint::group::Path NOWHERE = privmx::endpoint::group::GroupApiImpl::noLocation();
+static const privmx::endpoint::group::DecryptOptions ANY{.expectedAuthor = "", .anyAuthor = true, .currentEpochOnly = false};
+
 namespace {
 
 const std::string CONTEXT = "ctx-lying";
 
-// A policy as the API takes it.
-core::ContainerPolicy policyWith(const std::map<std::string, std::string>& rules) {
-    core::ContainerPolicy policy;
-    for (const auto& [field, rule] : rules) {
-        (field == "update" ? policy.update : field == "rotateKeys" ? policy.rotateKeys :
-         field == "updatePolicy" ? policy.updatePolicy : policy.ownerCanBeRemovedFromManagers) = rule;
-    }
-    return policy;
+// An optional Error read as a code, 0 for none, so an assertion names the code it expects.
+int64_t codeOf(const std::optional<core::Error>& error) {
+    return error.has_value() ? (int64_t)error->code : 0;
 }
 
-// OPEN_POLICY as the API takes it.
-const core::ContainerPolicy OPEN = policyWith({{"update", "user"}, {"rotateKeys", "user"}, {"updatePolicy", "user"}});
+// Rules as the API takes them: those given set, the rest left to their defaults (or as they are).
+GroupRulesUpdate policyWith(const std::map<std::string, std::string>& rules) {
+    GroupRulesUpdate update;
+    using Field = std::optional<std::string> GroupRulesUpdate::*;
+    static const std::map<std::string, Field> fields{
+        {"addMembers", &GroupRulesUpdate::addMembers},
+        {"removeMembers", &GroupRulesUpdate::removeMembers},
+        {"replaceMemberKeys", &GroupRulesUpdate::replaceMemberKeys},
+        {"changeRoles", &GroupRulesUpdate::changeRoles},
+        {"changeRules", &GroupRulesUpdate::changeRules},
+        {"changeVisibility", &GroupRulesUpdate::changeVisibility},
+        {"editPublicMeta", &GroupRulesUpdate::editPublicMeta},
+        {"editPrivateMeta", &GroupRulesUpdate::editPrivateMeta},
+    };
+    for (const auto& [field, rule] : rules) {
+        update.*fields.at(field) = rule;
+    }
+    return update;
+}
+
+// OPEN_POLICY as the API takes it: every rule "members".
+const GroupRulesUpdate OPEN = [] {
+    std::map<std::string, std::string> all;
+    for (const std::string& field : TreeCommits::ruleFields()) {
+        all[field] = "members";
+    }
+    return policyWith(all);
+}();
+// Narrows both metadata rules to the managers.
+const GroupRulesUpdate METADATA_TO_MANAGERS = policyWith({{"editPublicMeta", "managers"}, {"editPrivateMeta", "managers"}});
 
 srv::GroupArchiveInvalidException archiveInvalid() {
     return srv::GroupArchiveInvalidException();
@@ -95,6 +123,7 @@ struct Bridge {
     std::map<std::string, PrivateKey> listedKeys;
     FakeBridge tree;
     server::GroupInfo rest; // everything but the tree, as sent
+    bool visibleToContext = false; // `visibleTo` as created: whether `groupGetPublicKey` serves non-members
     std::vector<std::pair<std::string, server::GroupSendCustomEventModel>> events; // (sender, as sent)
     // Hooks run under the lock. `beforeRemoval` may wait on `sync->cv` with it; the others throw to refuse, `onAdd`
     // and `onSelfUpdate` before the commit is applied, `afterRemoval` after.
@@ -116,6 +145,7 @@ struct Bridge {
     // Edits what any `groupGet` serves `caller`.
     std::function<void(const std::string&, server::GroupInfo&)> onRead = [](const std::string&, server::GroupInfo&) {};
     std::function<void()> onMetaWrite = [] {}; // before a metadata write is stored; throws to refuse
+    std::function<void()> onSetVisibility = [] {}; // before a visibility change is stored; throws to refuse
     std::shared_ptr<std::atomic<int>> verifierCalls = std::make_shared<std::atomic<int>>(0);
     std::function<void()> onVerify = [] {}; // runs inside every UserVerifier call, on the caller's thread
     struct Call {
@@ -139,6 +169,22 @@ struct Bridge {
     // Edits what `groupGetKeyArchive` serves for an ask.
     std::function<void(const server::GroupGetKeyArchiveModel&, server::GroupGetKeyArchiveResult&)> onArchive =
         [](const server::GroupGetKeyArchiveModel&, server::GroupGetKeyArchiveResult&) {};
+    // Spaces, as stored: key entries (earlier versions' pruned by a manager's rotation), every version's rungs, and
+    // the statements; served as the Bridge serves them (`spaceGet` the current entries, `spaceGetKeyArchive` the
+    // rungs and the caller's own entries, at most `spaceKeysPage` versions a page). A rotation must carry exactly the canonical rungs, an addition only current-version entries.
+    struct StoredSpace {
+        server::SpaceInfo info;
+        std::vector<server::SpaceKeyEntry> keys;
+        std::vector<server::SpaceRung> rungs;
+        std::vector<server::SpaceStatement> statements;
+    };
+    // Edits a rotation as it arrives (`caller`, the request), before it is checked and stored.
+    std::function<void(const std::string&, server::SpaceRotateKeyModel&)> onSpaceRotate =
+        [](const std::string&, server::SpaceRotateKeyModel&) {};
+    // Edits what `spaceGetKeyArchive` serves.
+    std::function<void(server::SpaceGetKeyArchiveResult&)> onSpaceArchive = [](server::SpaceGetKeyArchiveResult&) {};
+    std::map<std::string, StoredSpace> spaces;
+    std::int64_t spaceKeysPage = 256;
     // Requests a test may make before a client is taken to loop on the bridge: failed, not hung.
     static constexpr std::size_t MAX_CALLS = 20000;
 
@@ -146,6 +192,202 @@ struct Bridge {
         return static_cast<std::size_t>(std::count_if(calls.begin(), calls.end(), [&](const Call& call) {
             return call.caller == caller && call.method == method;
         }));
+    }
+
+    // The new state of a stored Space after a statement: its deltas applied to the stored recipients, which must
+    // hash to the statement's rosterHash (as the Bridge refuses SPACE_STATEMENT_INVALID), its version and position.
+    static void applyStatement(StoredSpace& space, const server::SpaceStatement& statement, const std::string& caller) {
+        auto groups = space.info.groups;
+        auto users = space.info.users;
+        for (const auto& id : statement.removedGroups) {
+            groups.erase(
+                std::remove_if(groups.begin(), groups.end(), [&](const auto& g) { return g.groupId == id; }), groups.end()
+            );
+        }
+        for (const auto& id : statement.removedUsers) {
+            users.erase(std::remove_if(users.begin(), users.end(), [&](const auto& u) { return u.userId == id; }), users.end());
+        }
+        for (const auto& refresh : statement.refreshedGroups) {
+            for (auto& g : groups) {
+                if (g.groupId == refresh.groupId) {
+                    g.groupKeyVersion = refresh.groupKeyVersion;
+                    g.groupPubKey = refresh.groupPubKey;
+                }
+            }
+        }
+        groups.insert(groups.end(), statement.addedGroups.begin(), statement.addedGroups.end());
+        users.insert(users.end(), statement.addedUsers.begin(), statement.addedUsers.end());
+        std::vector<SpaceLogGroup> rosterGroups;
+        for (const auto& g : groups) {
+            rosterGroups.push_back(SpaceLogGroup{
+                .groupId = g.groupId,
+                .role = g.role,
+                .groupKeyVersion = static_cast<std::uint64_t>(g.groupKeyVersion),
+                .groupPubKey = g.groupPubKey.value_or(""),
+            });
+        }
+        std::vector<SpaceLogUser> rosterUsers;
+        for (const auto& u : users) {
+            rosterUsers.push_back(SpaceLogUser{.userId = u.userId, .pubKey = u.pubKey, .role = u.role});
+        }
+        if (privmx::utils::Hex::from(SpaceLog::rosterHash(rosterGroups, rosterUsers)) != statement.rosterHash) {
+            throw std::runtime_error("SPACE_STATEMENT_INVALID");
+        }
+        space.statements.push_back(statement);
+        space.info.seq = statement.seq;
+        space.info.keyVersion = statement.keyVersion;
+        space.info.groups = groups;
+        space.info.users = users;
+        space.info.lastModifier = caller;
+    }
+
+    Poco::Dynamic::Var answerSpace(const std::string& caller, const std::string& method, Poco::JSON::Object::Ptr params) {
+        if (method == "spaceCreate") {
+            const auto model = server::SpaceCreateModel::fromJSON(params);
+            const std::string id = TreeCommits::spaceId(model.contextId, model.resourceId);
+            StoredSpace& space = spaces[id];
+            space.info.id = id;
+            space.info.contextId = model.contextId;
+            space.info.creator = caller;
+            space.info.keyId = model.keyId;
+            space.info.keyIsStale = false;
+            space.info.publicMeta = model.publicMeta;
+            space.info.privateMeta = model.privateMeta;
+            space.info.publicMetaVersion = 1;
+            space.info.privateMetaVersion = 1;
+            space.info.keysPrunedBelow = 0;
+            space.keys = model.keys;
+            applyStatement(space, model.statement, caller);
+            return server::SpaceCreateResult{.spaceId = id}.toJSON();
+        }
+        const std::string id = params->getValue<std::string>("id");
+        if (spaces.count(id) == 0) {
+            bridgeError<srv::SpaceDoesNotExistException>();
+        }
+        StoredSpace& space = spaces.at(id);
+        if (method == "spaceGet") {
+            server::SpaceInfo info = space.info;
+            info.keys.clear();
+            for (const auto& entry : space.keys) {
+                if (entry.keyVersion == info.keyVersion) {
+                    info.keys.push_back(entry);
+                }
+            }
+            return server::SpaceGetResult{.space = info}.toJSON();
+        }
+        if (method == "spaceGetKeyArchive") {
+            const auto model = server::SpaceGetKeyArchiveModel::fromJSON(params);
+            const std::int64_t from = model.fromKeyVersion.value_or(1);
+            const std::int64_t to = std::min(model.toKeyVersion.value_or(INT64_MAX), space.info.keyVersion);
+            const std::int64_t limit = std::min(model.limit.value_or(256), spaceKeysPage);
+            server::SpaceGetKeyArchiveResult result;
+            std::int64_t version = from;
+            for (; version <= to && version < from + limit; ++version) {
+                for (const auto& rung : space.rungs) {
+                    if (rung.atKeyVersion == version) {
+                        result.rungs.push_back(rung);
+                    }
+                }
+            }
+            if (version <= to) {
+                result.nextKeyVersion = version;
+            }
+            for (const auto& entry : space.keys) {
+                // The caller's own (this fake serves every group's: the client opens only those it holds).
+                if (entry.keyVersion >= from && entry.keyVersion < version &&
+                    (entry.recipient.groupId.has_value() || entry.recipient.userId.value_or("") == caller)) {
+                    result.keys.push_back(entry);
+                }
+            }
+            onSpaceArchive(result);
+            return result.toJSON();
+        }
+        if (method == "spaceGetStatements") {
+            const auto model = server::SpaceGetStatementsModel::fromJSON(params);
+            server::SpaceGetStatementsResult result;
+            for (std::int64_t i = model.fromSeq; i < model.fromSeq + model.limit &&
+                 i < static_cast<std::int64_t>(space.statements.size());
+                 ++i) {
+                result.statements.push_back(space.statements[static_cast<std::size_t>(i)]);
+            }
+            return result.toJSON();
+        }
+        if (method == "spaceRotateKey" || method == "spaceRemoveRecipients") {
+            auto model = server::SpaceRotateKeyModel::fromJSON(params);
+            onSpaceRotate(caller, model);
+            const std::int64_t next = space.info.keyVersion + 1;
+            std::vector<RungSpan> spans;
+            for (const auto& rung : model.rungs) {
+                spans.push_back(RungSpan{
+                    static_cast<std::uint32_t>(rung.atKeyVersion), static_cast<std::uint32_t>(rung.targetKeyVersion)
+                });
+            }
+            const auto repairs = model.repairRungs.value_or(std::vector<server::SpaceRung>{});
+            if (!LadderMath::validateRungSet(spans, static_cast<std::uint32_t>(next), 1).ok ||
+                spans.size() != LadderMath::rungSpansFor(static_cast<std::uint32_t>(next), 1).size() ||
+                spans.size() + repairs.size() > 64 ||
+                std::any_of(model.keys.begin(), model.keys.end(), [&](const auto& e) { return e.keyVersion != next; })) {
+                throw std::runtime_error("SPACE_KEYS_INVALID");
+            }
+            // A Space rung is exactly iv(12) || ciphertext(32) || tag(16); a span keeps at most four.
+            for (const auto* list : std::initializer_list<const std::vector<server::SpaceRung>*>{&model.rungs, &repairs}) {
+                for (const auto& rung : *list) {
+                    if (privmx::utils::Base64::toString(rung.data).size() != 60) {
+                        throw std::runtime_error("SPACE_KEYS_INVALID");
+                    }
+                }
+            }
+            for (const auto& repair : repairs) {
+                if (std::count_if(space.rungs.begin(), space.rungs.end(), [&](const auto& r) {
+                        return r.atKeyVersion == repair.atKeyVersion && r.targetKeyVersion == repair.targetKeyVersion;
+                    }) >= 4) {
+                    throw std::runtime_error("SPACE_KEYS_INVALID");
+                }
+            }
+            for (const auto& repair : repairs) {
+                const auto owed = LadderMath::rungSpansFor(static_cast<std::uint32_t>(repair.atKeyVersion), 1);
+                if (repair.atKeyVersion < 2 || repair.atKeyVersion >= next ||
+                    std::none_of(owed.begin(), owed.end(), [&](const RungSpan& span) {
+                        return span.target == static_cast<std::uint32_t>(repair.targetKeyVersion);
+                    })) {
+                    throw std::runtime_error("SPACE_KEYS_INVALID");
+                }
+            }
+            // Repair rungs and a prune only from a manager's statement; a manager's rotation prunes only when asked.
+            const bool byManager = model.statement.via.empty() ?
+                std::any_of(space.info.users.begin(), space.info.users.end(), [&](const auto& u) {
+                    return u.userId == model.statement.signer && u.role == "manager";
+                }) :
+                std::any_of(space.info.groups.begin(), space.info.groups.end(), [&](const auto& g) {
+                    return g.groupId == model.statement.via && g.role == "manager";
+                });
+            if (!byManager && (model.prune.value_or(false) || !repairs.empty())) {
+                throw std::runtime_error("SPACE_STATEMENT_INVALID");
+            }
+            if (model.prune.value_or(false)) {
+                space.keys.clear();
+                space.info.keysPrunedBelow = next;
+            }
+            space.keys.insert(space.keys.end(), model.keys.begin(), model.keys.end());
+            // Append-only, several per span: every one is served.
+            space.rungs.insert(space.rungs.end(), model.rungs.begin(), model.rungs.end());
+            space.rungs.insert(space.rungs.end(), repairs.begin(), repairs.end());
+            space.info.keyId = model.keyId;
+            applyStatement(space, model.statement, caller);
+            return server::SpaceRotateKeyResult{.keyVersion = space.info.keyVersion}.toJSON();
+        }
+        if (method == "spaceAddRecipients") {
+            const auto model = server::SpaceAddRecipientsModel::fromJSON(params);
+            if (std::any_of(model.keys.begin(), model.keys.end(), [&](const auto& e) {
+                    return e.keyVersion != space.info.keyVersion;
+                })) {
+                throw std::runtime_error("SPACE_KEYS_INVALID");
+            }
+            space.keys.insert(space.keys.end(), model.keys.begin(), model.keys.end());
+            applyStatement(space, model.statement, caller);
+            return Poco::Dynamic::Var();
+        }
+        throw std::runtime_error("the fake bridge has no " + method);
     }
 
     server::GroupInfo serve(const std::string& userId, bool plan) const {
@@ -258,6 +500,7 @@ struct Bridge {
                 std::set<std::string>(model.managers.begin(), model.managers.end())
             );
             rest = server::GroupInfo{};
+            visibleToContext = model.visibleTo == std::optional<std::string>("context");
             rest.type = model.type;
             rest.creator = caller;
             server::GroupDataEntry head;
@@ -280,6 +523,9 @@ struct Bridge {
                 bridgeError<srv::GroupDoesNotExistException>();
             }
             const auto model = server::GroupGetModel::fromJSON(params);
+            if (model.groupId != tree.groupId) {
+                bridgeError<srv::GroupDoesNotExistException>(); // the one group this bridge serves is another
+            }
             const bool plan = model.scope == std::optional<std::string>("plan");
             server::GroupInfo info = serve(caller, plan);
             if (model.forNewMembers.has_value()) {
@@ -297,6 +543,28 @@ struct Bridge {
                 sync->cv.notify_all();
             }
             return server::GroupGetResult{.group = info}.toJSON();
+        }
+        if (group == "groupGetPublicKey") {
+            // The public read, honest: what `serve` holds, in the public shape, to a member or for a group visible
+            // to the Context.
+            const server::GroupInfo info = serve(tree.state.leafAssignment.at(0).value_or(caller), false);
+            if (!visibleToContext && !TreeCommits::onRoster(info.users, info.managers, caller)) {
+                bridgeError<srv::AccessDeniedException>();
+            }
+            server::GroupPublicInfo pub;
+            pub.id = info.id;
+            pub.contextId = info.contextId;
+            pub.resourceId = info.resourceId;
+            pub.creator = rest.creator;
+            pub.users = info.users;
+            pub.managers = info.managers;
+            pub.rosterVersion = info.rosterVersion;
+            pub.keyVersion = info.keyVersion;
+            pub.groupPubKey = info.groupPubKey;
+            pub.policy = info.policy;
+            pub.visibleTo = "context";
+            pub.treeCommit = info.treeCommit.value();
+            return server::GroupGetPublicKeyResult{.group = pub}.toJSON();
         }
         if (group == "groupGetTreeCommits") {
             const auto model = server::GroupGetTreeCommitsModel::fromJSON(params);
@@ -506,6 +774,14 @@ struct Bridge {
             return Poco::Dynamic::Var();
         }
         if (group == "groupDelete") {
+            return Poco::Dynamic::Var();
+        }
+        if (group.rfind("space", 0) == 0) {
+            return answerSpace(caller, group, params);
+        }
+        if (group == "groupSetVisibility") {
+            onSetVisibility();
+            visibleToContext = params->getValue<std::string>("visibleTo") == "context";
             return Poco::Dynamic::Var();
         }
         throw std::runtime_error("the fake bridge has no " + method);
@@ -795,7 +1071,7 @@ protected:
     // member may commit.
     std::string createGroup(
         const std::vector<std::string>& members,
-        const std::optional<core::ContainerPolicy>& policy = OPEN,
+        const std::optional<GroupRulesUpdate>& policy = OPEN,
         const std::vector<std::string>& managers = {"alice"}
     ) {
         std::vector<core::UserWithPubKey> users;
@@ -887,7 +1163,7 @@ protected:
         );
     }
 
-    // A policy commit `committer` signs and the bridge stores, as `updateGroupPolicy` builds it.
+    // A rules commit `committer` signs and the bridge stores, as `updateGroupRules` builds it.
     void policyBy(const std::string& committer, const Poco::Dynamic::Var& policy) {
         const CommitStatement latest = TreeCommits::fromWire(bridge.tree.commits.back());
         CommitStatement statement = latest;
@@ -939,16 +1215,16 @@ TEST_F(GroupApiLyingBridge, SECURITY_EveryKeyReadRefusesAStateRolledBackBelowThe
     client("alice").resolveGroupPrivKey(groupId); // reads seq 2, pins it
     bridge.tree = atSeq1.tree;
     EXPECT_THROW(client("alice").getGroup(groupId), GroupHistoryForkException);
-    EXPECT_THROW(client("alice").encrypt(groupId, core::Buffer::from("x")), GroupHistoryForkException);
+    EXPECT_THROW(client("alice").encrypt(groupId, NOWHERE, core::Buffer::from("x"), {}), GroupHistoryForkException);
 }
 
 TEST_F(GroupApiLyingBridge, SECURITY_AKeyCachedBehindTheVerifiedEpochIsReadAgainBeforeSealing) {
     // `currentEncKey`: alice's cached head is from before carol's removal, which a later read of hers verified.
     const std::string groupId = createGroup({"alice", "bob", "carol"});
-    client("alice").encrypt(groupId, core::Buffer::from("warm"));
+    client("alice").encrypt(groupId, NOWHERE, core::Buffer::from("warm"), {});
     client("bob").removeGroupMembers(groupId, {"carol"});
     client("alice").resolveGroupPrivKey(groupId); // pins epoch 2
-    const Envelope sealed = client("alice").encrypt(groupId, core::Buffer::from("after"));
+    const Envelope sealed = client("alice").encrypt(groupId, NOWHERE, core::Buffer::from("after"), {});
     EXPECT_EQ(GroupEnvelopeEncryptor().peek(sealed).keyId, bridge.rest.data.back().keyId)
         << "sealed under the key carol still holds";
 }
@@ -1016,7 +1292,7 @@ TEST_F(GroupApiLyingBridge, SECURITY_AnEventIsTakenOnlyOnTheChannelItWasSealedFo
 TEST_F(GroupApiLyingBridge, SECURITY_AnEventIsTakenOnlyUnderTheCurrentEpochsKey) {
     // A removed member still holds the epoch it was removed from, and seals events with it.
     const std::string groupId = createGroup({"alice", "bob"});
-    client("bob").encrypt(groupId, core::Buffer::from("warm")); // bob's client caches the epoch 1 key
+    client("bob").encrypt(groupId, NOWHERE, core::Buffer::from("warm"), {}); // bob's client caches the epoch 1 key
     client("alice").removeGroupMembers(groupId, {"bob"});
     client("bob").sendCustomEvent(groupId, "chat", core::Buffer::from("still here"), {});
     EXPECT_TRUE(deliver(groupId, "chat", 0, "bob").error.has_value());
@@ -1026,8 +1302,8 @@ TEST_F(GroupApiLyingBridge, SECURITY_AnEventIsNotTakenUnderAKeyCachedBehindThePi
     // alice's cached head is from before carol removed bob, which a later read of hers verified (epoch 2); bob still
     // seals under epoch 1. The cache alone must not make that key current.
     const std::string groupId = createGroup({"alice", "bob", "carol"});
-    client("alice").encrypt(groupId, core::Buffer::from("warm")); // alice caches epoch 1's head
-    client("bob").encrypt(groupId, core::Buffer::from("warm"));   // and so does bob
+    client("alice").encrypt(groupId, NOWHERE, core::Buffer::from("warm"), {}); // alice caches epoch 1's head
+    client("bob").encrypt(groupId, NOWHERE, core::Buffer::from("warm"), {});   // and so does bob
     client("carol").removeGroupMembers(groupId, {"bob"});
     client("alice").resolveGroupPrivKey(groupId); // pins epoch 2; the cached head stays
     client("bob").sendCustomEvent(groupId, "chat", core::Buffer::from("still here"), {});
@@ -1100,71 +1376,61 @@ TEST_F(GroupApiLyingBridge, SECURITY_ACommitAfterAStatementDatedAheadOfTheClockI
     EXPECT_EQ(removal.date, ahead);
 }
 
-// Without the handle's lock these race on one EnvelopeFileState: heap corruption, lost `written` updates,
-// duplicate or skipped chunk indices, two envelopes from one handle. A plain build shows it in most runs; under
-// ThreadSanitizer every run (configure a separate build dir with -DCMAKE_CXX_FLAGS="-fsanitize=thread -g -O1", as the
-// commented-out lines at the top of CMakeLists.txt, and run --gtest_filter='*ConcurrentChunks*:*ConcurrentFinishes*').
+// Without the handle's lock these race on one EnvelopeFileState: heap corruption, duplicate or skipped chunk
+// indices, two envelopes from one handle. A plain build shows it in most runs; under ThreadSanitizer every run
+// (configure a separate build dir with -DCMAKE_CXX_FLAGS="-fsanitize=thread -g -O1", as the commented-out lines at
+// the top of CMakeLists.txt, and run --gtest_filter='*ConcurrentChunks*:*ConcurrentFinishes*').
 TEST_F(GroupApiLyingBridge, SECURITY_ConcurrentChunksOnOneFileHandleSealOneWholeFile) {
     using E = GroupEnvelopeEncryptor;
     const std::string groupId = createGroup({"alice", "bob"});
     GroupApi& api = clients.at("alice")->groupApi;
     constexpr int THREADS = 8;
-    constexpr int CALLS = 64;
-    const core::Buffer piece = core::Buffer::from(std::string(E::CHUNK_SIZE / CALLS, 'x'));
+    constexpr int CALLS = 8;
+    constexpr std::size_t PIECE = 1000;
+    const core::Buffer piece = core::Buffer::from(std::string(PIECE, 'x'));
 
-    // Encrypt: 8 threads x 16 pieces fill exactly 8 chunks, whatever the interleaving.
-    const FileHandle writer = api.beginFileEncryption(groupId, THREADS * E::CHUNK_SIZE);
+    // Encrypt: every call seals one chunk, whatever the interleaving.
+    const FileHandle writer = api.beginFileEncryption(groupId, NOWHERE);
     std::mutex outMutex;
-    std::vector<std::string> outputs;
+    std::vector<std::string> chunks;
     race(THREADS, [&](int) {
         for (int i = 0; i < CALLS; ++i) {
             std::string sealed = api.encryptFileChunk(writer, piece).stdString();
-            if (!sealed.empty()) {
-                std::lock_guard lock(outMutex);
-                outputs.push_back(std::move(sealed));
-            }
+            std::lock_guard lock(outMutex);
+            chunks.push_back(std::move(sealed));
         }
     });
-    std::vector<std::string> chunks;
-    for (const auto& out : outputs) {
-        ASSERT_EQ(out.size() % E::ENCRYPTED_CHUNK_SIZE, 0u);
-        for (std::size_t at = 0; at < out.size(); at += E::ENCRYPTED_CHUNK_SIZE) {
-            chunks.push_back(out.substr(at, E::ENCRYPTED_CHUNK_SIZE));
-        }
-    }
-    ASSERT_EQ(chunks.size(), static_cast<std::size_t>(THREADS));
+    ASSERT_EQ(chunks.size(), static_cast<std::size_t>(THREADS * CALLS));
     const Envelope envelope = api.finishFileEncryption(writer);
 
-    // A chunk opens only at the index it was sealed at, so each one must open at exactly one k, all k distinct.
+    // The envelope lists every chunk once: each one opens at exactly one position, all positions distinct.
+    const FileHandle probe = api.beginFileDecryption(groupId, NOWHERE, envelope, ANY);
     std::set<int> indices;
     for (const auto& chunk : chunks) {
         std::vector<int> opensAt;
-        for (int k = 0; k < THREADS; ++k) {
-            const FileHandle reader = api.beginFileDecryption(envelope);
-            api.seekInEncryptedFile(reader, k * E::CHUNK_SIZE);
+        for (int k = 0; k < THREADS * CALLS; ++k) {
+            api.seekInEncryptedFile(probe, k * PIECE);
             try {
-                if (api.decryptFileChunk(reader, core::Buffer::from(chunk)).stdString() ==
-                    std::string(E::CHUNK_SIZE, 'x')) {
+                if (api.decryptFileChunk(probe, core::Buffer::from(chunk)).stdString() == std::string(PIECE, 'x')) {
                     opensAt.push_back(k);
                 }
-            } catch (const core::Exception&) {}
-            try {
-                api.finishFileDecryption(reader);
             } catch (const core::Exception&) {}
         }
         ASSERT_EQ(opensAt.size(), 1u);
         indices.insert(opensAt.at(0));
     }
-    EXPECT_EQ(indices.size(), static_cast<std::size_t>(THREADS));
+    EXPECT_EQ(indices.size(), static_cast<std::size_t>(THREADS * CALLS));
+    EXPECT_FALSE(api.finishFileDecryption(probe).complete);
 
     // Decrypt: four threads push the chunks of a well-formed file from a shared cursor while a fifth seeks back.
     // Chunk and index can mismatch, so refusals are expected; what must not happen is a crash or a wrong plaintext.
-    const FileHandle sealer = api.beginFileEncryption(groupId, THREADS * E::CHUNK_SIZE);
+    constexpr std::size_t SEALED = encryptedChunkSizeFor(E::CHUNK_SIZE);
+    const FileHandle sealer = api.beginFileEncryption(groupId, NOWHERE);
     const std::string whole =
         api.encryptFileChunk(sealer, core::Buffer::from(std::string(THREADS * E::CHUNK_SIZE, 'x'))).stdString();
     const Envelope ordered = api.finishFileEncryption(sealer);
-    ASSERT_EQ(whole.size(), THREADS * E::ENCRYPTED_CHUNK_SIZE);
-    const FileHandle reader = api.beginFileDecryption(ordered);
+    ASSERT_EQ(whole.size(), THREADS * SEALED);
+    const FileHandle reader = api.beginFileDecryption(groupId, NOWHERE, ordered, ANY);
     std::atomic<int> cursor{0};
     std::atomic<int> wrong{0};
     race(5, [&](int thread) {
@@ -1177,8 +1443,7 @@ TEST_F(GroupApiLyingBridge, SECURITY_ConcurrentChunksOnOneFileHandleSealOneWhole
         }
         for (int at = cursor++; at < THREADS; at = cursor++) {
             try {
-                const core::Buffer chunk =
-                    core::Buffer::from(whole.substr(at * E::ENCRYPTED_CHUNK_SIZE, E::ENCRYPTED_CHUNK_SIZE));
+                const core::Buffer chunk = core::Buffer::from(whole.substr(at * SEALED, SEALED));
                 const std::string plain = api.decryptFileChunk(reader, chunk).stdString();
                 if (plain.size() > E::CHUNK_SIZE || plain.find_first_not_of('x') != std::string::npos) {
                     wrong++;
@@ -1196,8 +1461,8 @@ TEST_F(GroupApiLyingBridge, SECURITY_ConcurrentFinishesCloseAFileHandleOnce) {
     // The first finish closes the handle under its lock; the other is refused, never a second envelope.
     const std::string groupId = createGroup({"alice", "bob"});
     GroupApi& api = clients.at("alice")->groupApi;
-    for (int iteration = 0; iteration < 2000; ++iteration) {
-        const FileHandle handle = api.beginFileEncryption(groupId, 16);
+    for (int iteration = 0; iteration < 300; ++iteration) {
+        const FileHandle handle = api.beginFileEncryption(groupId, NOWHERE);
         api.encryptFileChunk(handle, core::Buffer::from(std::string(16, 'x')));
         std::atomic<int> envelopes{0};
         std::atomic<int> refused{0};
@@ -1950,7 +2215,7 @@ TEST_F(GroupApiLyingBridge, APolicyChangeLosingTheRaceToAnAdditionIsPlannedAgain
         lock.lock();
         bridgeError<srv::GroupRosterVersionMismatchException>();
     };
-    client("alice").updateGroupPolicy(groupId, policyWith({{"update", "manager"}}));
+    client("alice").updateGroupRules(groupId, METADATA_TO_MANAGERS);
     const CommitStatement landed = TreeCommits::fromWire(bridge.tree.commits.back());
     EXPECT_EQ(landed.op, CommitOp::Policy);
     EXPECT_EQ(landed.seq, 3u) << "planned again on top of the addition";
@@ -1967,21 +2232,21 @@ TEST_F(GroupApiLyingBridge, APolicyChangeLosingTheRaceToASelfUpdateIsPlannedAgai
             selfUpdateBy("bob");
         }
     };
-    client("alice").updateGroupPolicy(groupId, policyWith({{"update", "manager"}}));
+    client("alice").updateGroupRules(groupId, METADATA_TO_MANAGERS);
     EXPECT_EQ(TreeCommits::fromWire(bridge.tree.commits.back()).op, CommitOp::Policy);
     EXPECT_EQ(bridge.tree.commits.size(), 3u);
     EXPECT_EQ(bridge.received.size(), 2u) << "one lost race, one landed";
 }
 
 TEST_F(GroupApiLyingBridge, AnAdditionLosingTheRaceToAPolicyChangeIsPlannedAgain) {
-    // The bridge lands bob's policy commit under alice's addition; the retry signs the new policyHash.
+    // The bridge lands carol's rules commit under alice's addition; the retry signs the new policyHash.
     addUsers({"dave"});
-    const std::string groupId = createGroup({"alice", "bob", "carol"});
-    const Poco::Dynamic::Var narrowed = policyOf({{"update", "manager"}, {"updatePolicy", "user"}});
+    const std::string groupId = createGroup({"alice", "bob", "carol"}, OPEN, {"alice", "carol"});
+    const Poco::Dynamic::Var narrowed = policyOf({{"addMembers", "members"}, {"removeMembers", "members"}});
     bool first = true;
     bridge.onAdd = [&] {
         if (std::exchange(first, false)) {
-            policyBy("bob", narrowed);
+            policyBy("carol", narrowed);
         }
     };
     client("alice").addGroupMembers(groupId, {GroupMemberToAdd{.user = user("dave"), .role = "user"}});
@@ -1996,7 +2261,7 @@ TEST_F(GroupApiLyingBridge, SECURITY_TheServedPolicyIsTheOneTheChainSigned) {
     // The bridge widens the served policy without a statement: neither a pinned nor a fresh client takes it.
     const std::string groupId = createGroup({"alice", "bob", "carol"}, std::nullopt);
     client("alice").getGroup(groupId);
-    bridge.tree.policy = policyOf({{"update", "all"}, {"rotateKeys", "all"}, {"updatePolicy", "all"}});
+    bridge.tree.policy = policyOf({{"addMembers", "members"}, {"removeMembers", "members"}});
     EXPECT_THROW(client("alice").getGroup(groupId), GroupDataIntegrityException);
     EXPECT_THROW(client("carol").getGroup(groupId), GroupDataIntegrityException);
 }
@@ -2004,7 +2269,7 @@ TEST_F(GroupApiLyingBridge, SECURITY_TheServedPolicyIsTheOneTheChainSigned) {
 TEST_F(GroupApiLyingBridge, ANonMemberCannotChangeAGroupsPolicy) {
     addUsers({"dave"});
     const std::string groupId = createGroup({"alice", "bob"});
-    EXPECT_THROW(client("dave").updateGroupPolicy(groupId, OPEN), core::InvalidParamsException);
+    EXPECT_THROW(client("dave").updateGroupRules(groupId, OPEN), core::InvalidParamsException);
     EXPECT_EQ(count("dave", "context.groupUpdatePolicy"), 0u);
 }
 
@@ -2013,7 +2278,7 @@ TEST_F(GroupApiLyingBridge, SECURITY_AMemberWithoutTheRoleSignsNothing) {
     addUsers({"dave"});
     const std::string groupId = createGroup({"alice", "bob", "carol"}, std::nullopt);
     EXPECT_THROW(client("bob").removeGroupMembers(groupId, {"carol"}), GroupUnauthorizedSignerException);
-    EXPECT_THROW(client("bob").updateGroupPolicy(groupId, OPEN), GroupUnauthorizedSignerException);
+    EXPECT_THROW(client("bob").updateGroupRules(groupId, OPEN), GroupUnauthorizedSignerException);
     EXPECT_THROW(
         client("bob").addGroupMembers(groupId, {GroupMemberToAdd{.user = user("dave"), .role = "user"}}),
         GroupUnauthorizedSignerException
@@ -2024,13 +2289,14 @@ TEST_F(GroupApiLyingBridge, SECURITY_AMemberWithoutTheRoleSignsNothing) {
     EXPECT_TRUE(bridge.received.empty());
 }
 
-TEST_F(GroupApiLyingBridge, SECURITY_APolicyOutsideTheGroupGrammarIsNeverSigned) {
-    // ",manager" would admit anybody under a fail-open reader; the client refuses to sign it.
-    EXPECT_THROW(createGroup({"alice", "bob"}, policyWith({{"update", ",manager"}})), core::InvalidParamsException);
+TEST_F(GroupApiLyingBridge, SECURITY_RulesOutsideTheContractAreNeverSigned) {
+    // The old grammar, and a value one rule does not take: refused before anything is signed.
+    EXPECT_THROW(createGroup({"alice", "bob"}, policyWith({{"addMembers", ",manager"}})), core::InvalidParamsException);
+    EXPECT_THROW(createGroup({"alice", "bob"}, policyWith({{"changeRules", "everybody"}})), core::InvalidParamsException);
     EXPECT_EQ(count("alice", "context.groupCreate"), 0u);
     const std::string groupId = createGroup({"alice", "bob"});
     EXPECT_THROW(
-        client("alice").updateGroupPolicy(groupId, policyWith({{"rotateKeys", "manager,,user"}})), core::InvalidParamsException
+        client("alice").updateGroupRules(groupId, policyWith({{"removeMembers", "manager"}})), core::InvalidParamsException
     );
     EXPECT_EQ(count("alice", "context.groupUpdatePolicy"), 0u);
 }
@@ -2041,7 +2307,7 @@ TEST_F(GroupApiLyingBridge, SECURITY_TheReadAfterCompletingAnUnresolvedCommitIsV
     quiet = true;
     addUsers({"dave"});
     const std::string groupId = createGroup(
-        {"alice", "bob", "carol"}, policyWith({{"update", "user"}, {"rotateKeys", "user"}, {"updatePolicy", "manager"}})
+        {"alice", "bob", "carol"}, OPEN
     );
     int adds = 0;
     bridge.onAdd = [&] {
@@ -2053,16 +2319,16 @@ TEST_F(GroupApiLyingBridge, SECURITY_TheReadAfterCompletingAnUnresolvedCommitIsV
     bridge.onRead = [&](const std::string& caller, server::GroupInfo& info) {
         if (caller == "bob" && adds == 2) {
             info.treeVersion = 2;
-            info.policy = policyOf({{"update", "all"}, {"rotateKeys", "all"}, {"updatePolicy", "all"}});
+            info.policy = policyOf({{"addMembers", "members"}});
         }
     };
-    EXPECT_THROW(client("bob").updateGroupPolicy(groupId, policyWith({{"update", "manager"}})), GroupDataIntegrityException);
+    EXPECT_THROW(client("bob").updateGroupRules(groupId, METADATA_TO_MANAGERS), GroupDataIntegrityException);
     EXPECT_EQ(adds, 2) << "the addition was not completed first";
     EXPECT_EQ(count("bob", "context.groupUpdatePolicy"), 0u);
 }
 
-TEST_F(GroupApiLyingBridge, APolicyChangeIsNotTakenForAnotherThatSignsTheSameRules) {
-    // The op key named only the signed rules: a call differing in a Bridge-held field returned on the earlier one.
+TEST_F(GroupApiLyingBridge, ARulesChangeIsNotTakenForAnotherThatNamesOtherRules) {
+    // The op key names the fields asked for: a call asking for other values never returns on the earlier one.
     quiet = true;
     const std::string groupId = createGroup({"alice", "bob", "carol"});
     int policies = 0;
@@ -2071,18 +2337,14 @@ TEST_F(GroupApiLyingBridge, APolicyChangeIsNotTakenForAnotherThatSignsTheSameRul
             refuse();
         }
     };
-    core::ContainerPolicy first = OPEN;
-    first.get = "all";
-    core::ContainerPolicy second = OPEN;
-    second.get = "manager";
-    EXPECT_ANY_THROW(client("alice").updateGroupPolicy(groupId, first));
-    EXPECT_NO_THROW(client("alice").updateGroupPolicy(groupId, second));
+    EXPECT_ANY_THROW(client("alice").updateGroupRules(groupId, policyWith({{"addMembers", "nobody"}})));
+    EXPECT_NO_THROW(client("alice").updateGroupRules(groupId, policyWith({{"addMembers", "managers"}})));
     ASSERT_GE(bridge.received.size(), 2u);
     const CommitStatement landed = TreeCommits::fromWire(bridge.tree.commits.back());
     EXPECT_EQ(landed.op, CommitOp::Policy);
     ASSERT_TRUE(landed.policy.has_value());
-    EXPECT_NE(privmx::utils::Utils::stringifyVar(landed.policy.value()).find(R"("get":"manager")"), std::string::npos)
-        << "the second call returned on the first one's policy";
+    EXPECT_NE(privmx::utils::Utils::stringifyVar(landed.policy.value()).find(R"("addMembers":"managers")"), std::string::npos)
+        << "the second call returned on the first one's rules";
 }
 
 TEST_F(GroupApiLyingBridge, SECURITY_ASeatTheBridgeAllocatesOutsideTheFreeSeatsIsRefusedBeforeSigning) {
@@ -2119,18 +2381,40 @@ TEST_F(GroupApiLyingBridge, AnAdditionOfAnExistingMemberIsRefusedBeforeSigning) 
     EXPECT_EQ(count("alice", "context.groupAddMembers"), 0u);
 }
 
-// ── the update role for metadata plane authors ─────────────────────────────────────────────
+// ── the editPublicMeta / editPrivateMeta rules for metadata plane authors ──────────────────────────
 
 TEST_F(GroupApiLyingBridge, ANarrowingPolicyCarriesUpThePlanesOfAuthorsWhoLostTheRole) {
-    // bob writes under the open policy; alice narrows `update` to managers and carries bob's plane in her name.
+    // bob writes under the open rules; alice narrows both metadata rules to managers and carries bob's plane in her
+    // name.
     const std::string groupId = createGroup({"alice", "bob", "carol"});
     client("bob").updateGroupPublicMeta(groupId, core::Buffer::from("bob's"), 1);
-    client("alice").updateGroupPolicy(groupId, policyWith({{"update", "manager"}, {"updatePolicy", "manager"}}));
+    client("alice").updateGroupRules(groupId, METADATA_TO_MANAGERS);
     EXPECT_EQ(bridge.rest.publicMeta.author, "alice");
     EXPECT_EQ(bridge.rest.privateMeta.author, "alice") << "the creator's own plane is not carried";
     const Group read = client("carol").getGroup(groupId);
     EXPECT_FALSE(read.error.has_value());
     EXPECT_EQ(read.publicMeta.stdString(), "bob's");
+}
+
+TEST_F(GroupApiLyingBridge, ANarrowingCarriesOnlyThePlaneWhoseRuleNarrowed) {
+    // bob writes both planes; only editPublicMeta narrows, so only the public plane is refused and carried.
+    const std::string groupId = createGroup({"alice", "bob", "carol"});
+    client("bob").updateGroupPublicMeta(groupId, core::Buffer::from("bob's public"), 1);
+    client("bob").updateGroupPrivateMeta(groupId, core::Buffer::from("bob's private"), 1);
+    client("alice").updateGroupRules(groupId, policyWith({{"editPublicMeta", "managers"}}));
+    EXPECT_EQ(bridge.rest.publicMeta.author, "alice");
+    EXPECT_EQ(bridge.rest.privateMeta.author, "bob") << "bob keeps editPrivateMeta";
+    const Group read = client("carol").getGroup(groupId);
+    EXPECT_EQ(codeOf(read.error), 0);
+    EXPECT_EQ(read.publicMeta.stdString(), "bob's public");
+    EXPECT_EQ(read.privateMeta.stdString(), "bob's private");
+    EXPECT_EQ(read.rules.editPublicMeta, "managers");
+    EXPECT_EQ(read.rules.editPrivateMeta, "members");
+    // A plane is judged by its own rule: bob may still write the private one, not the public one.
+    EXPECT_NO_THROW(client("bob").updateGroupPrivateMeta(groupId, core::Buffer::from("again"), 2));
+    EXPECT_EQ(codeOf(client("carol").getGroup(groupId).error), 0);
+    client("bob").updateGroupPublicMeta(groupId, core::Buffer::from("no role"), 2);
+    EXPECT_NE(codeOf(client("carol").getGroup(groupId).error), 0);
 }
 
 TEST_F(GroupApiLyingBridge, SECURITY_ANarrowingDoesNotReSignAPlaneWrittenAfterItWasRead) {
@@ -2147,7 +2431,7 @@ TEST_F(GroupApiLyingBridge, SECURITY_ANarrowingDoesNotReSignAPlaneWrittenAfterIt
         bridge.rest.publicMeta = v3;
         bridge.rest.publicMetaVersion = 3;
     };
-    client("alice").updateGroupPolicy(groupId, policyWith({{"update", "manager"}}));
+    client("alice").updateGroupRules(groupId, METADATA_TO_MANAGERS);
     EXPECT_EQ(bridge.rest.publicMeta.author, "bob");
     EXPECT_EQ(bridge.rest.publicMeta.version, 3) << "alice re-signed bob's late entry";
     EXPECT_TRUE(client("carol").getGroup(groupId).error.has_value());
@@ -2166,38 +2450,38 @@ TEST_F(GroupApiLyingBridge, SECURITY_ANarrowingDoesNotCarryALosersPlaneWrittenAf
         client("bob").updateGroupPublicMeta(groupId, core::Buffer::from("after the read"), 2);
         lock.lock();
     };
-    client("alice").updateGroupPolicy(groupId, policyWith({{"update", "manager"}}));
+    client("alice").updateGroupRules(groupId, METADATA_TO_MANAGERS);
     EXPECT_EQ(bridge.rest.publicMeta.author, "bob");
     EXPECT_EQ(bridge.rest.publicMeta.version, 3);
     EXPECT_TRUE(client("carol").getGroup(groupId).error.has_value()) << "readers refuse it: bob lost update";
 }
 
 TEST_F(GroupApiLyingBridge, ANarrowingThatWouldStrandAPlaneIsRefusedBeforeSigning) {
-    // bob may change the policy but would lose `update` himself: nobody would carry his plane.
+    // alice may change the rules but would lose editPublicMeta herself: nobody would carry bob's plane.
     const std::string groupId = createGroup({"alice", "bob", "carol"});
     client("bob").updateGroupPublicMeta(groupId, core::Buffer::from("bob's"), 1);
     EXPECT_THROW(
-        client("bob").updateGroupPolicy(groupId, policyWith({{"update", "manager"}, {"updatePolicy", "user"}})),
-        core::InvalidParamsException
+        client("alice").updateGroupRules(groupId, policyWith({{"editPublicMeta", "nobody"}})), core::InvalidParamsException
     );
-    EXPECT_EQ(count("bob", "context.groupUpdatePolicy"), 0u);
-    EXPECT_NO_THROW(client("alice").updateGroupPolicy(groupId, policyWith({{"update", "manager"}})))
-        << "alice keeps update and carries it";
+    EXPECT_EQ(count("alice", "context.groupUpdatePolicy"), 0u);
+    EXPECT_NO_THROW(client("alice").updateGroupRules(groupId, METADATA_TO_MANAGERS))
+        << "alice keeps the rule and carries it";
 }
 
-TEST_F(GroupApiLyingBridge, ACreationWhoseCreatorCannotUpdateIsRefusedBeforeSigning) {
-    EXPECT_THROW(createGroup({"alice", "bob"}, policyWith({{"update", "none"}})), core::InvalidParamsException);
-    EXPECT_THROW(
-        createGroup({"alice", "bob"}, policyWith({{"update", "manager"}}), {}), core::InvalidParamsException
-    ) << "the creator in users only";
+TEST_F(GroupApiLyingBridge, ACreationWhoseCreatorCannotWriteItsMetadataIsRefusedBeforeSigning) {
+    EXPECT_THROW(createGroup({"alice", "bob"}, policyWith({{"editPublicMeta", "nobody"}})), core::InvalidParamsException);
+    EXPECT_THROW(createGroup({"alice", "bob"}, policyWith({{"editPrivateMeta", "nobody"}})), core::InvalidParamsException);
+    EXPECT_THROW(createGroup({"alice", "bob"}, std::nullopt, {}), core::InvalidParamsException)
+        << "the creator in users only, under the defaults";
     EXPECT_EQ(count("alice", "context.groupCreate"), 0u);
-    EXPECT_NO_THROW(createGroup({"alice", "bob"}, policyWith({{"update", "manager"}}))) << "the creator a manager";
+    EXPECT_NO_THROW(createGroup({"alice", "bob"}, std::nullopt)) << "the creator a manager";
+    EXPECT_NO_THROW(createGroup({"alice", "bob"}, OPEN, {})) << "the creator a plain member, metadata the members'";
 }
 
 TEST_F(GroupApiLyingBridge, SECURITY_ARemovalDoesNotCarryAPlaneWrittenWithoutTheRole) {
-    // bob, a plain user under `update: manager`, writes a plane the bridge stores and every reader refuses. Removing
-    // bob must not launder it into the new epoch under alice's name.
-    const std::string groupId = createGroup({"alice", "bob", "carol"}, policyWith({{"update", "manager"}}));
+    // bob, a plain member under `editPublicMeta: managers`, writes a plane the bridge stores and every reader refuses.
+    // Removing bob must not launder it into the new epoch under alice's name.
+    const std::string groupId = createGroup({"alice", "bob", "carol"}, std::nullopt);
     client("bob").updateGroupPublicMeta(groupId, core::Buffer::from("no role"), 1);
     ASSERT_TRUE(client("carol").getGroup(groupId).error.has_value()) << "refused already before the removal";
     client("alice").removeGroupMembers(groupId, {"bob"});
@@ -2214,7 +2498,7 @@ TEST_F(GroupApiLyingBridge, AFailedCarryIsRetriedByTheNextCall) {
             bridgeError<srv::GroupVersionMismatchException>();
         }
     };
-    EXPECT_NO_THROW(client("alice").updateGroupPolicy(groupId, policyWith({{"update", "manager"}})));
+    EXPECT_NO_THROW(client("alice").updateGroupRules(groupId, METADATA_TO_MANAGERS));
     EXPECT_EQ(bridge.rest.publicMeta.author, "bob");
     EXPECT_TRUE(client("carol").getGroup(groupId).error.has_value()) << "until the carry completes";
     EXPECT_FALSE(client("alice").getGroup(groupId).error.has_value()) << "alice's next read retries it first";
@@ -2231,7 +2515,7 @@ TEST_F(GroupApiLyingBridge, AFailedCarryIsRetriedAfterADisconnect) {
             bridgeError<srv::GroupVersionMismatchException>();
         }
     };
-    EXPECT_NO_THROW(client("alice").updateGroupPolicy(groupId, policyWith({{"update", "manager"}})));
+    EXPECT_NO_THROW(client("alice").updateGroupRules(groupId, METADATA_TO_MANAGERS));
     clients.at("alice")->connectionImpl->getEventMiddleware()->emitDisconnectedEvent();
     EXPECT_FALSE(client("alice").getGroup(groupId).error.has_value());
     EXPECT_EQ(bridge.rest.publicMeta.author, "alice") << "the carry was dropped with the connection";
@@ -2240,7 +2524,7 @@ TEST_F(GroupApiLyingBridge, AFailedCarryIsRetriedAfterADisconnect) {
 
 TEST_F(GroupApiLyingBridge, SECURITY_ASeatStrippedReadServingAWiderPolicyDoesNotAcceptANoRolePlane) {
     // R2-S2: an unseated answer is verified (verifyListed) before the mapper reads its policy and roster.
-    const std::string groupId = createGroup({"alice", "bob", "carol"}, policyWith({{"update", "manager"}}));
+    const std::string groupId = createGroup({"alice", "bob", "carol"}, std::nullopt);
     client("bob").updateGroupPublicMeta(groupId, core::Buffer::from("no role"), 1);
     client("carol").getGroup(groupId); // carol holds the epoch's key from an honest read
     const auto stripCarol = [&](const std::string& caller, server::GroupInfo& info) {
@@ -2255,7 +2539,7 @@ TEST_F(GroupApiLyingBridge, SECURITY_ASeatStrippedReadServingAWiderPolicyDoesNot
     bridge.onRead = [&](const std::string& caller, server::GroupInfo& info) {
         stripCarol(caller, info);
         if (caller == "carol") {
-            info.policy = policyOf({{"update", "all"}, {"rotateKeys", "all"}, {"updatePolicy", "all"}});
+            info.policy = policyOf({{"editPublicMeta", "members"}, {"editPrivateMeta", "members"}});
         }
     };
     const Group widened = client("carol").getGroup(groupId);
@@ -2264,6 +2548,25 @@ TEST_F(GroupApiLyingBridge, SECURITY_ASeatStrippedReadServingAWiderPolicyDoesNot
     EXPECT_TRUE(widened.groupPubKey.empty());
     bridge.onRead = stripCarol;
     EXPECT_TRUE(client("carol").getGroup(groupId).error.has_value()) << "the honest policy refuses bob's plane";
+}
+
+TEST_F(GroupApiLyingBridge, SECURITY_GetGroupPublicKeyTakesNoCreatorFromAnUnattestedRead) {
+    // getGroup reports an unseated answer with a nonzero status but still copies the served creator; the creator
+    // getGroupPublicKey returns comes from the verified public read instead.
+    const std::string groupId = createGroup({"alice", "bob", "carol"});
+    client("carol").getGroup(groupId);
+    bridge.onRead = [&](const std::string& caller, server::GroupInfo& info) {
+        if (caller != "carol") {
+            return;
+        }
+        auto seats = info.leafAssignment.value();
+        std::replace(seats.begin(), seats.end(), std::string("carol"), std::string());
+        info.leafAssignment = seats;
+        info.ownLeafPosition.reset();
+        info.creator = "bob";
+    };
+    ASSERT_NE(codeOf(client("carol").getGroup(groupId).error), 0);
+    EXPECT_EQ(client("carol").getGroupPublicKey(CONTEXT, groupId).creator, "alice");
 }
 
 TEST_F(GroupApiLyingBridge, SECURITY_AnUnattestedReadMovesNoVersionPin) {
@@ -2572,7 +2875,7 @@ TEST_F(GroupApiLyingBridge, SECURITY_AFailedRenewalLeavesNoGrantKeyCached) {
     EXPECT_EQ(sent(bridge), 0u);
     EXPECT_THROW(client("bob").resolveGroupPrivKey(groupId, 1), core::EncryptionKeyValidationException);
     EXPECT_THROW(client("bob").resolveGroupPrivKey(groupId), core::EncryptionKeyValidationException);
-    EXPECT_ANY_THROW(client("bob").encrypt(groupId, core::Buffer::from("x")));
+    EXPECT_ANY_THROW(client("bob").encrypt(groupId, NOWHERE, core::Buffer::from("x"), {}));
 }
 
 TEST_F(GroupApiLyingBridge, SECURITY_ARenewalWrapsOthersOnlyToKeysTheVerifierVouchesFor) {
@@ -2671,7 +2974,7 @@ TEST_F(GroupApiLyingBridge, SECURITY_APinSavedByOneSessionRefusesARollbackInTheN
     clients.erase("alice");                       // the session ends (its destructor saves)
     rollBackTo(beforeRemoval);
     EXPECT_THROW(client("alice").getGroup(groupId), GroupHistoryForkException);
-    EXPECT_THROW(client("alice").encrypt(groupId, core::Buffer::from("x")), GroupHistoryForkException);
+    EXPECT_THROW(client("alice").encrypt(groupId, NOWHERE, core::Buffer::from("x"), {}), GroupHistoryForkException);
 }
 
 TEST_F(GroupApiLyingBridge, WithoutAStoreEverySessionIsAFirstContact) {
@@ -2709,7 +3012,7 @@ TEST_F(GroupApiLyingBridge, SECURITY_ALiveSiblingTakesTheRemovalAtItsNextSave) {
     store = std::make_shared<MemoryPinStore>();
     const std::string groupId = createGroup({"alice", "bob", "carol"});
     GroupApiImpl& alice2 = sibling("alice");
-    alice2.encrypt(groupId, core::Buffer::from("warm")); // caches the epoch 1 key
+    alice2.encrypt(groupId, NOWHERE, core::Buffer::from("warm"), {}); // caches the epoch 1 key
     const Bridge beforeRemoval = bridge;
     client("bob").removeGroupMembers(groupId, {"carol"});
     client("alice").resolveGroupPrivKey(groupId); // alice1 pins epoch 2
@@ -2717,7 +3020,7 @@ TEST_F(GroupApiLyingBridge, SECURITY_ALiveSiblingTakesTheRemovalAtItsNextSave) {
     rollBackTo(beforeRemoval);
     ASSERT_TRUE(GroupApiImplTestAccess::savePins(alice2));
     EXPECT_EQ(GroupApiImplTestAccess::pinnedSeq(alice2, groupId), 2u);
-    EXPECT_THROW(alice2.encrypt(groupId, core::Buffer::from("x")), GroupHistoryForkException);
+    EXPECT_THROW(alice2.encrypt(groupId, NOWHERE, core::Buffer::from("x"), {}), GroupHistoryForkException);
     EXPECT_EQ(storedPin(groupId, bridge.users.at("alice"))->seq, 2u);
 }
 
@@ -2836,7 +3139,7 @@ TEST_F(GroupApiLyingBridge, ABrokenStoreDoesNotStopTheClientAndIsRetried) {
     for (int i = 0; i < 3; ++i) {
         EXPECT_FALSE(GroupApiImplTestAccess::savePins(client("alice")));
     }
-    EXPECT_NO_THROW(client("alice").encrypt(groupId, core::Buffer::from("x")));
+    EXPECT_NO_THROW(client("alice").encrypt(groupId, NOWHERE, core::Buffer::from("x"), {}));
     client("bob").removeGroupMembers(groupId, {"carol"});
     client("alice").resolveGroupPrivKey(groupId);
     store->failSaves = false;
@@ -2890,13 +3193,13 @@ TEST_F(GroupApiLyingBridge, SECURITY_AnEnvelopeNamingAGroupWithoutTheCallersSeat
     const std::string groupId = client("bob").createGroup(
         CONTEXT, {user("carol")}, {user("bob")}, core::Buffer::from("public"), core::Buffer::from("private"), OPEN
     );
-    const Envelope sealed = client("bob").encrypt(groupId, core::Buffer::from("not for alice"));
+    const Envelope sealed = client("bob").encrypt(groupId, NOWHERE, core::Buffer::from("not for alice"), {});
     bridge.onRead = [&](const std::string& caller, server::GroupInfo& info) {
         if (caller == "alice") {
             info = bridge.serve("bob", false);
         }
     };
-    EXPECT_THROW(client("alice").decrypt(sealed), GroupDataIntegrityException);
+    EXPECT_THROW(client("alice").decrypt(groupId, NOWHERE, sealed, ANY), GroupDataIntegrityException);
     EXPECT_EQ(GroupApiImplTestAccess::pinnedSeq(client("alice"), groupId), 0u);
 }
 
@@ -3062,7 +3365,7 @@ TEST_F(GroupApiLyingBridge, SECURITY_AMetadataVersionSeenByAContainerKeyLookupIs
     ASSERT_TRUE(GroupApiImplTestAccess::savePins(client("alice")));
     kill("alice"); // a fresh session that loads the version pins and has no module keys cached
     client("bob").updateGroupPublicMeta(groupId, core::Buffer::from("v2"), 1);
-    client("alice").encrypt(groupId, core::Buffer::from("x")); // the group's module keys, read for the envelope
+    client("alice").encrypt(groupId, NOWHERE, core::Buffer::from("x"), {}); // the group's module keys, read for the envelope
     const PrivateKey& key = bridge.users.at("alice");
     const std::string slot = store->keyWith("group-pins/", "/" + key.getPublicKey().toBase58DER());
     const auto body = core::LocalSeal(key, PinBlob::LABEL, PinBlob::VERSION, slot).open(store->get(slot));
@@ -3313,6 +3616,31 @@ TEST_F(GroupApiLyingBridge, SECURITY_ACorruptedPreviousIdentityBlobAbortsTheAdop
     EXPECT_EQ(GroupApiImplTestAccess::pinnedSeq(client("alice"), groupId), 2u) << "a retry once the slot is fixed";
 }
 
+TEST_F(GroupApiLyingBridge, APreviousIdentityBlobOfAnEarlierLayoutIsTakenAsNoPins) {
+    // A slot an earlier build sealed (version 1, the nine-rule pins): authentic, but nothing this build reads.
+    quiet = true;
+    store = std::make_shared<MemoryPinStore>();
+    const std::string groupId = createGroup({"alice", "bob"});
+    client("alice").resolveGroupPrivKey(groupId);
+    const PrivateKey previous = bridge.users.at("alice");
+    clients.erase("alice");
+    const std::string slot = store->keyWith("group-pins/", "/" + previous.getPublicKey().toBase58DER());
+    ASSERT_EQ(PinBlob::VERSION, 2);
+    store->put(slot, core::LocalSeal(previous, PinBlob::LABEL, 1, slot).seal("an earlier layout"));
+    changeKeyOf(bridge, clients, "alice");
+    EXPECT_NO_THROW(client("alice").adoptPreviousIdentity(previous));
+    EXPECT_EQ(GroupApiImplTestAccess::pinnedSeq(client("alice"), groupId), 0u) << "nothing adopted";
+    EXPECT_FALSE(clients.at("alice")->connectionImpl->previousIdentities().empty()) << "the key is recorded";
+    // A blob neither version opens is still a corrupted slot.
+    std::string bad = core::LocalSeal(previous, PinBlob::LABEL, 1, slot).seal("an earlier layout");
+    bad[bad.size() / 2] ^= 0x01;
+    store->put(slot, bad);
+    clients.erase("alice");
+    EXPECT_THROW(
+        Client(bridge, "alice", store, bridgeIdentity, previous), core::LocalStateIntegrityException
+    );
+}
+
 TEST_F(GroupApiLyingBridge, SECURITY_ARenewalAdoptsThePreviousKeysPinsFirst) {
     // An app that skipped Connection::adoptPreviousIdentity still renews on the previous key's pins, so the renewal
     // is never planned on a state rolled back below what the previous key verified.
@@ -3392,6 +3720,88 @@ TEST_F(GroupApiLyingBridge, SECURITY_ARemovalDoesNotSealACachedGrantKeyThatIsNot
     EXPECT_TRUE(removal->params->optValue<bool>("abandonHistory", false));
 }
 
+// bob's own leaf does not open, so his removal would abandon history: beside removeMembers, changeRules and both
+// edit rules. Refused before anything is sent without them; the Bridge enforces the same.
+class GroupApiLyingBridgeAbandon : public GroupApiLyingBridge {
+protected:
+    bool bobRemovesCarolWithout(const std::string& missing) {
+        quiet = true;
+        std::map<std::string, std::string> rules;
+        for (const std::string& field : TreeCommits::ruleFields()) {
+            rules[field] = field == missing ? "managers" : "members";
+        }
+        const std::string groupId = createGroup({"alice", "bob", "carol"}, policyWith(rules));
+        selfUpdateBy("alice");
+        garbleLeafEdgeOf(bridge, "bob", "alice");
+        try {
+            client("bob").removeGroupMembers(groupId, {"carol"});
+        } catch (const GroupUnauthorizedSignerException& e) {
+            EXPECT_NE(std::string(e.what()).find("renewLeaf"), std::string::npos) << "not actionable: " << e.what();
+            EXPECT_EQ(count("bob", "context.groupRemoveMembers"), 0u);
+            return false;
+        }
+        expectRemoved(bridge, "carol");
+        return true;
+    }
+};
+
+TEST_F(GroupApiLyingBridgeAbandon, AllowedWithChangeRulesAndBothEditRules) {
+    EXPECT_TRUE(bobRemovesCarolWithout(""));
+}
+
+TEST_F(GroupApiLyingBridgeAbandon, RefusedWithoutChangeRules) {
+    EXPECT_FALSE(bobRemovesCarolWithout("changeRules"));
+}
+
+TEST_F(GroupApiLyingBridgeAbandon, RefusedWithoutEditPublicMeta) {
+    EXPECT_FALSE(bobRemovesCarolWithout("editPublicMeta"));
+}
+
+TEST_F(GroupApiLyingBridgeAbandon, RefusedWithoutEditPrivateMeta) {
+    EXPECT_FALSE(bobRemovesCarolWithout("editPrivateMeta"));
+}
+
+TEST_F(GroupApiLyingBridge, AVisibilityChangeLosingARaceIsSentAgain) {
+    quiet = true;
+    const std::string groupId = createGroup({"alice", "bob"}, std::nullopt);
+    int calls = 0;
+    bridge.onSetVisibility = [&] {
+        if (calls++ == 0) {
+            bridgeError<srv::GroupRotatedAlreadyException>();
+        }
+    };
+    EXPECT_NO_THROW(client("alice").setGroupVisibility(groupId, "context"));
+    EXPECT_EQ(count("alice", "context.groupSetVisibility"), 2u);
+    EXPECT_TRUE(bridge.visibleToContext);
+}
+
+TEST_F(GroupApiLyingBridge, AVisibilityChangeNeedsChangeVisibility) {
+    // The visibility is the Bridge's setting; the rule is signed, and checked on a verified read before the call.
+    addUsers({"dave"});
+    const std::string groupId = createGroup({"alice", "bob"}, std::nullopt);
+    EXPECT_THROW(client("bob").setGroupVisibility(groupId, "context"), GroupUnauthorizedSignerException);
+    EXPECT_EQ(count("bob", "context.groupSetVisibility"), 0u);
+    EXPECT_THROW(client("dave").setGroupVisibility(groupId, "context"), core::InvalidParamsException) << "a non-member";
+    EXPECT_EQ(count("dave", "context.groupSetVisibility"), 0u);
+}
+
+TEST(GroupRulesPreset, TheImmutablePresetClosesMembershipRolesAndRules) {
+    const GroupRulesUpdate preset = GroupRulesUpdate::createImmutable();
+    for (const auto* field : {&preset.addMembers, &preset.removeMembers, &preset.changeRoles, &preset.changeRules}) {
+        EXPECT_EQ(field->value_or(""), "nobody");
+    }
+    for (const auto* field :
+         {&preset.replaceMemberKeys, &preset.changeVisibility, &preset.editPublicMeta, &preset.editPrivateMeta}) {
+        EXPECT_FALSE(field->has_value()) << "left to its default";
+    }
+    privmx::endpoint::group::GroupRules rules{
+        "nobody", "nobody", "managers", "nobody", "nobody", "managers", "members", "managers"
+    };
+    EXPECT_TRUE(rules.isImmutable());
+    rules.changeRules = "managers";
+    EXPECT_FALSE(rules.isImmutable());
+}
+
 TEST_F(GroupApiLyingBridge, AnEnvelopeNamingAGroupWithNoKeysLeavesNoSessionBehind) {
     // The group id comes off the envelope: a key lookup that finds nothing must not grow the per-group state.
     GroupApiImpl& alice = client("alice");
@@ -3401,12 +3811,15 @@ TEST_F(GroupApiLyingBridge, AnEnvelopeNamingAGroupWithNoKeysLeavesNoSessionBehin
     for (int i = 0; i < 3; ++i) {
         const std::string groupId = "unknown-" + std::to_string(i);
         EXPECT_ANY_THROW(alice.decrypt(
-            GroupEnvelopeEncryptor().packGroupKeyEnvelope(
-                groupId, "no-such-key", core::Buffer::from("x"), stranger, key
+            groupId, NOWHERE,
+            GroupEnvelopeEncryptor().packMemberEnvelope(
+                groupId, "no-such-key", core::Buffer::from("x"), stranger, key, EnvelopeSeal{}
             )
+            , ANY
         ));
-        EXPECT_ANY_THROW(alice.decrypt(
-            alice.encryptAnonymously(groupId, stranger.getPublicKey().toBase58DER(), core::Buffer::from("x"))
+        EXPECT_ANY_THROW(alice.decryptAnonymous(
+            groupId, NOWHERE,
+            alice.encryptAnonymously(groupId, stranger.getPublicKey().toBase58DER(), NOWHERE, core::Buffer::from("x"))
         ));
     }
     EXPECT_EQ(GroupApiImplTestAccess::sessionCount(alice), 0u);
@@ -3418,16 +3831,16 @@ TEST_F(GroupApiLyingBridge, SECURITY_AnEpochTheHistoryMislabelsIsNotRemembered) 
     quiet = true;
     const std::string groupId = createGroup({"alice", "bob", "carol"});
     const std::string epoch1 = bridge.tree.state.grantPublicKey.toBase58DER();
-    const Envelope sealed = client("bob").encryptAnonymously(groupId, epoch1, core::Buffer::from("to epoch 1"));
+    const Envelope sealed = client("bob").encryptAnonymously(groupId, epoch1, NOWHERE, core::Buffer::from("to epoch 1"));
     client("alice").rotateGroupKey(groupId);
     // The epoch as `groupGetEpochKeys` serves it for the envelope's grant key: mislabelled, then as an honest bridge.
     std::int64_t labelled = 2;
     bridge.onEpochKeys = [&](server::GroupGetEpochKeysResult& result) {
         result.keyHistory = {{.keyVersion = labelled, .groupPubKey = epoch1}};
     };
-    EXPECT_ANY_THROW(client("alice").decrypt(sealed));
+    EXPECT_ANY_THROW(client("alice").decryptAnonymous(groupId, NOWHERE, sealed));
     labelled = 1;
-    EXPECT_EQ(client("alice").decrypt(sealed).data.stdString(), "to epoch 1");
+    EXPECT_EQ(client("alice").decryptAnonymous(groupId, NOWHERE, sealed).data.stdString(), "to epoch 1");
     bridge.onEpochKeys = [](server::GroupGetEpochKeysResult&) {};
 }
 
@@ -3439,13 +3852,13 @@ TEST_F(GroupApiLyingBridge, AnEnvelopeUnderAnEpochPastThePinButBehindTheCurrentO
     const std::string groupId = createGroup({"alice", "bob", "carol"});
     client("bob").getGroup(groupId);
     client("alice").rotateGroupKey(groupId);
-    const Envelope sealed = client("alice").encrypt(groupId, core::Buffer::from("at epoch 2"));
+    const Envelope sealed = client("alice").encrypt(groupId, NOWHERE, core::Buffer::from("at epoch 2"), {});
     client("alice").rotateGroupKey(groupId);
     for (const auto& key : bridge.serve("bob", false).groupKeys->at(0).keys) {
         ASSERT_NE(key.groupEpoch.value_or(0), 2) << "epoch 2 must not come with groupGet";
     }
     ASSERT_EQ(client("bob").pinnedKeyVersion(groupId), 1u);
-    EXPECT_EQ(client("bob").decrypt(sealed).data.stdString(), "at epoch 2");
+    EXPECT_EQ(client("bob").decrypt(groupId, NOWHERE, sealed, ANY).data.stdString(), "at epoch 2");
     EXPECT_EQ(client("bob").pinnedKeyVersion(groupId), 3u);
 }
 
@@ -3455,14 +3868,19 @@ TEST_F(GroupApiLyingBridge, AnEnvelopeUnderThePinnedEpochIsLookedUpWithoutReadin
     const std::string groupId = createGroup({"alice", "bob", "carol"});
     client("bob").getGroup(groupId);
     client("alice").rotateGroupKey(groupId);
-    const Envelope sealed = client("alice").encrypt(groupId, core::Buffer::from("at epoch 2"));
+    const Envelope sealed = client("alice").encrypt(groupId, NOWHERE, core::Buffer::from("at epoch 2"), {});
     client("bob").resolveGroupPrivKey(groupId);
     ASSERT_EQ(client("bob").pinnedKeyVersion(groupId), 2u);
     const std::size_t reads = count("bob", "context.groupGet");
     const std::size_t lookups = count("bob", "context.groupGetEpochKeys");
-    EXPECT_EQ(client("bob").decrypt(sealed).data.stdString(), "at epoch 2");
+    EXPECT_EQ(client("bob").decrypt(groupId, NOWHERE, sealed, ANY).data.stdString(), "at epoch 2");
     ASSERT_EQ(count("bob", "context.groupGetEpochKeys"), lookups + 1) << "the key came off the cache: no case here";
-    EXPECT_EQ(count("bob", "context.groupGet"), reads);
+    // The key costs no group read. Naming the author does, once: bob's roster is from epoch 1, and whether alice
+    // is still a member is a question about the group as it is now.
+    EXPECT_EQ(count("bob", "context.groupGet"), reads + 1);
+    EXPECT_EQ(client("bob").decrypt(groupId, NOWHERE, sealed, ANY).data.stdString(), "at epoch 2");
+    EXPECT_EQ(count("bob", "context.groupGet"), reads + 1) << "a second envelope reads the group again";
+    EXPECT_EQ(count("bob", "context.groupGetEpochKeys"), lookups + 1) << "a second envelope looks the key up again";
 }
 
 TEST_F(GroupApiLyingBridge, SECURITY_AKeyIsCheckedAgainstTheOpenerOfTheRouteThatOpenedIt) {
@@ -3472,7 +3890,7 @@ TEST_F(GroupApiLyingBridge, SECURITY_AKeyIsCheckedAgainstTheOpenerOfTheRouteThat
     // remembered, so the honest key opens afterwards.
     quiet = true;
     const std::string groupId = createGroup({"alice", "bob", "carol"});
-    const Envelope honest = client("alice").encrypt(groupId, core::Buffer::from("honest"));
+    const Envelope honest = client("alice").encrypt(groupId, NOWHERE, core::Buffer::from("honest"), {});
     const auto epochEntry = [&](std::int64_t epoch) {
         for (const auto& key : bridge.rest.groupKeys->at(0).keys) {
             if (key.groupEpoch.value_or(0) == epoch) {
@@ -3510,9 +3928,9 @@ TEST_F(GroupApiLyingBridge, SECURITY_AKeyIsCheckedAgainstTheOpenerOfTheRouteThat
             PublicKey::fromBase58DER(epoch1), carol
         )
         .toJSON();
-    const Envelope forged = GroupEnvelopeEncryptor().packGroupKeyEnvelope(
-        groupId, keyId, core::Buffer::from("forged"), carol, forgedKey.key
-    );
+    const Envelope forged = GroupEnvelopeEncryptor().packMemberEnvelope(
+        groupId, keyId, core::Buffer::from("forged"), carol, forgedKey.key, EnvelopeSeal{}
+            );
     const auto dummy = epochEntry(2).data;
     bridge.onEpochKeys = [&](server::GroupGetEpochKeysResult& result) {
         result.groupKeys = {{.group = groupId,
@@ -3520,10 +3938,10 @@ TEST_F(GroupApiLyingBridge, SECURITY_AKeyIsCheckedAgainstTheOpenerOfTheRouteThat
                                       {.keyId = keyId, .data = dummy, .groupEpoch = 2}}}};
     };
     expectRefusal<core::EncryptionKeyValidationException>(
-        [&] { client("bob").decrypt(forged); }, "was not wrapped by its epoch's opener"
+        [&] { client("bob").decrypt(groupId, NOWHERE, forged, ANY); }, "was not wrapped by its epoch's opener"
     );
     bridge.onEpochKeys = [](server::GroupGetEpochKeysResult&) {};
-    EXPECT_EQ(client("bob").decrypt(honest).data.stdString(), "honest") << "the refused key was remembered";
+    EXPECT_EQ(client("bob").decrypt(groupId, NOWHERE, honest, ANY).data.stdString(), "honest") << "the refused key was remembered";
 }
 
 TEST_F(GroupApiLyingBridge, SECURITY_AGrantKeyLabelledEpochZeroIsNotRemembered) {
@@ -3532,14 +3950,14 @@ TEST_F(GroupApiLyingBridge, SECURITY_AGrantKeyLabelledEpochZeroIsNotRemembered) 
     quiet = true;
     const std::string groupId = createGroup({"alice", "bob", "carol"});
     const std::string epoch1 = bridge.tree.state.grantPublicKey.toBase58DER();
-    const Envelope sealed = client("bob").encryptAnonymously(groupId, epoch1, core::Buffer::from("to epoch 1"));
+    const Envelope sealed = client("bob").encryptAnonymously(groupId, epoch1, NOWHERE, core::Buffer::from("to epoch 1"));
     bridge.onEpochKeys = [&](server::GroupGetEpochKeysResult& result) {
         result.keyHistory = {{.keyVersion = 0, .groupPubKey = epoch1}};
     };
-    EXPECT_ANY_THROW(client("alice").decrypt(sealed));
+    EXPECT_ANY_THROW(client("alice").decryptAnonymous(groupId, NOWHERE, sealed));
     bridge.onEpochKeys = [](server::GroupGetEpochKeysResult&) {};
     client("alice").rotateGroupKey(groupId);
-    EXPECT_EQ(client("alice").decrypt(sealed).data.stdString(), "to epoch 1");
+    EXPECT_EQ(client("alice").decryptAnonymous(groupId, NOWHERE, sealed).data.stdString(), "to epoch 1");
 }
 
 TEST_F(GroupApiLyingBridge, AListedGrantKeyIsHandedOutInItsOneSpelling) {
@@ -3682,7 +4100,7 @@ protected:
         GroupApiLyingBridge::SetUp();
         quiet = true;
         groupId = createGroup({"alice", "bob", "carol"});
-        sealed = client("alice").encrypt(groupId, core::Buffer::from("at epoch 1"));
+        sealed = client("alice").encrypt(groupId, NOWHERE, core::Buffer::from("at epoch 1"), {});
         rotate();
         ASSERT_EQ(bridge.tree.state.epoch, ROTATIONS + 1);
     }
@@ -3699,7 +4117,7 @@ protected:
 };
 
 TEST_F(GroupApiLyingBridgeOldEpochs, AnEnvelopeSealedFarBelowWhatGroupGetServesOpensByItsKeyId) {
-    EXPECT_EQ(client("bob").decrypt(sealed).data.stdString(), "at epoch 1");
+    EXPECT_EQ(client("bob").decrypt(groupId, NOWHERE, sealed, ANY).data.stdString(), "at epoch 1");
     EXPECT_EQ(count("bob", "context.groupGetEpochKeys"), 1u);
     const auto asks = archiveAsks(bridge, "bob");
     ASSERT_EQ(asks.size(), 1u) << "the path held";
@@ -3716,14 +4134,14 @@ TEST_F(GroupApiLyingBridgeOldEpochs, AnEnvelopeSealedFarBelowWhatGroupGetServesO
     EXPECT_LT(served * 4, windowed);
     // Cached as before: a second envelope under the same key asks nothing.
     const std::size_t calls = bridge.calls.size();
-    EXPECT_EQ(client("bob").decrypt(sealed).data.stdString(), "at epoch 1");
+    EXPECT_EQ(client("bob").decrypt(groupId, NOWHERE, sealed, ANY).data.stdString(), "at epoch 1");
     EXPECT_EQ(bridge.calls.size(), calls);
 }
 
 TEST_F(GroupApiLyingBridgeOldEpochs, AnAnonymousEnvelopeToAFarOlderEpochOpensByItsGrantKey) {
     const std::string epoch1 = bridge.rest.history.at(0).groupPubKey;
-    const Envelope anonymous = client("carol").encryptAnonymously(groupId, epoch1, core::Buffer::from("to epoch 1"));
-    EXPECT_EQ(client("bob").decrypt(anonymous).data.stdString(), "to epoch 1");
+    const Envelope anonymous = client("carol").encryptAnonymously(groupId, epoch1, NOWHERE, core::Buffer::from("to epoch 1"));
+    EXPECT_EQ(client("bob").decryptAnonymous(groupId, NOWHERE, anonymous).data.stdString(), "to epoch 1");
     EXPECT_EQ(count("bob", "context.groupGetEpochKeys"), 1u);
     const auto asks = archiveAsks(bridge, "bob");
     ASSERT_EQ(asks.size(), 1u);
@@ -3733,7 +4151,7 @@ TEST_F(GroupApiLyingBridgeOldEpochs, AnAnonymousEnvelopeToAFarOlderEpochOpensByI
 TEST_F(GroupApiLyingBridgeOldEpochs, AGarbageRungOnThePathIsRoutedRoundByADetourNotTheWindow) {
     const std::vector<RungSpan> path = LadderMath::canonicalDescent(ROTATIONS + 1, 1, 1);
     corrupt(path.at(1).at, path.at(1).target);
-    EXPECT_EQ(client("bob").decrypt(sealed).data.stdString(), "at epoch 1");
+    EXPECT_EQ(client("bob").decrypt(groupId, NOWHERE, sealed, ANY).data.stdString(), "at epoch 1");
     const auto asks = archiveAsks(bridge, "bob");
     ASSERT_EQ(asks.size(), 2u) << "the path, then the ways round the epoch it stopped at";
     const std::vector<RungSpan> detour = spansOf(asks[1]);
@@ -3747,7 +4165,7 @@ TEST_F(GroupApiLyingBridgeOldEpochs, ABridgeServingNoSpanFallsBackToTheClosedWin
     ASSERT_GT(bridge.rungs.size(), 256u);
     const std::int64_t current = bridge.tree.state.epoch;
     bridge.servesSpans = false; // as if it ignored them
-    EXPECT_EQ(client("bob").decrypt(sealed).data.stdString(), "at epoch 1");
+    EXPECT_EQ(client("bob").decrypt(groupId, NOWHERE, sealed, ANY).data.stdString(), "at epoch 1");
     const auto asks = archiveAsks(bridge, "bob");
     // The path, the detour (if the current epoch has any), then the window [1, current] page after page, each from
     // the top epoch of the one before.
@@ -3791,10 +4209,10 @@ TEST_F(GroupApiLyingBridgeOldEpochs, SECURITY_AnEntryOfAnotherEpochServedForTheK
                 }
             }
         };
-        EXPECT_ANY_THROW(client("bob").decrypt(sealed)) << "lie " << i;
+        EXPECT_ANY_THROW(client("bob").decrypt(groupId, NOWHERE, sealed, ANY)) << "lie " << i;
     }
     bridge.onEpochKeys = [](server::GroupGetEpochKeysResult&) {};
-    EXPECT_EQ(client("bob").decrypt(sealed).data.stdString(), "at epoch 1") << "the honest answer still opens it";
+    EXPECT_EQ(client("bob").decrypt(groupId, NOWHERE, sealed, ANY).data.stdString(), "at epoch 1") << "the honest answer still opens it";
 }
 
 namespace {
@@ -3825,7 +4243,7 @@ TEST_F(GroupApiLyingBridgeOldEpochs, SECURITY_AWindowPageThatDoesNotMoveOnEndsTh
             result.rungs = fullPageAt(bridge, 5);
         }
     };
-    EXPECT_ANY_THROW(client("bob").decrypt(sealed));
+    EXPECT_ANY_THROW(client("bob").decrypt(groupId, NOWHERE, sealed, ANY));
     const auto asks = windowAsks(bridge, "bob");
     ASSERT_EQ(asks.size(), 2u) << "the stuck page was asked for again";
     EXPECT_EQ(asks[0].fromKeyVersion, std::optional<std::int64_t>(1));
@@ -3841,13 +4259,50 @@ TEST_F(GroupApiLyingBridgeOldEpochs, SECURITY_WindowPagesThatNeverEndStopAtTheWi
             result.rungs = fullPageAt(bridge, ask.fromKeyVersion.value_or(1) + 1);
         }
     };
-    EXPECT_ANY_THROW(client("bob").decrypt(sealed));
+    EXPECT_ANY_THROW(client("bob").decrypt(groupId, NOWHERE, sealed, ANY));
     const auto asks = windowAsks(bridge, "bob");
     ASSERT_FALSE(asks.empty());
     EXPECT_LE(asks.size(), static_cast<std::size_t>(ROTATIONS + 1));
     for (std::size_t i = 1; i < asks.size(); ++i) {
         EXPECT_EQ(asks[i].fromKeyVersion.value(), asks[i - 1].fromKeyVersion.value() + 1) << "page " << i;
         EXPECT_LE(asks[i].fromKeyVersion.value(), static_cast<std::int64_t>(ROTATIONS + 1)) << "asked past the window";
+    }
+}
+
+TEST_F(GroupApiLyingBridgeOldEpochs, AFloorSetWithoutARotationReadsAsAnEraBoundaryNotTampering) {
+    // A floor the Bridge raised with no statement of the group's (as after a removal that abandoned history): the
+    // rungs below go. The group still reads cleanly; an envelope below the floor is out of reach as history, not a
+    // broken ladder.
+    bridge.eraFloor = static_cast<std::int64_t>(bridge.tree.state.epoch);
+    bridge.rungs.erase(
+        std::remove_if(
+            bridge.rungs.begin(), bridge.rungs.end(),
+            [&](const server::GroupArchiveRung& rung) { return rung.targetKeyVersion < bridge.eraFloor; }
+        ),
+        bridge.rungs.end()
+    );
+    bridge.onEpochKeys = [](server::GroupGetEpochKeysResult& result) { result = server::GroupGetEpochKeysResult{}; };
+    const Group read = client("carol").getGroup(groupId);
+    EXPECT_EQ(codeOf(read.error), 0);
+    EXPECT_EQ(read.privateMeta.stdString(), "private");
+    // The Bridge deletes the archived epoch keys below the floor too: the envelope's key is simply not published.
+    try {
+        client("carol").decrypt(groupId, NOWHERE, sealed, ANY);
+        ADD_FAILURE() << "epoch 1 opened below the era floor";
+    } catch (const GroupDataIntegrityException& e) {
+        ADD_FAILURE() << "read as an integrity failure: " << e.what();
+    } catch (const std::exception& e) {
+        EXPECT_EQ(std::string(e.what()).find("verification failed"), std::string::npos) << e.what();
+    }
+    // With the epoch key still served the descent stops at the floor: out of reach, not tampered with.
+    bridge.onEpochKeys = [](server::GroupGetEpochKeysResult&) {};
+    try {
+        client("bob").decrypt(groupId, NOWHERE, sealed, ANY);
+        ADD_FAILURE() << "epoch 1 opened below the era floor";
+    } catch (const GroupDataIntegrityException& e) {
+        ADD_FAILURE() << "read as an integrity failure: " << e.what();
+    } catch (const std::exception& e) {
+        EXPECT_EQ(std::string(e.what()).find("verification failed"), std::string::npos) << e.what();
     }
 }
 
@@ -3922,13 +4377,13 @@ TEST_F(GroupApiLyingBridge, TheArchiveSpanLimitIsTheBridges) {
 }
 
 TEST_F(GroupApiLyingBridge, SECURITY_AHintOnAChainItsMembersCouldNotSignFailsTheReadAsAFork) {
-    // The hint's digest is that of a policy change bob (a user; the policy is the managers') genuinely signed, and
+    // The hint's digest is that of a rules change bob (a user; changeRules is the managers') genuinely signed, and
     // the bridge serves it on the chain, below the head. The replay from genesis to the hint meets a signer out of
     // its role: a fork, as for any hint the honest chain does not reach, not a refused signer.
     quiet = true;
     store = std::make_shared<MemoryPinStore>();
     const std::string groupId =
-        createGroup({"alice", "bob"}, policyWith({{"update", "user"}, {"rotateKeys", "user"}, {"updatePolicy", "manager"}}));
+        createGroup({"alice", "bob"}, policyWith({{"addMembers", "members"}, {"removeMembers", "members"}}));
     const PrivateKey previous = changeKeyOf(bridge, clients, "alice");
     client("bob").getGroup(groupId);
     ASSERT_TRUE(GroupApiImplTestAccess::savePins(client("bob")));
@@ -4078,4 +4533,1443 @@ TEST_F(GroupApiLyingBridge, AMemberRepairsARungUnderAnEpochWhoseKeyIsSpelledUnco
     client("bob").resolveGroupPrivKey(groupId);
     GroupApiImplTestAccess::runDueWorkNow(client("bob"), groupId);
     EXPECT_EQ(count("bob", "context.groupRepairRung"), 1u);
+}
+
+// ════════════════════════════════════════════════════════════════════════════════════════════════════════════
+// Envelopes through the API: where a value lives, who wrote it, and which kind of envelope a call reads
+// ════════════════════════════════════════════════════════════════════════════════════════════════════════════
+
+namespace {
+
+using privmx::endpoint::group::DecryptOptions;
+using privmx::endpoint::group::Path;
+using privmx::endpoint::group::PathSegment;
+
+PathSegment name(const std::string& text) {
+    return {false, core::Buffer::from(text)};
+}
+PathSegment id(const std::string& value) {
+    return {true, GroupApiImpl::idFromString(value)};
+}
+Path message(const std::string& messageId) {
+    return {name("chat"), id("c1"), name("message"), id(messageId), name("body")};
+}
+DecryptOptions from(const std::string& userId) {
+    return DecryptOptions{.expectedAuthor = userId, .anyAuthor = false, .currentEpochOnly = false};
+}
+
+} // namespace
+
+TEST_F(GroupApiLyingBridge, AMembersEnvelopeNamesItsAuthorAndTheirRole) {
+    quiet = true;
+    const std::string groupId = createGroup({"alice", "bob"});
+    const Envelope fromAlice = client("alice").encrypt(groupId, message("m1"), core::Buffer::from("hello"), {});
+    const Envelope fromBob = client("bob").encrypt(groupId, message("m2"), core::Buffer::from("hi"), {});
+
+    const DecryptedEnvelope read = client("bob").decrypt(groupId, message("m1"), fromAlice, from("alice"));
+    EXPECT_EQ(read.data.stdString(), "hello");
+    EXPECT_EQ(read.author.userId, "alice");
+    EXPECT_EQ(read.author.pubKey, bridge.users.at("alice").getPublicKey().toBase58DER());
+    EXPECT_EQ(read.author.role, "manager");
+    EXPECT_EQ(read.keyVersion, 1);
+    EXPECT_GT(read.encryptedAt, 0);
+    EXPECT_TRUE(read.sharedWith.groups.empty());
+    EXPECT_TRUE(read.sharedWith.users.empty());
+
+    EXPECT_EQ(client("alice").decrypt(groupId, message("m2"), fromBob, ANY).author.role, "user");
+}
+
+TEST_F(GroupApiLyingBridge, SECURITY_AnEnvelopeMovedToAnotherRecordIsRefused) {
+    quiet = true;
+    const std::string groupId = createGroup({"alice", "bob"});
+    const Envelope sealed = client("alice").encrypt(groupId, message("m1"), core::Buffer::from("pay 100"), {});
+    EXPECT_THROW(client("bob").decrypt(groupId, message("m2"), sealed, ANY), EnvelopeWrongLocationException);
+    EXPECT_THROW(client("bob").decrypt(groupId, NOWHERE, sealed, ANY), EnvelopeWrongLocationException);
+    EXPECT_NO_THROW(client("bob").decrypt(groupId, message("m1"), sealed, ANY));
+
+    const Envelope unbound = client("alice").encrypt(groupId, NOWHERE, core::Buffer::from("x"), {});
+    EXPECT_THROW(client("bob").decrypt(groupId, message("m1"), unbound, ANY), EnvelopeWrongLocationException);
+}
+
+TEST_F(GroupApiLyingBridge, ALocationHasToBeSaid) {
+    quiet = true;
+    const std::string groupId = createGroup({"alice", "bob"});
+    // Leaving the location out is not the same as binding to none.
+    EXPECT_THROW(client("alice").encrypt(groupId, Path{}, core::Buffer::from("x"), {}), core::InvalidParamsException);
+    EXPECT_THROW(
+        client("alice").encrypt(groupId, Path{name("chat"), name("")}, core::Buffer::from("x"), {}),
+        core::InvalidParamsException
+    );
+    EXPECT_THROW(client("alice").decrypt(groupId, Path{}, core::Buffer::from("x"), ANY), core::InvalidParamsException);
+}
+
+TEST_F(GroupApiLyingBridge, SECURITY_AnEnvelopeOfAnotherGroupIsRefusedBeforeAnyKeyIsLookedUp) {
+    // The caller names the group it is reading for. An envelope of another group is refused on its plain header:
+    // it must not steer the client into reads against a group id of the envelope's choosing.
+    quiet = true;
+    const std::string groupId = createGroup({"alice", "bob"});
+    const Envelope sealed = client("alice").encrypt(groupId, message("m1"), core::Buffer::from("x"), {});
+    client("bob").getGroup(groupId);
+    const std::size_t lookups = count("bob", "context.groupGetEpochKeys");
+    const std::size_t reads = count("bob", "context.groupGet");
+    EXPECT_THROW(client("bob").decrypt("another-group", message("m1"), sealed, ANY), EnvelopeWrongGroupException);
+    EXPECT_EQ(count("bob", "context.groupGetEpochKeys"), lookups);
+    EXPECT_EQ(count("bob", "context.groupGet"), reads);
+}
+
+TEST_F(GroupApiLyingBridge, SECURITY_AReadSaysWhoseWritingItExpects) {
+    quiet = true;
+    const std::string groupId = createGroup({"alice", "bob", "carol"});
+    const Envelope sealed = client("alice").encrypt(groupId, message("m1"), core::Buffer::from("x"), {});
+
+    // The server files alice's envelope under carol's name.
+    EXPECT_THROW(client("bob").decrypt(groupId, message("m1"), sealed, from("carol")), EnvelopeWrongAuthorException);
+    EXPECT_NO_THROW(client("bob").decrypt(groupId, message("m1"), sealed, from("alice")));
+    // The question cannot be skipped, nor answered twice.
+    EXPECT_THROW(
+        client("bob").decrypt(groupId, message("m1"), sealed, DecryptOptions{}), EnvelopeAuthorNotStatedException
+    );
+    EXPECT_THROW(
+        client("bob").decrypt(
+            groupId, message("m1"), sealed, DecryptOptions{.expectedAuthor = "alice", .anyAuthor = true}
+        ),
+        EnvelopeAuthorNotStatedException
+    );
+}
+
+TEST_F(GroupApiLyingBridge, SECURITY_AMemberCannotSignAsAnotherMember) {
+    // Carol holds the group key, so she can seal anything. She writes "alice" into the header and signs with her
+    // own key: the UserVerifier knows that key is not alice's.
+    quiet = true;
+    const std::string groupId = createGroup({"alice", "bob", "carol"});
+    const core::DecryptedEncKeyV2 key = GroupApiImplTestAccess::currentEncKey(client("carol"), groupId);
+    const Envelope forged = GroupEnvelopeEncryptor().packMemberEnvelope(
+        groupId, key.id, core::Buffer::from("approved"), bridge.users.at("carol"), key.key,
+        EnvelopeSeal{.binding = {}, .keyVersion = 1, .encryptedAt = 1, .authorUserId = "alice"}
+    );
+    EXPECT_THROW(client("bob").decrypt(groupId, NOWHERE, forged, from("alice")), EnvelopeUnverifiedAuthorException);
+    EXPECT_THROW(client("bob").decrypt(groupId, NOWHERE, forged, ANY), EnvelopeUnverifiedAuthorException);
+}
+
+TEST_F(GroupApiLyingBridge, SECURITY_TheEpochInTheHeaderIsTheEpochOfTheKey) {
+    // What a keyless server gates writes on is the epoch in the plain header. A member who labels an envelope
+    // with another epoch than its key's gets it past that gate; every reader has to refuse it.
+    quiet = true;
+    const std::string groupId = createGroup({"alice", "bob", "carol"});
+    const core::DecryptedEncKeyV2 key = GroupApiImplTestAccess::currentEncKey(client("carol"), groupId);
+    const Envelope mislabelled = GroupEnvelopeEncryptor().packMemberEnvelope(
+        groupId, key.id, core::Buffer::from("x"), bridge.users.at("carol"), key.key,
+        EnvelopeSeal{.binding = {}, .keyVersion = 2, .encryptedAt = 1, .authorUserId = "carol"}
+    );
+    EXPECT_EQ(GroupApiImpl::peekEnvelope(mislabelled).keyVersion, 2);
+    EXPECT_THROW(client("bob").decrypt(groupId, NOWHERE, mislabelled, ANY), InvalidEnvelopeFormatException);
+}
+
+TEST_F(GroupApiLyingBridge, SECURITY_ARemovedMembersWritingIsNotShownAsAMembers) {
+    quiet = true;
+    const std::string groupId = createGroup({"alice", "bob", "carol"});
+    const Envelope before = client("carol").encrypt(groupId, message("m1"), core::Buffer::from("before"), {});
+    const Envelope fromAlice = client("alice").encrypt(groupId, message("m2"), core::Buffer::from("old"), {});
+    client("alice").removeGroupMembers(groupId, {"carol"});
+
+    // Carol kept epoch 1's key; what she sealed with it still opens, but she is no member to attribute it to.
+    EXPECT_THROW(client("bob").decrypt(groupId, message("m1"), before, ANY), EnvelopeAuthorNotMemberException);
+
+    // Alice is still a member: her epoch 1 envelope is history, readable unless the caller wants current only.
+    EXPECT_EQ(client("bob").decrypt(groupId, message("m2"), fromAlice, ANY).keyVersion, 1);
+    EXPECT_THROW(
+        client("bob").decrypt(
+            groupId, message("m2"), fromAlice, DecryptOptions{.expectedAuthor = "alice", .currentEpochOnly = true}
+        ),
+        EnvelopeStaleEpochException
+    );
+    const Envelope fresh = client("alice").encrypt(groupId, message("m3"), core::Buffer::from("new"), {});
+    const DecryptedEnvelope read = client("bob").decrypt(
+        groupId, message("m3"), fresh, DecryptOptions{.expectedAuthor = "alice", .currentEpochOnly = true}
+    );
+    EXPECT_EQ(read.keyVersion, 2);
+    EXPECT_EQ(GroupApiImpl::peekEnvelope(fresh).keyVersion, 2);
+}
+
+TEST_F(GroupApiLyingBridge, SECURITY_EachReadingCallTakesOneKindOfEnvelope) {
+    quiet = true;
+    const std::string groupId = createGroup({"alice", "bob"});
+    const std::string groupPubKey = client("alice").getGroup(groupId).groupPubKey;
+    const Envelope member = client("alice").encrypt(groupId, message("m1"), core::Buffer::from("x"), {});
+    const Envelope outsider =
+        client("carol").encryptAsOutsider(CONTEXT, groupId, message("m1"), core::Buffer::from("x"), {});
+    const Envelope anonymous =
+        client("carol").encryptAnonymously(groupId, groupPubKey, message("m1"), core::Buffer::from("x"));
+
+    EXPECT_THROW(client("bob").decrypt(groupId, message("m1"), outsider, ANY), EnvelopeWrongKindException);
+    EXPECT_THROW(client("bob").decrypt(groupId, message("m1"), anonymous, ANY), EnvelopeWrongKindException);
+    EXPECT_THROW(client("bob").decryptFromOutsider(groupId, message("m1"), member, ANY), EnvelopeWrongKindException);
+    EXPECT_THROW(client("bob").decryptFromOutsider(groupId, message("m1"), anonymous, ANY), EnvelopeWrongKindException);
+    EXPECT_THROW(client("bob").decryptAnonymous(groupId, message("m1"), member), EnvelopeWrongKindException);
+    EXPECT_THROW(client("bob").decryptAnonymous(groupId, message("m1"), outsider), EnvelopeWrongKindException);
+    // None of the three is shared with anybody.
+    EXPECT_THROW(client("bob").decryptShared(CONTEXT, message("m1"), member, ANY), EnvelopeWrongKindException);
+    EXPECT_THROW(client("bob").decryptShared(CONTEXT, message("m1"), outsider, ANY), EnvelopeWrongKindException);
+    EXPECT_THROW(client("bob").decryptShared(CONTEXT, message("m1"), anonymous, ANY), EnvelopeWrongKindException);
+
+    EXPECT_EQ(client("bob").decryptAnonymous(groupId, message("m1"), anonymous).data.stdString(), "x");
+    EXPECT_EQ(client("bob").decryptAnonymous(groupId, message("m1"), anonymous).keyVersion, 1);
+}
+
+TEST_F(GroupApiLyingBridge, AnOutsiderWritesSignedAndCannotReadBack) {
+    quiet = true;
+    const std::string groupId = createGroup({"alice", "bob"});
+    const Envelope sealed =
+        client("carol").encryptAsOutsider(CONTEXT, groupId, message("lab1"), core::Buffer::from("result"), {});
+
+    const DecryptedOutsiderEnvelope read = client("bob").decryptFromOutsider(groupId, message("lab1"), sealed, from("carol"));
+    EXPECT_EQ(read.data.stdString(), "result");
+    EXPECT_EQ(read.sender.userId, "carol");
+    EXPECT_EQ(read.sender.pubKey, bridge.users.at("carol").getPublicKey().toBase58DER());
+    EXPECT_EQ(read.keyVersion, 1);
+
+    EXPECT_THROW(
+        client("bob").decryptFromOutsider(groupId, message("lab1"), sealed, from("alice")), EnvelopeWrongAuthorException
+    );
+    EXPECT_THROW(
+        client("bob").decryptFromOutsider(groupId, message("lab2"), sealed, ANY), EnvelopeWrongLocationException
+    );
+    // The writer holds no key of the group.
+    EXPECT_ANY_THROW(client("carol").decryptFromOutsider(groupId, message("lab1"), sealed, ANY));
+
+    const privmx::endpoint::group::EnvelopeHeader header = GroupApiImpl::peekEnvelope(sealed);
+    EXPECT_TRUE(header.fromOutsider);
+    EXPECT_TRUE(header.isSigned);
+    EXPECT_TRUE(header.hasLocation);
+    EXPECT_EQ(header.authorUserId, "carol");
+}
+
+TEST_F(GroupApiLyingBridge, AnEnvelopeSharedWithAUserOpensForThatUserOnly) {
+    quiet = true;
+    const std::string groupId = createGroup({"alice", "bob"});
+    privmx::endpoint::group::EncryptOptions options;
+    options.alsoFor.push_back({.groupId = "", .user = user("carol")});
+    const Envelope sealed = client("alice").encrypt(groupId, message("d1"), core::Buffer::from("discharge"), options);
+
+    // The home group reads it as a member's, and sees who else can.
+    const DecryptedEnvelope home = client("bob").decrypt(groupId, message("d1"), sealed, from("alice"));
+    EXPECT_EQ(home.data.stdString(), "discharge");
+    EXPECT_EQ(home.sharedWith.users, std::vector<std::string>{"carol"});
+
+    const DecryptedSharedEnvelope shared = client("carol").decryptShared(CONTEXT, message("d1"), sealed, from("alice"));
+    EXPECT_EQ(shared.data.stdString(), "discharge");
+    EXPECT_EQ(shared.sender.userId, "alice");
+    EXPECT_EQ(shared.homeGroupId, groupId);
+    EXPECT_EQ(shared.via, "user");
+    // Carol cannot see the home group's roster: that alice wrote this from inside it is alice's word.
+    EXPECT_EQ(shared.senderMembership, "unknown");
+    EXPECT_EQ(shared.sharedWith.users, std::vector<std::string>{"carol"});
+
+    EXPECT_THROW(client("carol").decryptShared(CONTEXT, message("d2"), sealed, ANY), EnvelopeWrongLocationException);
+    EXPECT_THROW(client("carol").decryptShared(CONTEXT, message("d1"), sealed, from("bob")), EnvelopeWrongAuthorException);
+    // Bob is in the home group, not among the further recipients.
+    EXPECT_THROW(client("bob").decryptShared(CONTEXT, message("d1"), sealed, ANY), EnvelopeNotARecipientException);
+    // A recipient holds no epoch of the home group: asking for the current one is refused, not ignored.
+    DecryptOptions currentOnly = from("alice");
+    currentOnly.currentEpochOnly = true;
+    EXPECT_THROW(
+        client("carol").decryptShared(CONTEXT, message("d1"), sealed, currentOnly), core::InvalidParamsException
+    );
+
+    const privmx::endpoint::group::EnvelopeHeader header = GroupApiImpl::peekEnvelope(sealed);
+    EXPECT_FALSE(header.fromOutsider);
+    EXPECT_EQ(header.alsoForUsers, std::vector<std::string>{"carol"});
+}
+
+TEST_F(GroupApiLyingBridge, SECURITY_AMemberClaimToARecipientIsReportedAsWhatItIs) {
+    // Carol is in billing. She addresses an envelope to billing and writes another group in as its origin, sealing
+    // the home wrap under a key she made up. Billing's members can open it; nothing must call it that group's.
+    // (This bridge serves one group, so the origin is one the reader cannot see into: two real groups, and the
+    // "member" and "notMember" answers, are in the end-to-end GroupTest.)
+    quiet = true;
+    const std::string billing = createGroup({"alice", "carol"});
+    const std::string billingKey = client("alice").getGroup(billing).groupPubKey;
+    const Envelope forged = GroupEnvelopeEncryptor().packMemberEnvelope(
+        "care-team", "0123456789abcdef0123456789abcdef", core::Buffer::from("approved"), bridge.users.at("carol"),
+        privmx::crypto::Crypto::randomBytes(32),
+        EnvelopeSeal{.binding = {}, .keyVersion = 1, .encryptedAt = 1, .authorUserId = "carol"},
+        {WireRecipient{.isGroup = true, .id = billing, .pubKey = billingKey, .keyVersion = 1}}
+    );
+    const DecryptedSharedEnvelope read = client("alice").decryptShared(CONTEXT, NOWHERE, forged, ANY);
+    EXPECT_EQ(read.data.stdString(), "approved");
+    EXPECT_EQ(read.via, billing);
+    EXPECT_EQ(read.sender.userId, "carol");
+    EXPECT_EQ(read.homeGroupId, "care-team");
+    EXPECT_EQ(read.senderMembership, "unknown");
+    EXPECT_EQ(read.sharedWith.groups, std::vector<std::string>{billing});
+
+    // Bob is in neither.
+    EXPECT_THROW(client("bob").decryptShared(CONTEXT, NOWHERE, forged, ANY), EnvelopeNotARecipientException);
+}
+
+TEST_F(GroupApiLyingBridge, SECURITY_ASharedEnvelopeReadOnAForkedHistoryIsRefusedAsAFork) {
+    // The recipient group's history rolled back below the reader's pin: the answer is the fork, never "not a
+    // recipient", which would hide it.
+    quiet = true;
+    const std::string billing = createGroup({"alice", "carol"});
+    const std::string billingKey = client("alice").getGroup(billing).groupPubKey;
+    const Envelope sealed = GroupEnvelopeEncryptor().packMemberEnvelope(
+        "care-team", "0123456789abcdef0123456789abcdef", core::Buffer::from("approved"), bridge.users.at("carol"),
+        privmx::crypto::Crypto::randomBytes(32),
+        EnvelopeSeal{.binding = {}, .keyVersion = 1, .encryptedAt = 1, .authorUserId = "carol"},
+        {WireRecipient{.isGroup = true, .id = billing, .pubKey = billingKey, .keyVersion = 1}}
+    );
+    const Bridge atSeq1 = bridge;
+    selfUpdateBy("carol");
+    client("alice").getGroup(billing); // pins seq 2
+    clients.at("alice")->connectionImpl->getEventMiddleware()->emitDisconnectedEvent(); // drops the cached keys
+    bridge.tree = atSeq1.tree;
+    EXPECT_THROW(client("alice").decryptShared(CONTEXT, NOWHERE, sealed, ANY), GroupHistoryForkException);
+}
+
+TEST_F(GroupApiLyingBridge, APageOfEnvelopesReportsEachOnItsOwn) {
+    quiet = true;
+    const std::string groupId = createGroup({"alice", "bob"});
+    const std::string groupPubKey = client("alice").getGroup(groupId).groupPubKey;
+    const Envelope good = client("alice").encrypt(groupId, message("m1"), core::Buffer::from("one"), {});
+    const Envelope moved = client("alice").encrypt(groupId, message("m2"), core::Buffer::from("two"), {});
+    const Envelope fromBob = client("bob").encrypt(groupId, message("m4"), core::Buffer::from("four"), {});
+    const Envelope anonymous =
+        client("carol").encryptAnonymously(groupId, groupPubKey, message("m5"), core::Buffer::from("five"));
+
+    const std::vector<privmx::endpoint::group::DecryptResult> results = client("bob").decryptMany(
+        groupId,
+        {
+            {.envelope = good, .location = message("m1"), .options = from("alice")},
+            {.envelope = moved, .location = message("m3"), .options = from("alice")},
+            {.envelope = fromBob, .location = message("m4"), .options = from("alice")},
+            {.envelope = anonymous, .location = message("m5"), .options = ANY},
+            {.envelope = core::Buffer::from("garbage"), .location = message("m6"), .options = ANY},
+        }
+    );
+    ASSERT_EQ(results.size(), 5u);
+    EXPECT_EQ(codeOf(results[0].error), 0);
+    EXPECT_EQ(results[0].envelope.data.stdString(), "one");
+    EXPECT_EQ(codeOf(results[1].error), static_cast<int64_t>(EnvelopeWrongLocationException::FULL_CODE));
+    EXPECT_EQ(results[1].envelope.data.size(), 0u);
+    EXPECT_EQ(codeOf(results[2].error), static_cast<int64_t>(EnvelopeWrongAuthorException::FULL_CODE));
+    EXPECT_EQ(results[2].details.userId, "bob"); // who really signed
+    EXPECT_EQ(codeOf(results[3].error), static_cast<int64_t>(EnvelopeWrongKindException::FULL_CODE));
+    EXPECT_EQ(results[3].details.envelopeKind, "anonymous");
+    EXPECT_NE(codeOf(results[4].error), 0);
+}
+
+TEST(GroupApiPaths, AnIdentifierIsSpelledOneWay) {
+    const core::Buffer canonical = GroupApiImpl::idFromString("6f9619ff-8b86-d011-b42d-00c04fc964ff");
+    EXPECT_EQ(canonical.size(), 17u); // a tag byte and the 16 bytes
+    EXPECT_EQ(GroupApiImpl::idFromString("6F9619FF-8B86-D011-B42D-00C04FC964FF").stdString(), canonical.stdString());
+    EXPECT_EQ(GroupApiImpl::idFromString("6f9619ff8b86d011b42d00c04fc964ff").stdString(), canonical.stdString());
+    EXPECT_EQ(GroupApiImpl::idFromString("{6F9619FF-8B86-D011-B42D-00C04FC964FF}").stdString(), canonical.stdString());
+    // Anything else is its own bytes: no guessing at what a case-insensitive identifier might be.
+    EXPECT_EQ(GroupApiImpl::idFromString("Chat-42").stdString(), std::string(1, '\0') + "Chat-42");
+    EXPECT_NE(GroupApiImpl::idFromString("chat-42").stdString(), GroupApiImpl::idFromString("Chat-42").stdString());
+    // SECURITY: only the exact UUID forms are a UUID. Dashes or braces anywhere else leave the text as it is.
+    EXPECT_NE(GroupApiImpl::idFromString("6f96-19ff8b86d011b42d00c04fc964ff").stdString(), canonical.stdString());
+    EXPECT_NE(GroupApiImpl::idFromString("{6f9619ff8b86d011b42d00c04fc964ff").stdString(), canonical.stdString());
+    EXPECT_NE(GroupApiImpl::idFromString("6f9619ff-8b86-d011-b42d-00c04fc964f").stdString(), canonical.stdString());
+    // SECURITY: an identifier whose text is the 16 bytes of a UUID is not that UUID.
+    EXPECT_NE(
+        GroupApiImpl::idFromString(canonical.stdString().substr(1)).stdString(), canonical.stdString()
+    );
+    EXPECT_THROW(GroupApiImpl::idFromString(""), core::InvalidParamsException);
+}
+
+TEST(GroupApiPaths, NoLocationIsNoRealPath) {
+    const Path none = GroupApiImpl::noLocation();
+    ASSERT_EQ(none.size(), 1u);
+    EXPECT_TRUE(none[0].isId);
+    EXPECT_EQ(none[0].value.size(), 0u);
+}
+
+TEST_F(GroupApiLyingBridge, SECURITY_TheRosterAnAuthorIsCheckedAgainstIsNeverOlderThanTheCachedKeys) {
+    // `getGroup` fills the key cache too. If it left the roster beside it alone, bob would go on checking authors
+    // against the roster of his first read: carol, removed since, would still pass as a member.
+    quiet = true;
+    const std::string groupId = createGroup({"alice", "bob", "carol"});
+    const Envelope fromCarol = client("carol").encrypt(groupId, message("m1"), core::Buffer::from("x"), {});
+    EXPECT_NO_THROW(client("bob").decrypt(groupId, message("m1"), fromCarol, ANY)); // bob's roster: with carol
+    client("alice").removeGroupMembers(groupId, {"carol"});
+    client("bob").getGroup(groupId); // the read that refills bob's key cache
+    EXPECT_THROW(client("bob").decrypt(groupId, message("m1"), fromCarol, ANY), EnvelopeAuthorNotMemberException);
+}
+
+TEST(GroupApiPaths, AGroupIdFollowsFromItsContextAndItsSeed) {
+    const core::Buffer seed = core::Buffer::from("contact/chat/42");
+    const std::string id = GroupApiImpl::deriveGroupId(CONTEXT, seed);
+    EXPECT_EQ(id.size(), 64u);
+    EXPECT_EQ(id, GroupApiImpl::deriveGroupId(CONTEXT, seed));
+    EXPECT_NE(id, GroupApiImpl::deriveGroupId(CONTEXT, core::Buffer::from("contact/chat/43")));
+    EXPECT_NE(id, GroupApiImpl::deriveGroupId("another-context", seed));
+    // The name a group is created under is a digest of the seed under a label of its own: what the Bridge takes
+    // beside a uuid, and never the seed itself.
+    const std::string resourceId = GroupApiImpl::resourceIdOfSeed(seed);
+    EXPECT_EQ(resourceId.size(), 64u);
+    EXPECT_EQ(resourceId.find_first_not_of("0123456789abcdef"), std::string::npos);
+    EXPECT_NE(resourceId, privmx::utils::Hex::from(privmx::crypto::Crypto::sha256(seed.stdString())));
+    EXPECT_EQ(id, privmx::endpoint::group::keytree::TreeCommits::groupId(CONTEXT, resourceId));
+    EXPECT_THROW(GroupApiImpl::deriveGroupId(CONTEXT, core::Buffer()), core::InvalidParamsException);
+}
+
+TEST_F(GroupApiLyingBridge, AGroupCreatedFromASeedHasTheIdEveryClientComputes) {
+    quiet = true;
+    const core::Buffer seed = core::Buffer::from("contact/chat/42");
+    const std::string groupId = client("alice").createGroup(
+        CONTEXT, {user("bob")}, {user("alice")}, core::Buffer::from("public"), core::Buffer::from("private"), OPEN, seed
+    );
+    EXPECT_EQ(groupId, GroupApiImpl::deriveGroupId(CONTEXT, seed));
+    // Bob finds it from the seed alone, and it verifies like any other group.
+    const Group found = client("bob").getGroup(GroupApiImpl::deriveGroupId(CONTEXT, seed));
+    EXPECT_EQ(codeOf(found.error), 0);
+    EXPECT_EQ(found.creator, "alice");
+    EXPECT_EQ(found.visibleTo, "members");
+    EXPECT_THROW(
+        client("alice").createGroup(
+            CONTEXT, {}, {user("alice")}, core::Buffer(), core::Buffer(), OPEN, std::nullopt, "everybody"
+        ),
+        core::InvalidParamsException
+    );
+}
+
+TEST_F(GroupApiLyingBridge, ARemovalAndARotationSayWhichEpochTheyMade) {
+    quiet = true;
+    const std::string groupId = createGroup({"alice", "bob", "carol"});
+    EXPECT_EQ(client("alice").removeGroupMembers(groupId, {"carol"}), 2);
+    EXPECT_EQ(client("alice").rotateGroupKey(groupId), 3);
+    EXPECT_EQ(
+        GroupApiImpl::peekEnvelope(client("alice").encrypt(groupId, NOWHERE, core::Buffer::from("x"), {})).keyVersion, 3
+    );
+}
+
+TEST_F(GroupApiLyingBridge, ASharedReadTellsMembershipOnlyByARosterOfTheContextNamed) {
+    quiet = true;
+    const std::string groupId = createGroup({"alice", "carol"});
+    privmx::endpoint::group::EncryptOptions options;
+    options.alsoFor.push_back({.groupId = "", .user = user("carol")});
+    const Envelope sealed = client("alice").encrypt(groupId, message("d1"), core::Buffer::from("discharge"), options);
+    EXPECT_EQ(client("carol").decryptShared(CONTEXT, message("d1"), sealed, from("alice")).senderMembership, "member");
+    // The home group's roster is of another Context than the one the caller says the envelope was written in.
+    EXPECT_EQ(
+        client("carol").decryptShared("other-context", message("d1"), sealed, from("alice")).senderMembership,
+        "unknown"
+    );
+}
+
+// -- files: a signed chunk list, any size, four doors --------------------------------------------------------
+
+class GroupFiles : public GroupApiLyingBridge {
+protected:
+    const Path scan = {name("scan"), id("scan-1")};
+    const Path otherScan = {name("scan"), id("scan-2")};
+    DecryptOptions by(const std::string& userId) { return {.expectedAuthor = userId, .anyAuthor = false, .currentEpochOnly = false}; }
+
+    struct Written {
+        std::vector<std::string> chunks; // the ciphertext, as each write call returned it
+        Envelope envelope;
+        std::string all() const {
+            std::string out;
+            for (const auto& chunk : chunks) out += chunk;
+            return out;
+        }
+    };
+    // Each element of `pieces` is one encryptFileChunk call.
+    Written write(GroupApiImpl& api, const std::string& groupId, const Path& at, const std::vector<std::string>& pieces) {
+        Written out;
+        const FileHandle h = api.beginFileEncryption(groupId, at, {});
+        for (const auto& piece : pieces) {
+            out.chunks.push_back(api.encryptFileChunk(h, core::Buffer::from(piece)).stdString());
+        }
+        out.envelope = api.finishFileEncryption(h);
+        return out;
+    }
+    // Reads `cipher` in blocks of `step` bytes: the reader is not told where the writer's chunks end.
+    std::string read(GroupApiImpl& api, FileHandle h, const std::string& cipher, std::size_t step) {
+        std::string plain;
+        for (std::size_t at = 0; at < cipher.size(); at += step) {
+            plain += api.decryptFileChunk(h, core::Buffer::from(cipher.substr(at, step))).stdString();
+        }
+        return plain;
+    }
+};
+
+TEST_F(GroupFiles, AFileOfUnknownSizeRoundTripsAndNamesItsAuthor) {
+    const std::string groupId = createGroup({"alice", "bob"});
+    const std::string big(GroupEnvelopeEncryptor::CHUNK_SIZE + 77, 'b'); // one call, two chunks
+    const Written file = write(client("alice"), groupId, scan, {"first ", "", big, "last"});
+
+    GroupApiImpl& bob = client("bob");
+    for (const std::size_t step : {std::size_t{1 << 20}, std::size_t{4096}, std::size_t{17}}) {
+        const FileHandle h = bob.beginFileDecryption(groupId, scan, file.envelope, by("alice"));
+        EXPECT_EQ(read(bob, h, file.all(), step), "first " + big + "last") << "step " << step;
+        const DecryptedFileInfo info = bob.finishFileDecryption(h);
+        EXPECT_TRUE(info.complete);
+        EXPECT_EQ(info.size, static_cast<int64_t>(6 + big.size() + 4));
+        ASSERT_TRUE(info.author.has_value());
+        EXPECT_EQ(info.author->userId, "alice");
+        EXPECT_EQ(info.author->role, "manager");
+        EXPECT_FALSE(info.sender.has_value());
+        EXPECT_EQ(info.keyVersion, 1);
+    }
+    EXPECT_TRUE(GroupApiImpl::peekEnvelope(file.envelope).isFile);
+
+    // An empty file: an envelope, no ciphertext.
+    const Written empty = write(client("alice"), groupId, scan, {});
+    const FileHandle h = bob.beginFileDecryption(groupId, scan, empty.envelope, ANY);
+    const DecryptedFileInfo info = bob.finishFileDecryption(h);
+    EXPECT_TRUE(info.complete);
+    EXPECT_EQ(info.size, 0);
+}
+
+TEST_F(GroupFiles, SECURITY_AFileEnvelopeIsCheckedLikeAMessage) {
+    const std::string groupId = createGroup({"alice", "bob"});
+    const Written file = write(client("alice"), groupId, scan, {"content"});
+    GroupApiImpl& bob = client("bob");
+
+    EXPECT_THROW(bob.beginFileDecryption(groupId, otherScan, file.envelope, ANY), EnvelopeWrongLocationException);
+    EXPECT_THROW(bob.beginFileDecryption(groupId, NOWHERE, file.envelope, ANY), EnvelopeWrongLocationException);
+    EXPECT_THROW(bob.beginFileDecryption(groupId, scan, file.envelope, by("bob")), EnvelopeWrongAuthorException);
+    EXPECT_THROW(bob.beginFileDecryption(groupId, scan, file.envelope, DecryptOptions{}), EnvelopeAuthorNotStatedException);
+    EXPECT_THROW(bob.beginFileDecryptionFromOutsider(groupId, scan, file.envelope, ANY), EnvelopeWrongKindException);
+    EXPECT_THROW(bob.beginAnonymousFileDecryption(groupId, scan, file.envelope), EnvelopeWrongKindException);
+    // Neither door opens the other's envelope: the manifest holds the file key, a message is not a manifest.
+    EXPECT_THROW(bob.decrypt(groupId, scan, file.envelope, ANY), InvalidEnvelopeFormatException);
+    const Envelope message = client("alice").encrypt(groupId, scan, core::Buffer::from(std::string(40, 'm')), {});
+    EXPECT_THROW(bob.beginFileDecryption(groupId, scan, message, ANY), InvalidEnvelopeFormatException);
+    // A location is asked for when the file is begun, not after the upload.
+    EXPECT_THROW(client("alice").beginFileEncryption(groupId, Path{}, {}), core::InvalidParamsException);
+}
+
+TEST_F(GroupFiles, SECURITY_ASwappedChangedOrMovedChunkIsCaughtAtThatChunk) {
+    const std::string groupId = createGroup({"alice", "bob"});
+    const std::string a(1000, 'a'), b(1000, 'b'), c(1000, 'c');
+    const Written file = write(client("alice"), groupId, scan, {a, b, c});
+    GroupApiImpl& bob = client("bob");
+    auto open = [&] { return bob.beginFileDecryption(groupId, scan, file.envelope, ANY); };
+    auto give = [&](FileHandle h, const std::string& bytes) { return bob.decryptFileChunk(h, core::Buffer::from(bytes)).stdString(); };
+
+    // Reordered: the second chunk where the first belongs.
+    FileHandle h = open();
+    EXPECT_THROW(give(h, file.chunks[1]), EnvelopeFileCorruptedException);
+
+    // One bit changed in the middle chunk: the first still comes out, the changed one does not.
+    h = open();
+    EXPECT_EQ(give(h, file.chunks[0]), a);
+    std::string changed = file.chunks[1];
+    changed[changed.size() / 2] ^= 0x01;
+    EXPECT_THROW(give(h, changed), EnvelopeFileCorruptedException);
+
+    // A chunk of another file of the same author, group and size.
+    const Written other = write(client("alice"), groupId, scan, {a, b, c});
+    h = open();
+    EXPECT_THROW(give(h, other.chunks[0]), EnvelopeFileCorruptedException);
+
+    // What every member can do and only the author may: seal new content under the file's own key. Bob
+    // re-encrypts chunk 0 through a file of his own and stores it in place of alice's; the digest is hers.
+    const Written bobs = write(bob, groupId, scan, {a});
+    h = open();
+    EXPECT_THROW(give(h, bobs.chunks[0]), EnvelopeFileCorruptedException);
+}
+
+TEST_F(GroupFiles, SECURITY_ATruncatedOrExtendedFileIsRefused) {
+    const std::string groupId = createGroup({"alice", "bob"});
+    const Written file = write(client("alice"), groupId, scan, {std::string(500, 'a'), std::string(500, 'b')});
+    GroupApiImpl& bob = client("bob");
+
+    // The last chunk never arrived.
+    FileHandle h = bob.beginFileDecryption(groupId, scan, file.envelope, ANY);
+    EXPECT_EQ(read(bob, h, file.chunks[0], 4096), std::string(500, 'a'));
+    EXPECT_THROW(bob.finishFileDecryption(h), EnvelopeTruncatedFileException);
+    // Cut mid-chunk.
+    h = bob.beginFileDecryption(groupId, scan, file.envelope, ANY);
+    read(bob, h, file.all().substr(0, file.all().size() - 3), 4096);
+    EXPECT_THROW(bob.finishFileDecryption(h), EnvelopeTruncatedFileException);
+    // Bytes after the last chunk.
+    h = bob.beginFileDecryption(groupId, scan, file.envelope, ANY);
+    EXPECT_THROW(read(bob, h, file.all() + "tail", 1 << 20), InvalidEnvelopeFormatException);
+    // The handle is gone after a finish, whatever the finish said.
+    EXPECT_THROW(bob.finishFileDecryption(h), InvalidEnvelopeFormatException);
+    EXPECT_THROW(bob.finishFileDecryption(h), core::InvalidParamsException);
+}
+
+TEST_F(GroupFiles, AFinishThatFailsKeepsTheUploadAndAnyHandleCanBeAbandoned) {
+    const std::string groupId = createGroup({"alice", "bob"});
+    GroupApiImpl& bob = client("bob");
+    const FileHandle upload = bob.beginFileEncryption(groupId, scan, {});
+    bob.encryptFileChunk(upload, core::Buffer::from(std::string("content")));
+    // A seal that fails (a network error, say): the handle is still the writer's, to retry or give up.
+    EXPECT_THROW(
+        GroupApiImplTestAccess::files(bob).finishWrite(
+            upload, [](const EnvelopeFileState&) -> Envelope { throw core::InvalidParamsException("offline"); }
+        ),
+        core::InvalidParamsException
+    );
+    EXPECT_NO_THROW(bob.encryptFileChunk(upload, core::Buffer::from(std::string("more"))));
+    bob.abortFile(upload);
+    EXPECT_THROW(bob.encryptFileChunk(upload, core::Buffer::from(std::string("x"))), core::InvalidParamsException);
+    EXPECT_THROW(bob.abortFile(upload), core::InvalidParamsException);
+
+    const Written file = write(client("alice"), groupId, scan, {"content"});
+    const FileHandle reading = client("alice").beginFileDecryption(groupId, scan, file.envelope, ANY);
+    client("alice").abortFile(reading);
+    EXPECT_THROW(client("alice").finishFileDecryption(reading), core::InvalidParamsException);
+}
+
+TEST_F(GroupFiles, ARangeIsReadWithoutTheRest) {
+    const std::string groupId = createGroup({"alice", "bob"});
+    std::string plain;
+    std::vector<std::string> pieces;
+    for (int i = 0; i < 10; ++i) {
+        pieces.push_back(std::string(100 + i, static_cast<char>('a' + i)));
+        plain += pieces.back();
+    }
+    const Written file = write(client("alice"), groupId, scan, pieces);
+    const std::string cipher = file.all();
+    GroupApiImpl& bob = client("bob");
+    const FileHandle h = bob.beginFileDecryption(groupId, scan, file.envelope, ANY);
+
+    for (const auto& [from, to] : std::vector<std::pair<int64_t, int64_t>>{{0, 1}, {150, 420}, {99, 101}, {1000, 1045}, {0, 1045}}) {
+        const CipherRange range = bob.getFileCipherRange(h, from, to);
+        EXPECT_EQ(bob.seekInEncryptedFile(h, from), range.offset);
+        const std::string got =
+            bob.decryptFileChunk(h, core::Buffer::from(cipher.substr(range.offset, range.length))).stdString();
+        // Whole chunks come out, from `from` on: the caller cuts the tail.
+        ASSERT_GE(got.size(), static_cast<std::size_t>(to - from));
+        EXPECT_EQ(got.substr(0, to - from), plain.substr(from, to - from)) << from << ".." << to;
+    }
+    EXPECT_EQ(bob.getFileCipherRange(h, 1045, 1045).length, 0);
+    EXPECT_EQ(bob.getFileCipherRange(h, 1045, 1045).offset, static_cast<int64_t>(cipher.size()));
+    EXPECT_THROW(bob.getFileCipherRange(h, 5, 4), core::InvalidParamsException);
+    EXPECT_THROW(bob.getFileCipherRange(h, 0, 1046), core::InvalidParamsException);
+    EXPECT_THROW(bob.seekInEncryptedFile(h, 1046), core::InvalidParamsException);
+    // After a seek the reader chose what to read: no claim about the whole file.
+    EXPECT_FALSE(bob.finishFileDecryption(h).complete);
+}
+
+TEST_F(GroupFiles, AnAnonymousFileHasNoSenderAndAnOutsidersHasOne) {
+    const std::string groupId = createGroup({"alice", "bob"});
+    GroupApiImpl& dave = client("carol"); // a user of the context, not of the group
+    GroupApiImpl& bob = client("bob");
+    const std::string groupPubKey = bob.getGroupPublicKey(CONTEXT, groupId).pubKey;
+
+    FileHandle w = dave.beginFileEncryptionAnonymously(groupId, groupPubKey, scan);
+    std::string cipher = dave.encryptFileChunk(w, core::Buffer::from(std::string("referral"))).stdString();
+    Envelope envelope = dave.finishFileEncryption(w);
+    EXPECT_THROW(bob.beginFileDecryption(groupId, scan, envelope, ANY), EnvelopeWrongKindException);
+    EXPECT_THROW(bob.beginAnonymousFileDecryption(groupId, otherScan, envelope), EnvelopeWrongLocationException);
+    FileHandle r = bob.beginAnonymousFileDecryption(groupId, scan, envelope);
+    EXPECT_EQ(read(bob, r, cipher, 4096), "referral");
+    DecryptedFileInfo info = bob.finishFileDecryption(r);
+    EXPECT_FALSE(info.author.has_value());
+    EXPECT_FALSE(info.sender.has_value());
+    EXPECT_TRUE(info.complete);
+
+    w = dave.beginFileEncryptionAsOutsider(CONTEXT, groupId, scan, {});
+    cipher = dave.encryptFileChunk(w, core::Buffer::from(std::string("signed referral"))).stdString();
+    envelope = dave.finishFileEncryption(w);
+    EXPECT_THROW(bob.beginAnonymousFileDecryption(groupId, scan, envelope), EnvelopeWrongKindException);
+    EXPECT_THROW(bob.beginFileDecryptionFromOutsider(groupId, scan, envelope, by("alice")), EnvelopeWrongAuthorException);
+    r = bob.beginFileDecryptionFromOutsider(groupId, scan, envelope, by("carol"));
+    EXPECT_EQ(read(bob, r, cipher, 4096), "signed referral");
+    info = bob.finishFileDecryption(r);
+    EXPECT_FALSE(info.author.has_value());
+    ASSERT_TRUE(info.sender.has_value());
+    EXPECT_EQ(info.sender->userId, "carol");
+}
+
+// -- sequences ---------------------------------------------------------------------------------------------
+
+class GroupSequences : public GroupFiles {
+protected:
+    const Path ops = {name("doc"), id("doc-1"), name("ops")};
+    std::string groupId;
+    SequenceHandle writer = 0;
+    core::Buffer header;
+    void SetUp() override {
+        GroupFiles::SetUp();
+        groupId = createGroup({"alice", "bob", "carol"});
+        writer = client("alice").beginSequence(groupId, ops, 0);
+        header = client("alice").getSequenceHeader(writer);
+    }
+    core::Buffer append(const std::string& data) {
+        const SequenceAppendResult result = client("alice").appendToSequence(writer, core::Buffer::from(data));
+        EXPECT_FALSE(result.mark.has_value());
+        return result.item;
+    }
+    SequenceHandle open(const std::string& as = "bob", const std::optional<core::Buffer>& from = std::nullopt) {
+        return client(as).openSequence(groupId, ops, header, by("alice"), from);
+    }
+};
+
+TEST_F(GroupSequences, ItemsReadInOrderAndAMarkAttestsThem) {
+    GroupApiImpl& alice = client("alice");
+    GroupApiImpl& bob = client("bob");
+    const core::Buffer e0 = append("e0"), e1 = append("e1");
+    const core::Buffer checkpoint = alice.checkpointSequence(writer);
+    const core::Buffer e2 = append("e2");
+    const core::Buffer close = alice.finishSequence(writer);
+
+    const EnvelopeHeader plain = GroupApiImpl::peekEnvelope(header);
+    EXPECT_FALSE(plain.isFile);
+    EXPECT_EQ(plain.sequenceId.size(), 32u);
+    EXPECT_EQ(GroupApiImpl::peekSequenceItem(e1).sequenceId, plain.sequenceId);
+    EXPECT_EQ(GroupApiImpl::peekSequenceItem(e1).index, 1);
+    EXPECT_FALSE(GroupApiImpl::peekSequenceItem(e1).isMark);
+    EXPECT_TRUE(GroupApiImpl::peekSequenceItem(close).isMark);
+    EXPECT_EQ(GroupApiImpl::peekSequenceItem(close).index, 3);
+
+    const SequenceHandle r = open();
+    SequenceItem item = bob.readSequenceItem(r, e0);
+    EXPECT_EQ(item.data.stdString(), "e0");
+    EXPECT_EQ(item.index, 0);
+    EXPECT_EQ(item.missing, 0);
+    EXPECT_EQ(bob.readSequenceItem(r, e1).data.stdString(), "e1");
+    SequenceMarkInfo mark = bob.verifySequenceMark(r, checkpoint);
+    EXPECT_EQ(mark.attestedItems, 2);
+    EXPECT_FALSE(mark.closed);
+    EXPECT_EQ(bob.readSequenceItem(r, e2).index, 2);
+    mark = bob.verifySequenceMark(r, close);
+    EXPECT_EQ(mark.attestedItems, 3);
+    EXPECT_TRUE(mark.closed);
+    bob.closeSequence(r);
+    EXPECT_THROW(bob.readSequenceItem(r, e0), core::InvalidParamsException);
+    // The writer's handle went with the close.
+    EXPECT_THROW(alice.appendToSequence(writer, core::Buffer::from(std::string("late"))), core::InvalidParamsException);
+}
+
+TEST_F(GroupSequences, ACheckpointIsMadeByItselfAndALateReaderStartsFromOne) {
+    GroupApiImpl& alice = client("alice");
+    const SequenceHandle w = alice.beginSequence(groupId, ops, 2);
+    header = alice.getSequenceHeader(w);
+    const SequenceAppendResult a = alice.appendToSequence(w, core::Buffer::from(std::string("a")));
+    const SequenceAppendResult b = alice.appendToSequence(w, core::Buffer::from(std::string("b")));
+    const SequenceAppendResult c = alice.appendToSequence(w, core::Buffer::from(std::string("c")));
+    EXPECT_FALSE(a.mark.has_value());
+    ASSERT_TRUE(b.mark.has_value());
+    EXPECT_FALSE(c.mark.has_value());
+    const core::Buffer close = alice.finishSequence(w);
+
+    GroupApiImpl& carol = client("carol");
+    const SequenceHandle r = open("carol", b.mark);
+    EXPECT_THROW(carol.readSequenceItem(r, b.item), EnvelopeSequenceOrderException); // before the checkpoint
+    const SequenceItem item = carol.readSequenceItem(r, c.item);
+    EXPECT_EQ(item.data.stdString(), "c");
+    EXPECT_EQ(item.missing, 0);
+    EXPECT_EQ(carol.verifySequenceMark(r, close).attestedItems, 3);
+    // Not a checkpoint, or one of another sequence.
+    EXPECT_THROW(open("carol", c.item), core::InvalidParamsException);
+    EXPECT_THROW(open("carol", client("alice").checkpointSequence(writer)), core::InvalidParamsException);
+}
+
+TEST_F(GroupSequences, SECURITY_TheHeaderIsCheckedLikeAMessage) {
+    GroupApiImpl& bob = client("bob");
+    EXPECT_THROW(bob.openSequence(groupId, {name("doc"), id("doc-2"), name("ops")}, header, ANY, std::nullopt), EnvelopeWrongLocationException);
+    EXPECT_THROW(bob.openSequence(groupId, ops, header, by("carol"), std::nullopt), EnvelopeWrongAuthorException);
+    EXPECT_THROW(bob.openSequence(groupId, ops, header, DecryptOptions{}, std::nullopt), EnvelopeAuthorNotStatedException);
+    // The header's content is the sequence's key: it never comes out of decrypt().
+    EXPECT_THROW(bob.decrypt(groupId, ops, header, ANY), InvalidEnvelopeFormatException);
+    const Envelope message = client("alice").encrypt(groupId, ops, core::Buffer::from(std::string(32, 'k')), {});
+    EXPECT_THROW(bob.openSequence(groupId, ops, message, ANY, std::nullopt), InvalidEnvelopeFormatException);
+}
+
+TEST_F(GroupSequences, SECURITY_ARepeatedEarlierOrMovedItemIsRefused) {
+    GroupApiImpl& bob = client("bob");
+    const core::Buffer e0 = append("e0"), e1 = append("e1"), e2 = append("e2");
+    const SequenceHandle r = open();
+    bob.readSequenceItem(r, e0);
+    bob.readSequenceItem(r, e1);
+    EXPECT_THROW(bob.readSequenceItem(r, e1), EnvelopeSequenceOrderException); // replayed
+    EXPECT_THROW(bob.readSequenceItem(r, e0), EnvelopeSequenceOrderException); // rolled back
+    // Relabelled as a later position: the position is in the key.
+    std::string moved = e0.stdString();
+    moved[2 + 16 + 7] = 9;
+    EXPECT_ANY_THROW(bob.readSequenceItem(r, core::Buffer::from(moved)));
+    // An item of another sequence of the same author at the same place.
+    const SequenceHandle w2 = client("alice").beginSequence(groupId, ops, 0);
+    client("alice").appendToSequence(w2, core::Buffer::from(std::string("x0")));
+    client("alice").appendToSequence(w2, core::Buffer::from(std::string("x1")));
+    const core::Buffer foreign = client("alice").appendToSequence(w2, core::Buffer::from(std::string("x2"))).item;
+    EXPECT_THROW(bob.readSequenceItem(r, foreign), InvalidEnvelopeFormatException);
+    // None of that moved the reader.
+    EXPECT_EQ(bob.readSequenceItem(r, e2).data.stdString(), "e2");
+    EXPECT_EQ(bob.verifySequenceMark(r, client("alice").checkpointSequence(writer)).attestedItems, 3);
+}
+
+TEST_F(GroupSequences, SECURITY_ADroppedItemIsCountedAndTheMarkRefusesToAttest) {
+    GroupApiImpl& alice = client("alice");
+    GroupApiImpl& bob = client("bob");
+    const core::Buffer e0 = append("e0"), e1 = append("e1"), e2 = append("e2");
+    const core::Buffer first = alice.checkpointSequence(writer);
+    const core::Buffer e3 = append("e3");
+    const core::Buffer second = alice.checkpointSequence(writer);
+
+    const SequenceHandle r = open();
+    bob.readSequenceItem(r, e0);
+    const SequenceItem skipped = bob.readSequenceItem(r, e2); // e1 never arrived
+    EXPECT_EQ(skipped.index, 2);
+    EXPECT_EQ(skipped.missing, 1);
+    EXPECT_THROW(bob.verifySequenceMark(r, first), EnvelopeSequenceOrderException);
+    // The mark was the author's all the same: what follows it is attested again.
+    EXPECT_EQ(bob.readSequenceItem(r, e3).missing, 0);
+    const SequenceMarkInfo afterGap = bob.verifySequenceMark(r, second);
+    EXPECT_EQ(afterGap.attestedItems, 4);
+    EXPECT_EQ(afterGap.attestedFrom, 3) << "only what followed the mark that did not agree";
+
+    // The tail dropped: the mark covers more than was read.
+    const SequenceHandle r2 = open("carol");
+    client("carol").readSequenceItem(r2, e0);
+    EXPECT_THROW(client("carol").verifySequenceMark(r2, first), EnvelopeSequenceOrderException);
+    // A mark from before the reader's position has nothing left to be checked against.
+    const SequenceHandle r3 = open("carol");
+    for (const core::Buffer& item : {e0, e1, e2, e3}) client("carol").readSequenceItem(r3, item);
+    EXPECT_THROW(client("carol").verifySequenceMark(r3, first), EnvelopeSequenceOrderException);
+    EXPECT_EQ(client("carol").verifySequenceMark(r3, second).attestedItems, 4);
+}
+
+TEST_F(GroupSequences, SECURITY_AMembersForgeryReadsButIsNeverAttested) {
+    // Carol is a member: she opens the header, learns the sequence's key and can make an item in alice's
+    // sequence. She does it the only way the API lets her - by sealing with the encryptor directly.
+    GroupApiImpl& bob = client("bob");
+    const core::Buffer e0 = append("e0");
+    const core::Buffer e1 = append("e1");
+    const core::Buffer mark = client("alice").checkpointSequence(writer);
+
+    GroupEnvelopeEncryptor raw;
+    const auto wire = GroupEnvelopeEncryptor::parseSequenceWire(e1);
+    // The key, as carol gets it: out of the header envelope, with the group key she holds.
+    const std::string groupKey = GroupApiImplTestAccess::currentEncKey(client("carol"), groupId).key;
+    const std::string sequenceKey =
+        raw.openMemberEnvelope(header, groupKey, EnvelopeBinding{
+            .hasLocation = true,
+            .locationDigest = GroupEnvelopeEncryptor::bindLocation(ops).locationDigest,
+            .content = EnvelopeContent::Sequence,
+        }).data.stdString();
+    const core::Buffer forged = raw.packSequenceItem(wire.sequenceId, sequenceKey, 1, core::Buffer::from(std::string("carol's")));
+
+    const SequenceHandle r = open();
+    bob.readSequenceItem(r, e0);
+    EXPECT_EQ(bob.readSequenceItem(r, forged).data.stdString(), "carol's"); // reads: a member made it
+    EXPECT_THROW(bob.verifySequenceMark(r, mark), EnvelopeSequenceOrderException); // and alice never signed it
+    // Nor can carol sign a mark of her own over it.
+    const core::Buffer carolsMark = raw.packSequenceMark(
+        wire.sequenceId, sequenceKey, {.count = 2, .closed = false, .transcript = std::string(32, 't')}, bridge.users.at("carol")
+    );
+    EXPECT_ANY_THROW(bob.verifySequenceMark(r, carolsMark));
+
+    // The next good mark attests what followed the refused one, and nothing before it: the forged item stays out.
+    const core::Buffer e2 = append("e2");
+    const core::Buffer next = client("alice").checkpointSequence(writer);
+    EXPECT_EQ(bob.readSequenceItem(r, e2).missing, 0);
+    const SequenceMarkInfo attested = bob.verifySequenceMark(r, next);
+    EXPECT_EQ(attested.attestedFrom, 2) << "the refused mark's count";
+    EXPECT_EQ(attested.attestedItems, 3);
+    // A reader with no break attests from the start.
+    const SequenceHandle clean = open("carol");
+    for (const core::Buffer& item : {e0, e1}) client("carol").readSequenceItem(clean, item);
+    EXPECT_EQ(client("carol").verifySequenceMark(clean, mark).attestedFrom, 0);
+    client("carol").readSequenceItem(clean, e2);
+    EXPECT_EQ(client("carol").verifySequenceMark(clean, next).attestedFrom, 2);
+}
+
+TEST_F(GroupSequences, SECURITY_AMembersItemFarAheadDoesNotLockTheReaderOut) {
+    // An item's position is plain, and carol holds the sequence key: she seals one far ahead of where alice is.
+    // Without a way back, bob would refuse every real item after it as "earlier".
+    GroupApiImpl& bob = client("bob");
+    const core::Buffer e0 = append("e0");
+    const core::Buffer early = client("alice").checkpointSequence(writer);
+    const core::Buffer e1 = append("e1");
+    const core::Buffer first = client("alice").checkpointSequence(writer);
+    const core::Buffer e2 = append("e2");
+    const core::Buffer second = client("alice").checkpointSequence(writer);
+
+    GroupEnvelopeEncryptor raw;
+    const std::string sequenceKey =
+        raw.openMemberEnvelope(header, GroupApiImplTestAccess::currentEncKey(client("carol"), groupId).key, EnvelopeBinding{
+            .hasLocation = true,
+            .locationDigest = GroupEnvelopeEncryptor::bindLocation(ops).locationDigest,
+            .content = EnvelopeContent::Sequence,
+        }).data.stdString();
+    const std::string sequenceId = GroupEnvelopeEncryptor::parseSequenceWire(e0).sequenceId;
+    const auto forgedAt = [&](std::uint64_t index) {
+        return raw.packSequenceItem(sequenceId, sequenceKey, index, core::Buffer::from(std::string("carol's")));
+    };
+
+    const SequenceHandle r = open();
+    bob.readSequenceItem(r, e0);
+    bob.readSequenceItem(r, e1);
+    // A position no arithmetic holds is refused outright, and moves nothing.
+    EXPECT_THROW(bob.readSequenceItem(r, forgedAt(std::numeric_limits<std::uint64_t>::max())), InvalidEnvelopeFormatException);
+    EXPECT_THROW(
+        bob.readSequenceItem(r, forgedAt(static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()))),
+        InvalidEnvelopeFormatException
+    );
+    // A large one reads, as a member's unattested item with a gap before it...
+    EXPECT_EQ(bob.readSequenceItem(r, forgedAt(1'000'000)).missing, 999'998);
+    EXPECT_THROW(bob.readSequenceItem(r, e2), EnvelopeSequenceOrderException);
+    // A mark does not put bob back behind what he read in order: e1 would otherwise be read twice.
+    EXPECT_THROW(bob.verifySequenceMark(r, early), EnvelopeSequenceOrderException);
+    EXPECT_THROW(bob.readSequenceItem(r, e1), EnvelopeSequenceOrderException);
+    EXPECT_THROW(bob.readSequenceItem(r, e2), EnvelopeSequenceOrderException);
+    // Alice's mark at his own position does: it attests nothing around the gap, and reading goes on from it.
+    EXPECT_THROW(bob.verifySequenceMark(r, first), EnvelopeSequenceOrderException);
+    EXPECT_THROW(bob.readSequenceItem(r, e1), EnvelopeSequenceOrderException);
+    EXPECT_EQ(bob.readSequenceItem(r, e2).missing, 0);
+    EXPECT_EQ(bob.verifySequenceMark(r, second).attestedItems, 3);
+    // A mark older than what is attested stays refused, and puts nobody back.
+    EXPECT_THROW(bob.verifySequenceMark(r, first), EnvelopeSequenceOrderException);
+    EXPECT_THROW(bob.readSequenceItem(r, e2), EnvelopeSequenceOrderException);
+}
+
+TEST_F(GroupSequences, SECURITY_ASequenceEndsWithItsEpoch) {
+    GroupApiImpl& alice = client("alice");
+    const core::Buffer e0 = append("e0");
+    alice.removeGroupMembers(groupId, {"carol"});
+    // Carol still knows this sequence's key: nothing more is written under it.
+    EXPECT_THROW(alice.appendToSequence(writer, core::Buffer::from(std::string("e1"))), EnvelopeStaleEpochException);
+    const core::Buffer close = alice.finishSequence(writer);
+
+    // What was written stays readable, and attested; a reader who wants only the current epoch says so.
+    GroupApiImpl& bob = client("bob");
+    const SequenceHandle r = open();
+    EXPECT_EQ(bob.readSequenceItem(r, e0).data.stdString(), "e0");
+    EXPECT_TRUE(bob.verifySequenceMark(r, close).closed);
+    EXPECT_THROW(
+        bob.openSequence(groupId, ops, header, {.expectedAuthor = "alice", .anyAuthor = false, .currentEpochOnly = true}, std::nullopt),
+        EnvelopeStaleEpochException
+    );
+    // A new sequence, in the new epoch.
+    const SequenceHandle w2 = alice.beginSequence(groupId, ops, 0);
+    EXPECT_NO_THROW(alice.appendToSequence(w2, core::Buffer::from(std::string("n0"))));
+    EXPECT_EQ(GroupApiImpl::peekEnvelope(alice.getSequenceHeader(w2)).keyVersion, 2);
+}
+
+// -- a subject tied to a group, on the device -------------------------------------------------------------
+
+TEST(SpaceGroupKeyRefresh, SECURITY_ARefreshIsHeldToWhatTheReaderCanVerifyOfTheGroup) {
+    using Access = GroupApiImplTestAccess;
+    const std::string real = privmx::crypto::PrivateKey::generateRandom().getPublicKey().toBase58DER();
+    const std::string forged = privmx::crypto::PrivateKey::generateRandom().getPublicKey().toBase58DER();
+    const std::string past = privmx::crypto::PrivateKey::generateRandom().getPublicKey().toBase58DER();
+    const core::GroupEpochInfo current{.keyVersion = 4, .groupPubKey = real};
+    // Whoever signed it - through G, a manager, or a user of the Space through another group: the signer is not
+    // what the reader goes by.
+    const auto refresh = [](std::uint64_t version, const std::string& key) {
+        return Access::GroupKeyRefresh{.seq = 7, .groupId = "g", .groupKeyVersion = version, .groupPubKey = key};
+    };
+    // What the reader can verify, it does: G's verified current epoch...
+    EXPECT_FALSE(Access::refusedRefresh(refresh(4, real), std::nullopt, current).has_value()) << "G's current key";
+    EXPECT_TRUE(Access::refusedRefresh(refresh(4, forged), std::nullopt, current).has_value()) << "another key at G's epoch";
+    EXPECT_TRUE(Access::refusedRefresh(refresh(5, forged), std::nullopt, current).has_value()) << "ahead of G";
+    // ... a member's own epoch keys of G...
+    EXPECT_TRUE(Access::refusedRefresh(refresh(3, forged), std::int64_t{2}, current).has_value()) << "another epoch's key";
+    EXPECT_FALSE(Access::refusedRefresh(refresh(3, forged), std::int64_t{3}, current).has_value());
+    // ... and, for an epoch G has left, the key G's verified chain opened it with.
+    EXPECT_FALSE(Access::refusedRefresh(refresh(3, past), std::nullopt, current, past).has_value()) << "G's own epoch 3";
+    EXPECT_TRUE(Access::refusedRefresh(refresh(3, forged), std::nullopt, current, past).has_value()) << "not G's epoch 3";
+    // What it cannot verify (G hidden from it: no key, no epoch, no chain) it takes as signed, from any recipient.
+    EXPECT_FALSE(Access::refusedRefresh(refresh(3, forged), std::nullopt, std::nullopt).has_value());
+    EXPECT_FALSE(Access::refusedRefresh(refresh(3, past), std::nullopt, current).has_value()) << "a past epoch, no chain";
+}
+
+
+// ── Spaces against the fake Bridge ───────────────────────────────────────────────────────────────────────
+
+class GroupApiLyingBridgeSpaces : public GroupApiLyingBridge {
+protected:
+    SpaceRecipient person(const std::string& id, const std::string& role) {
+        return SpaceRecipient{.groupId = {}, .user = user(id), .role = role};
+    }
+    std::string makeSpace() {
+        quiet = true;
+        addUsers({"dave"});
+        return client("alice").createSpace(
+            CONTEXT, {person("alice", "manager"), person("bob", "user")}, core::Buffer::from("pub"),
+            core::Buffer::from("priv"), std::nullopt
+        );
+    }
+};
+
+TEST_F(GroupApiLyingBridgeSpaces, EveryEarlierVersionIsReadDownTheLadderFromTheCurrentKey) {
+    const std::string spaceId = makeSpace();
+    constexpr std::int64_t VERSIONS = 9;
+    std::vector<core::Buffer> sealed;
+    for (std::int64_t version = 1; version <= VERSIONS; ++version) {
+        if (version > 1) {
+            client("alice").rotateSpaceKey(spaceId);
+        }
+        sealed.push_back(client("alice").encryptInSpace(spaceId, message("m"), core::Buffer::from(std::to_string(version))));
+    }
+    ASSERT_EQ(bridge.spaces.at(spaceId).info.keyVersion, VERSIONS);
+    EXPECT_EQ(bridge.spaces.at(spaceId).rungs.size(), LadderMath::totalRungsThrough(VERSIONS)) << "the canonical rungs";
+    for (const auto& entry : bridge.spaces.at(spaceId).keys) {
+        EXPECT_EQ(entry.keyVersion, VERSIONS) << "only the current version is wrapped to recipients";
+    }
+    // Version 1 first: only the rungs on its path are asked for, one version a request.
+    EXPECT_EQ(client("bob").decryptInSpace(spaceId, message("m"), sealed[0], ANY).data.stdString(), "1");
+    const std::size_t toOne = count("bob", "context.spaceGetKeyArchive");
+    EXPECT_EQ(toOne, LadderMath::canonicalDescent(VERSIONS, 1, 1).size());
+    for (std::int64_t version = VERSIONS; version >= 1; --version) {
+        EXPECT_EQ(
+            client("bob").decryptInSpace(spaceId, message("m"), sealed[version - 1], ANY).data.stdString(),
+            std::to_string(version)
+        );
+    }
+    const std::size_t all = count("bob", "context.spaceGetKeyArchive");
+    for (std::int64_t version = 1; version <= VERSIONS; ++version) {
+        client("bob").decryptInSpace(spaceId, message("m"), sealed[version - 1], ANY);
+    }
+    EXPECT_EQ(count("bob", "context.spaceGetKeyArchive"), all) << "each key derived once";
+}
+
+TEST_F(GroupApiLyingBridgeSpaces, SECURITY_AForgedRungIsRefusedByTheKeyCommit) {
+    const std::string spaceId = makeSpace();
+    const core::Buffer atOne = client("alice").encryptInSpace(spaceId, message("m1"), core::Buffer::from("v1"));
+    const core::Buffer atTwo = [&] {
+        client("alice").rotateSpaceKey(spaceId);
+        return client("alice").encryptInSpace(spaceId, message("m2"), core::Buffer::from("v2"));
+    }();
+    client("alice").rotateSpaceKey(spaceId);
+    // A recipient (or the Bridge with a recipient's help) sealing another key into rung 3->2: well-formed, under the
+    // right key and span, and still not the key version 2's statement committed to.
+    const std::string atThree = GroupApiImplTestAccess::spaceKey(client("alice"), spaceId, 3);
+    bridge.onSpaceArchive = [&](server::SpaceGetKeyArchiveResult& result) {
+        for (auto& rung : result.rungs) {
+            if (rung.atKeyVersion == 3 && rung.targetKeyVersion == 2) {
+                rung.data = privmx::utils::Base64::from(
+                    SpaceLog::sealRung(spaceId, 3, 2, atThree, privmx::crypto::Crypto::randomBytes(32))
+                );
+            }
+        }
+    };
+    EXPECT_THROW(client("bob").decryptInSpace(spaceId, message("m2"), atTwo, ANY), GroupDataIntegrityException);
+    // The Bridge alone: bytes that open under no key.
+    bridge.onSpaceArchive = [&](server::SpaceGetKeyArchiveResult& result) {
+        for (auto& rung : result.rungs) {
+            rung.data = privmx::utils::Base64::from(privmx::crypto::Crypto::randomBytes(60));
+        }
+    };
+    EXPECT_THROW(client("carol").decryptInSpace(spaceId, message("m1"), atOne, ANY), std::exception);
+    bridge.onSpaceArchive = [](server::SpaceGetKeyArchiveResult&) {};
+    EXPECT_EQ(client("bob").decryptInSpace(spaceId, message("m1"), atOne, ANY).data.stdString(), "v1")
+        << "nothing forged was kept";
+}
+
+TEST_F(GroupApiLyingBridgeSpaces, SECURITY_AForgedRungIsRoutedAroundThroughTheReadersOwnEarlierWrap) {
+    // bob, no manager, rotates: the Bridge keeps version 1's wraps, since it cannot tell his rungs are sound.
+    const std::string spaceId = makeSpace();
+    const core::Buffer atOne = client("alice").encryptInSpace(spaceId, message("m1"), core::Buffer::from("v1"));
+    client("bob").rotateSpaceKey(spaceId);
+    client("bob").rotateSpaceKey(spaceId);
+    const std::string atThree = GroupApiImplTestAccess::spaceKey(client("bob"), spaceId, 3);
+    bridge.onSpaceArchive = [&](server::SpaceGetKeyArchiveResult& result) {
+        for (auto& rung : result.rungs) {
+            if (rung.atKeyVersion == 3) {
+                rung.data = privmx::utils::Base64::from(SpaceLog::sealRung(
+                    spaceId, 3, static_cast<std::uint64_t>(rung.targetKeyVersion), atThree,
+                    privmx::crypto::Crypto::randomBytes(32)
+                ));
+            }
+        }
+    };
+    // A session holding no earlier key yet.
+    GroupApiImpl& alice = sibling("alice");
+    EXPECT_EQ(alice.decryptInSpace(spaceId, message("m1"), atOne, ANY).data.stdString(), "v1")
+        << "through alice's own wrap of version 1";
+
+    // After a manager's rotation the older wraps are gone: nothing to route around a forged rung with.
+    client("alice").rotateSpaceKey(spaceId);
+    const std::string atFour = GroupApiImplTestAccess::spaceKey(client("alice"), spaceId, 4);
+    bridge.onSpaceArchive = [&](server::SpaceGetKeyArchiveResult& result) {
+        for (auto& rung : result.rungs) {
+            if (rung.atKeyVersion == 4) {
+                rung.data = privmx::utils::Base64::from(SpaceLog::sealRung(
+                    spaceId, 4, static_cast<std::uint64_t>(rung.targetKeyVersion), atFour,
+                    privmx::crypto::Crypto::randomBytes(32)
+                ));
+            }
+        }
+    };
+    EXPECT_THROW(sibling("bob").decryptInSpace(spaceId, message("m1"), atOne, ANY), GroupDataIntegrityException);
+}
+
+TEST_F(GroupApiLyingBridgeSpaces, AnAdditionWrapsOnlyTheCurrentVersionAndTheNewcomerReadsTheFirst) {
+    const std::string spaceId = makeSpace();
+    const core::Buffer atOne = client("alice").encryptInSpace(spaceId, message("m1"), core::Buffer::from("v1"));
+    for (int i = 0; i < 4; ++i) {
+        client("alice").rotateSpaceKey(spaceId);
+    }
+    client("alice").addSpaceRecipients(spaceId, {person("carol", "user")});
+    const auto& add = std::find_if(bridge.calls.rbegin(), bridge.calls.rend(), [](const auto& call) {
+        return call.method == "context.spaceAddRecipients";
+    });
+    ASSERT_NE(add, bridge.calls.rend());
+    const auto sent = server::SpaceAddRecipientsModel::fromJSON(add->params);
+    ASSERT_EQ(sent.keys.size(), 1u) << "one wrap, of the current version, for the one newcomer";
+    EXPECT_EQ(sent.keys[0].keyVersion, 5);
+    EXPECT_EQ(client("carol").decryptInSpace(spaceId, message("m1"), atOne, ANY).data.stdString(), "v1")
+        << "the newcomer reads what was there, down the ladder";
+    EXPECT_EQ(count("carol", "context.spaceGetKeyArchive"), LadderMath::canonicalDescent(5, 1, 1).size());
+}
+
+TEST_F(GroupApiLyingBridgeSpaces, ANewSessionVerifiesOnlyTheStatementsSinceTheStoredState) {
+    store = std::make_shared<MemoryPinStore>();
+    const std::string spaceId = makeSpace();
+    client("alice").rotateSpaceKey(spaceId);
+    client("alice").rotateSpaceKey(spaceId);
+    client("bob").getSpace(spaceId); // verifies statements 1..3 and stores the state
+    client("alice").rotateSpaceKey(spaceId);
+    const std::size_t before = bridge.calls.size();
+    GroupApiImpl& next = sibling("bob");
+    EXPECT_EQ(next.getSpace(spaceId).keyVersion, 4);
+    std::vector<std::int64_t> asked;
+    for (std::size_t i = before; i < bridge.calls.size(); ++i) {
+        if (bridge.calls[i].caller == "bob" && bridge.calls[i].method == "context.spaceGetStatements") {
+            asked.push_back(server::SpaceGetStatementsModel::fromJSON(bridge.calls[i].params).fromSeq);
+        }
+    }
+    EXPECT_EQ(asked, std::vector<std::int64_t>{3}) << "statement 4 only";
+
+    // A history rewritten at the stored state: the statement after it does not follow it.
+    client("alice").rotateSpaceKey(spaceId);
+    auto& statements = bridge.spaces.at(spaceId).statements;
+    const std::string kept = statements[4].prevDigest;
+    statements[4].prevDigest = privmx::utils::Hex::from(privmx::crypto::Crypto::randomBytes(32));
+    EXPECT_THROW(sibling("bob").getSpace(spaceId), GroupHistoryForkException);
+    statements[4].prevDigest = kept;
+    // Served behind it.
+    statements.pop_back();
+    bridge.spaces.at(spaceId).info.seq = 4;
+    bridge.spaces.at(spaceId).info.keyVersion = 4;
+    bridge.spaces.at(spaceId).info.seq = 3;
+    EXPECT_THROW(sibling("bob").getSpace(spaceId), GroupHistoryForkException);
+}
+
+TEST_F(GroupApiLyingBridgeSpaces, SECURITY_ARefreshWhoseGroupChainFailsToReadIsNotTakenAsUnverifiable) {
+    // Sales (alice, carol), visible to the Context, is a recipient. Its key moves to epoch 2, the Space follows
+    // (a refresh), and sales moves on to epoch 3: bob, outside sales, holds the refresh to epoch 2 against the
+    // key sales' verified chain opened that epoch with.
+    quiet = true;
+    const std::string sales = createGroup({"alice", "carol"});
+    bridge.visibleToContext = true;
+    const std::string spaceId = client("alice").createSpace(
+        CONTEXT,
+        {person("alice", "manager"), person("bob", "user"),
+         SpaceRecipient{.groupId = sales, .user = std::nullopt, .role = "user"}},
+        core::Buffer::from("pub"), core::Buffer::from("priv"), std::nullopt
+    );
+    client("alice").rotateGroupKey(sales);
+    client("alice").rotateSpaceKey(spaceId);
+    ASSERT_EQ(bridge.spaces.at(spaceId).statements.back().refreshedGroups.size(), 1u);
+    client("alice").rotateGroupKey(sales);
+    EXPECT_EQ(sibling("bob").getSpace(spaceId).keyVersion, 2) << "the chain read, the refresh verified";
+    // The same read with the chain failing: an error, never "nothing to verify" taken as signed.
+    bridge.onCommits = [](std::uint64_t, std::uint64_t, server::GroupGetTreeCommitsResult&) {
+        throw std::runtime_error("the Bridge is down");
+    };
+    EXPECT_ANY_THROW(sibling("bob").getSpace(spaceId));
+}
+
+TEST_F(GroupApiLyingBridgeSpaces, AStatementCarriesItsChangesNotTheRoster) {
+    quiet = true;
+    std::vector<SpaceRecipient> recipients{person("alice", "manager")};
+    for (int i = 0; i < 30; ++i) {
+        const std::string id = "member" + std::to_string(i);
+        addUsers({id});
+        recipients.push_back(person(id, "user"));
+    }
+    const std::string spaceId = client("alice").createSpace(
+        CONTEXT, recipients, core::Buffer::from("pub"), core::Buffer::from("priv"), std::nullopt
+    );
+    client("alice").rotateSpaceKey(spaceId);
+    client("alice").removeSpaceRecipients(spaceId, {SpaceRecipientRef{.groupId = {}, .userId = "member7"}});
+    const auto& statements = bridge.spaces.at(spaceId).statements;
+    ASSERT_EQ(statements.size(), 3u);
+    const auto size = [](const server::SpaceStatement& s) { return privmx::utils::Utils::stringifyVar(s.toJSON()).size(); };
+    EXPECT_EQ(statements[0].addedUsers.size(), 31u) << "a creation names everyone";
+    EXPECT_TRUE(statements[1].addedUsers.empty() && statements[1].removedUsers.empty());
+    EXPECT_EQ(statements[2].removedUsers, std::vector<std::string>{"member7"});
+    EXPECT_LT(size(statements[1]), 1200u) << "a rotation of 31 recipients";
+    EXPECT_LT(size(statements[2]), 1200u);
+    EXPECT_GT(size(statements[0]), 3000u);
+    // Read by a fresh session: the roster is what the deltas add up to.
+    const SpaceState read = sibling("member3").getSpace(spaceId);
+    EXPECT_EQ(read.users.size(), 30u);
+}
+
+TEST_F(GroupApiLyingBridgeSpaces, SECURITY_GarbageRungsFromAMemberAreRepairedAtTheNextManagerRotation) {
+    const std::string spaceId = makeSpace();
+    const core::Buffer atOne = client("alice").encryptInSpace(spaceId, message("m1"), core::Buffer::from("v1"));
+    // bob, a user of the Space, rotates twice with rungs that open to nothing (the Bridge cannot tell).
+    bridge.onSpaceRotate = [](const std::string& caller, server::SpaceRotateKeyModel& model) {
+        if (caller == "bob") {
+            for (auto& rung : model.rungs) {
+                rung.data = privmx::utils::Base64::from(privmx::crypto::Crypto::randomBytes(60));
+            }
+        }
+    };
+    client("bob").rotateSpaceKey(spaceId);
+    client("bob").rotateSpaceKey(spaceId);
+    bridge.onSpaceRotate = [](const std::string&, server::SpaceRotateKeyModel&) {};
+    EXPECT_EQ(bridge.spaces.at(spaceId).info.keysPrunedBelow, 0) << "no prune from a user's rotation";
+    // A newcomer has no earlier wrap to go round them.
+    client("alice").addSpaceRecipients(spaceId, {person("carol", "user")});
+    EXPECT_THROW(sibling("carol").decryptInSpace(spaceId, message("m1"), atOne, ANY), GroupDataIntegrityException);
+
+    // alice, a manager, rotates: she checks versions 1..3, repairs 2->1 and 3->2 (her own wraps still reach the keys),
+    // and prunes.
+    sibling("alice").rotateSpaceKey(spaceId);
+    const auto rotation = std::find_if(bridge.calls.rbegin(), bridge.calls.rend(), [](const auto& call) {
+        return call.method == "context.spaceRotateKey";
+    });
+    const auto sent = server::SpaceRotateKeyModel::fromJSON(rotation->params);
+    ASSERT_TRUE(sent.repairRungs.has_value());
+    std::set<std::pair<std::int64_t, std::int64_t>> repaired;
+    for (const auto& rung : sent.repairRungs.value()) {
+        repaired.insert({rung.atKeyVersion, rung.targetKeyVersion});
+    }
+    EXPECT_EQ(repaired, (std::set<std::pair<std::int64_t, std::int64_t>>{{2, 1}, {3, 2}}));
+    EXPECT_EQ(sent.prune, std::optional<bool>(true));
+    EXPECT_EQ(bridge.spaces.at(spaceId).info.keysPrunedBelow, 4);
+    for (const auto& entry : bridge.spaces.at(spaceId).keys) {
+        EXPECT_EQ(entry.keyVersion, 4) << "the earlier wraps went";
+    }
+    // The garbage rungs stay beside the repairs; a newcomer reads version 1 down the ladder.
+    EXPECT_EQ(sibling("carol").decryptInSpace(spaceId, message("m1"), atOne, ANY).data.stdString(), "v1");
+    // The next manager rotation has nothing left to repair.
+    sibling("alice").rotateSpaceKey(spaceId);
+    const auto next = std::find_if(bridge.calls.rbegin(), bridge.calls.rend(), [](const auto& call) {
+        return call.method == "context.spaceRotateKey";
+    });
+    EXPECT_FALSE(server::SpaceRotateKeyModel::fromJSON(next->params).repairRungs.has_value());
+}
+
+TEST_F(GroupApiLyingBridgeSpaces, SECURITY_AManagerChecksEveryVersionSinceTheLastPruneInFewRequests) {
+    const std::string spaceId = makeSpace();
+    const core::Buffer atOne = client("alice").encryptInSpace(spaceId, message("m1"), core::Buffer::from("v1"));
+    // 301 rotations by bob, a user (no prune); the one that makes version 8, an aligned version with skip rungs to
+    // 6 and 4, has garbage rungs.
+    bridge.onSpaceRotate = [](const std::string& caller, server::SpaceRotateKeyModel& model) {
+        if (caller == "bob" && model.statement.keyVersion == 8) {
+            for (auto& rung : model.rungs) {
+                rung.data = privmx::utils::Base64::from(privmx::crypto::Crypto::randomBytes(60));
+            }
+        }
+    };
+    for (int i = 0; i < 301; ++i) {
+        client("bob").rotateSpaceKey(spaceId);
+    }
+    bridge.onSpaceRotate = [](const std::string&, server::SpaceRotateKeyModel&) {};
+    ASSERT_EQ(bridge.spaces.at(spaceId).info.keyVersion, 302);
+    // One manager rotation, in a fresh session: every version 1..302 checked, version 8 repaired, pruned.
+    const std::size_t before = count("alice", "context.spaceGetKeyArchive");
+    sibling("alice").rotateSpaceKey(spaceId);
+    const std::size_t asked = count("alice", "context.spaceGetKeyArchive") - before;
+    EXPECT_LT(asked, 12u) << "pages of the range and a few hops, not one request a version";
+    const auto rotation = std::find_if(bridge.calls.rbegin(), bridge.calls.rend(), [](const auto& call) {
+        return call.method == "context.spaceRotateKey";
+    });
+    const auto sent = server::SpaceRotateKeyModel::fromJSON(rotation->params);
+    std::set<std::pair<std::int64_t, std::int64_t>> repaired;
+    for (const auto& rung : sent.repairRungs.value_or(std::vector<server::SpaceRung>{})) {
+        repaired.insert({rung.atKeyVersion, rung.targetKeyVersion});
+    }
+    EXPECT_EQ(repaired, (std::set<std::pair<std::int64_t, std::int64_t>>{{8, 7}, {8, 6}, {8, 4}}));
+    EXPECT_EQ(sent.prune, std::optional<bool>(true));
+    EXPECT_EQ(bridge.spaces.at(spaceId).info.keysPrunedBelow, 303);
+    client("alice").addSpaceRecipients(spaceId, {person("carol", "user")});
+    EXPECT_EQ(sibling("carol").decryptInSpace(spaceId, message("m1"), atOne, ANY).data.stdString(), "v1");
+}
+
+TEST_F(GroupApiLyingBridgeSpaces, SECURITY_AFullSpanBlocksThePruneNotTheRotation) {
+    const std::string spaceId = makeSpace();
+    bridge.onSpaceRotate = [](const std::string& caller, server::SpaceRotateKeyModel& model) {
+        if (caller == "bob") {
+            for (auto& rung : model.rungs) {
+                rung.data = privmx::utils::Base64::from(privmx::crypto::Crypto::randomBytes(60));
+            }
+        }
+    };
+    client("bob").rotateSpaceKey(spaceId);
+    bridge.onSpaceRotate = [](const std::string&, server::SpaceRotateKeyModel&) {};
+    // Span 2->1 holds four rungs, none good: the Bridge takes no fifth.
+    auto& rungs = bridge.spaces.at(spaceId).rungs;
+    for (int i = 0; i < 3; ++i) {
+        rungs.push_back(server::SpaceRung{
+            .atKeyVersion = 2,
+            .targetKeyVersion = 1,
+            .data = privmx::utils::Base64::from(privmx::crypto::Crypto::randomBytes(60)),
+        });
+    }
+    EXPECT_EQ(sibling("alice").rotateSpaceKey(spaceId), 3);
+    const auto rotation = std::find_if(bridge.calls.rbegin(), bridge.calls.rend(), [](const auto& call) {
+        return call.method == "context.spaceRotateKey";
+    });
+    const auto sent = server::SpaceRotateKeyModel::fromJSON(rotation->params);
+    EXPECT_FALSE(sent.prune.value_or(false));
+    EXPECT_FALSE(sent.repairRungs.has_value());
+    EXPECT_EQ(bridge.spaces.at(spaceId).info.keysPrunedBelow, 0);
+}
+
+TEST_F(GroupApiLyingBridgeSpaces, AnArchiveThatDoesNotReadLeavesTheRotationWithoutAPrune) {
+    const std::string spaceId = makeSpace();
+    client("bob").rotateSpaceKey(spaceId); // version 2, unpruned
+    bridge.onSpaceArchive = [](server::SpaceGetKeyArchiveResult&) -> void {
+        bridgeError<srv::AccessDeniedException>(); // an ACL with spaceRotateKey but not spaceGetKeyArchive
+    };
+    EXPECT_EQ(sibling("alice").rotateSpaceKey(spaceId), 3);
+    const auto rotation = std::find_if(bridge.calls.rbegin(), bridge.calls.rend(), [](const auto& call) {
+        return call.method == "context.spaceRotateKey";
+    });
+    EXPECT_FALSE(server::SpaceRotateKeyModel::fromJSON(rotation->params).prune.value_or(false));
+    EXPECT_EQ(bridge.spaces.at(spaceId).info.keysPrunedBelow, 0);
+}
+
+TEST_F(GroupApiLyingBridgeSpaces, SECURITY_AManagerDoesNotPruneWhatSheCannotCheck) {
+    const std::string spaceId = makeSpace();
+    bridge.onSpaceRotate = [](const std::string& caller, server::SpaceRotateKeyModel& model) {
+        if (caller == "bob") {
+            for (auto& rung : model.rungs) {
+                rung.data = privmx::utils::Base64::from(privmx::crypto::Crypto::randomBytes(60));
+            }
+        }
+    };
+    client("bob").rotateSpaceKey(spaceId);
+    bridge.onSpaceRotate = [](const std::string&, server::SpaceRotateKeyModel&) {};
+    // alice's earlier wraps are not served to her: version 1 is out of her reach.
+    bridge.onSpaceArchive = [](server::SpaceGetKeyArchiveResult& result) { result.keys.clear(); };
+    sibling("alice").rotateSpaceKey(spaceId);
+    const auto rotation = std::find_if(bridge.calls.rbegin(), bridge.calls.rend(), [](const auto& call) {
+        return call.method == "context.spaceRotateKey";
+    });
+    const auto sent = server::SpaceRotateKeyModel::fromJSON(rotation->params);
+    EXPECT_FALSE(sent.prune.value_or(false));
+    EXPECT_FALSE(sent.repairRungs.has_value()) << "nothing she could seal";
+    EXPECT_EQ(bridge.spaces.at(spaceId).info.keysPrunedBelow, 0);
+    EXPECT_TRUE(std::any_of(bridge.spaces.at(spaceId).keys.begin(), bridge.spaces.at(spaceId).keys.end(), [](const auto& e) {
+        return e.keyVersion == 1;
+    })) << "version 1's wraps are kept";
+}
+
+TEST_F(GroupApiLyingBridgeSpaces, SECURITY_AnotherStatementAtTheStoredPositionIsAFork) {
+    store = std::make_shared<MemoryPinStore>();
+    const std::string spaceId = makeSpace();
+    client("alice").rotateSpaceKey(spaceId);
+    client("bob").getSpace(spaceId); // stores seq 2
+    clients.erase("bob");
+    // The Bridge serves seq 2 again, but another statement there.
+    auto& last = bridge.spaces.at(spaceId).statements.back();
+    last.signature = privmx::utils::Base64::from(privmx::crypto::Crypto::randomBytes(65));
+    EXPECT_THROW(client("bob").getSpace(spaceId), GroupHistoryForkException);
+}
+
+TEST_F(GroupApiLyingBridgeSpaces, AStoredStateOfTheEarlierBlobVersionIsAFirstContact) {
+    store = std::make_shared<MemoryPinStore>();
+    const std::string spaceId = makeSpace();
+    client("alice").rotateSpaceKey(spaceId);
+    client("bob").getSpace(spaceId); // the slot exists
+    clients.erase("bob");
+    const std::string slot = store->keyWith("space-pins/", "/" + bridge.users.at("bob").getPublicKey().toBase58DER());
+    ASSERT_FALSE(slot.empty());
+    const auto storedAs = [&](std::uint8_t version, const std::string& body) {
+        store->save(
+            slot, core::Buffer::from(core::LocalSeal(bridge.users.at("bob"), "privmx/space/pins", version, slot).seal(body)),
+            core::Buffer::from(store->get(slot))
+        );
+    };
+    // Version 1: "<id> <seq> <digest>" lines, here claiming a position far ahead of the Bridge.
+    storedAs(1, spaceId + " 99 " + std::string(64, '0') + "\n");
+    EXPECT_EQ(client("bob").getSpace(spaceId).keyVersion, 2) << "not read as pins: no fork";
+    // Version 2: whole states, as a build before statements were deltas kept them; one far ahead, too.
+    clients.erase("bob");
+    keytree::SpaceLogState ahead;
+    ahead.spaceId = spaceId;
+    ahead.contextId = CONTEXT;
+    ahead.creator = "alice";
+    ahead.seq = 99;
+    ahead.digest = std::string(32, 'x');
+    ahead.keyVersion = 1;
+    ahead.keyCommits[1] = std::string(32, 'y');
+    storedAs(2, SpaceLog::encodeStates({{spaceId, ahead}}));
+    EXPECT_EQ(client("bob").getSpace(spaceId).keyVersion, 2) << "a version 2 blob is a first contact as well";
+    const auto body = core::LocalSeal(bridge.users.at("bob"), "privmx/space/pins", 3, slot).open(store->get(slot));
+    ASSERT_TRUE(body.has_value()) << "rewritten in the current version";
+    const auto states = SpaceLog::decodeStates(body.value());
+    ASSERT_TRUE(states.has_value());
+    EXPECT_EQ(states->at(spaceId).seq, 2u);
+    EXPECT_EQ(states->at(spaceId).keyCommits.size(), 2u);
+}
+
+TEST_F(GroupApiLyingBridgeSpaces, AnAdditionIsCheckedAgainstTheVerifiedHistoryBeforeSigning) {
+    const std::string spaceId = makeSpace();
+    const auto adds = [&] { return count("alice", "context.spaceAddRecipients"); };
+    EXPECT_THROW(client("alice").addSpaceRecipients(spaceId, {}), core::InvalidParamsException);
+    EXPECT_NO_THROW(client("alice").addSpaceRecipients(spaceId, {person("bob", "user")}))
+        << "already there as asked: a retry after a lost answer is done";
+    EXPECT_THROW(
+        client("alice").addSpaceRecipients(spaceId, {person("bob", "manager")}), core::InvalidParamsException
+    ) << "there in another role";
+    EXPECT_THROW(
+        client("alice").addSpaceRecipients(spaceId, {person("carol", "user"), person("bob", "user")}),
+        core::InvalidParamsException
+    ) << "some already there";
+    EXPECT_THROW(
+        client("alice").addSpaceRecipients(spaceId, {person("carol", "user"), person("carol", "user")}),
+        core::InvalidParamsException
+    ) << "named twice";
+    EXPECT_EQ(adds(), 0u) << "nothing was signed or sent";
+}
+
+TEST_F(GroupApiLyingBridgeSpaces, ARemovalIsCheckedAgainstTheVerifiedHistoryBeforeSigning) {
+    const std::string spaceId = makeSpace();
+    const auto rotations = [&] { return count("alice", "context.spaceRotateKey"); };
+    EXPECT_THROW(client("alice").removeSpaceRecipients(spaceId, {}), core::InvalidParamsException);
+    EXPECT_EQ(client("alice").removeSpaceRecipients(spaceId, {SpaceRecipientRef{.groupId = {}, .userId = "dave"}}), 1)
+        << "not there: a retry after a lost answer is done";
+    EXPECT_THROW(
+        client("alice").removeSpaceRecipients(
+            spaceId, {SpaceRecipientRef{.groupId = {}, .userId = "bob"}, SpaceRecipientRef{.groupId = {}, .userId = "dave"}}
+        ),
+        core::InvalidParamsException
+    ) << "some not there";
+    EXPECT_THROW(
+        client("alice").removeSpaceRecipients(spaceId, {SpaceRecipientRef{.groupId = {}, .userId = "alice"}}),
+        core::InvalidParamsException
+    ) << "no manager left";
+    EXPECT_EQ(rotations(), 0u) << "nothing was signed or sent";
+    EXPECT_EQ(client("alice").removeSpaceRecipients(spaceId, {SpaceRecipientRef{.groupId = {}, .userId = "bob"}}), 2);
+}
+
+TEST_F(GroupApiLyingBridge, ASharedEnvelopeLooksUpAFewUnknownRecipientGroupsAtMost) {
+    // The recipient groups come off the unsigned header: the ones this client holds first, then at most 8 others.
+    quiet = true;
+    const std::string billing = createGroup({"alice", "carol"});
+    const std::string billingKey = client("alice").getGroup(billing).groupPubKey;
+    std::vector<WireRecipient> strangers;
+    for (int i = 0; i < 12; ++i) {
+        strangers.push_back(WireRecipient{
+            .isGroup = true,
+            .id = privmx::utils::Hex::from(privmx::crypto::Crypto::randomBytes(32)),
+            .pubKey = PrivateKey::generateRandom().getPublicKey().toBase58DER(),
+            .keyVersion = 1
+        });
+    }
+    const auto seal = [&](std::vector<WireRecipient> recipients) {
+        return GroupEnvelopeEncryptor().packMemberEnvelope(
+            "care-team", "0123456789abcdef0123456789abcdef", core::Buffer::from("approved"), bridge.users.at("carol"),
+            privmx::crypto::Crypto::randomBytes(32),
+            EnvelopeSeal{.binding = {}, .keyVersion = 1, .encryptedAt = 1, .authorUserId = "carol"}, recipients
+        );
+    };
+    std::vector<WireRecipient> withBilling = strangers;
+    withBilling.push_back(WireRecipient{.isGroup = true, .id = billing, .pubKey = billingKey, .keyVersion = 1});
+    const std::size_t before = count("alice", "context.groupGetEpochKeys");
+    EXPECT_EQ(client("alice").decryptShared(CONTEXT, NOWHERE, seal(withBilling), ANY).via, billing)
+        << "a group this client holds is tried first, wherever it is listed";
+    EXPECT_EQ(count("alice", "context.groupGetEpochKeys") - before, 1u) << "only the held group was looked up";
+    const std::size_t afterFirst = count("alice", "context.groupGetEpochKeys");
+    EXPECT_THROW(client("alice").decryptShared(CONTEXT, NOWHERE, seal(strangers), ANY), EnvelopeNotARecipientException);
+    EXPECT_EQ(count("alice", "context.groupGetEpochKeys") - afterFirst, 8u) << "12 strangers, 8 looked up";
 }

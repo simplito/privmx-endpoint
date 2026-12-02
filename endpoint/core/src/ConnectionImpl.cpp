@@ -13,6 +13,7 @@ limitations under the License.
 
 #include "privmx/endpoint/core/BigEndian.hpp"
 #include "privmx/endpoint/core/Constants.hpp"
+#include "privmx/endpoint/core/ContainerBaseApi.hpp"
 #include "privmx/endpoint/core/CoreException.hpp"
 #include "privmx/endpoint/core/EndpointUtils.hpp"
 #include "privmx/endpoint/core/EventBuilder.hpp"
@@ -90,29 +91,23 @@ void ConnectionImpl::connectOver(
     _gateway = gateway;
     _serverApi.emplace(_gateway);
     _userPrivKey = key;
-    _keyProvider = std::shared_ptr<KeyProvider>(new KeyProvider(key, std::bind(&ConnectionImpl::getUserVerifier, this))
+    if (_keyContinuity) {
+        _keyContinuity->trustOwn(key.getPublicKey().toBase58DER(), true);
+    }
+    _keyProvider = std::shared_ptr<KeyProvider>(
+        new KeyProvider(key, std::bind(&ConnectionImpl::getUserVerifier, this))
     );
     _eventMiddleware = std::shared_ptr<EventMiddleware>(
         new EventMiddleware(EventQueueImpl::getInstance(), _connectionId)
     );
     _handleManager = std::shared_ptr<HandleManager>(new HandleManager());
-    _eventMiddleware->addConnectedEventListener([&] {
-        auto event = EventBuilder::buildLibEvent<LibConnectedEvent>();
-        _eventMiddleware->emitApiEvent(event);
-    });
+    _eventMiddleware->addConnectedEventListener([this] { emitLibConnectionStateChange(true); });
     _contextProvider = std::make_shared<ContextProvider>([&](const std::string& id) {
         server::ContextGetModel model;
         model.id = id;
         return _serverApi->contextGet(model).context;
     });
-    if (_gateway->isConnected()) {
-        auto event = EventBuilder::buildLibEvent<LibConnectedEvent>();
-        _eventMiddleware->emitApiEvent(event);
-    }
-    _eventMiddleware->addDisconnectedEventListener([&] {
-        auto event = EventBuilder::buildLibEvent<LibDisconnectedEvent>();
-        _eventMiddleware->emitApiEvent(event);
-    });
+    _eventMiddleware->addDisconnectedEventListener([this] { emitLibConnectionStateChange(false); });
     _gatewayNotificationEventListener = _gateway->addNotificationEventListener(
         [&, this](const rpc::NotificationEvent& event) {
             if (event.type == "janus") {
@@ -134,6 +129,9 @@ void ConnectionImpl::connectOver(
     _gatewaySessionLostEventListener = _gateway->addSessionLostEventListener(
         [&, this]([[maybe_unused]] const rpc::SessionLostEvent& event) { _eventMiddleware->emitDisconnectedEvent(); }
     );
+    // Asked only once the listeners are registered, so a connection that completes mid-setup is
+    // reported by one path or the other instead of falling between them.
+    emitLibConnectionStateFromGateway();
     _notificationListenerId = _eventMiddleware->addNotificationEventListener(
         std::bind(&ConnectionImpl::processNotificationEvent, this, std::placeholders::_1, std::placeholders::_2)
     );
@@ -160,7 +158,11 @@ void ConnectionImpl::connectPublic(
     auto key = privmx::crypto::PrivateKey::generateRandom();
     _public = true;
     _userPrivKey = key;
-    _keyProvider = std::shared_ptr<KeyProvider>(new KeyProvider(key, std::bind(&ConnectionImpl::getUserVerifier, this))
+    if (_keyContinuity) {
+        _keyContinuity->trustOwn(key.getPublicKey().toBase58DER(), true);
+    }
+    _keyProvider = std::shared_ptr<KeyProvider>(
+        new KeyProvider(key, std::bind(&ConnectionImpl::getUserVerifier, this))
     );
     _gateway = privfs::RpcGateway::createGatewayFromEcdheConnection(key, options, solutionId);
     _serverApi.emplace(_gateway);
@@ -169,27 +171,17 @@ void ConnectionImpl::connectPublic(
         new EventMiddleware(EventQueueImpl::getInstance(), _connectionId)
     );
     _handleManager = std::shared_ptr<HandleManager>(new HandleManager());
-    _eventMiddleware->addConnectedEventListener([&] {
-        auto event = EventBuilder::buildLibEvent<LibConnectedEvent>();
-        _eventMiddleware->emitApiEvent(event);
-    });
+    _eventMiddleware->addConnectedEventListener([this] { emitLibConnectionStateChange(true); });
     _contextProvider = std::make_shared<ContextProvider>([&](const std::string& id) {
         return server::ContextInfo{.userId = "<anonymous>", .contextId = id};
     });
-    if (_gateway->isConnected()) {
-        auto event = EventBuilder::buildLibEvent<LibConnectedEvent>();
-        _eventMiddleware->emitApiEvent(event);
-    }
-    _eventMiddleware->addDisconnectedEventListener([&] {
-        auto event = EventBuilder::buildLibEvent<LibDisconnectedEvent>();
-        _eventMiddleware->emitApiEvent(event);
-    });
+    _eventMiddleware->addDisconnectedEventListener([this] { emitLibConnectionStateChange(false); });
     _gatewayNotificationEventListener = _gateway->addNotificationEventListener([&, this](
                                                                                    const rpc::NotificationEvent& event
                                                                                ) {
         _eventMiddleware->emitNotificationEvent(event.type, convertRpcNotificationEventToCoreNotificationEvent(event));
     });
-    _gatewayDisconnectedEventListener = _gateway->addConnectedEventListener(
+    _gatewayConnectedEventListener = _gateway->addConnectedEventListener(
         [&, this]([[maybe_unused]] const rpc::ConnectedEvent& event) { _eventMiddleware->emitConnectedEvent(); }
     );
     _gatewayDisconnectedEventListener = _gateway->addDisconnectedEventListener(
@@ -198,6 +190,9 @@ void ConnectionImpl::connectPublic(
     _gatewaySessionLostEventListener = _gateway->addSessionLostEventListener(
         [&, this]([[maybe_unused]] const rpc::SessionLostEvent& event) { _eventMiddleware->emitDisconnectedEvent(); }
     );
+    // Asked only once the listeners are registered, so a connection that completes mid-setup is
+    // reported by one path or the other instead of falling between them.
+    emitLibConnectionStateFromGateway();
     _notificationListenerId = _eventMiddleware->addNotificationEventListener(
         std::bind(&ConnectionImpl::processNotificationEvent, this, std::placeholders::_1, std::placeholders::_2)
     );
@@ -255,6 +250,66 @@ PagingList<UserInfo> ConnectionImpl::listContextUsers(const std::string& context
 void ConnectionImpl::setUserVerifier(std::shared_ptr<UserVerifierInterface> verifier) {
     std::unique_lock lock(_mutex);
     _userVerifier = std::make_shared<UserVerifier>(verifier);
+    _keyContinuity.reset();
+}
+
+void ConnectionImpl::useKeyContinuity() {
+    // `this` outlives the verifier's use: the connection owns it, and drops it with itself.
+    auto verifier = std::make_shared<KeyContinuityVerifier>(
+        [this](const std::string& contextId) { return getMyUserId(contextId); },
+        [this](const std::string& contextId, const std::vector<std::string>& userIds) {
+            std::map<std::string, std::string> keys;
+            for (std::size_t offset = 0; offset < userIds.size(); offset += ContainerBaseApi::BRIDGE_MAX_BATCH_SIZE) {
+                const std::vector<std::string> ids(
+                    userIds.begin() + offset,
+                    userIds.begin() + std::min(offset + ContainerBaseApi::BRIDGE_MAX_BATCH_SIZE, userIds.size())
+                );
+                for (const UserInfo& user :
+                     listContextUsers(contextId, ContainerBaseApi::pageOfIds("#userId", ids)).readItems) {
+                    keys[user.user.userId] = user.user.pubKey;
+                }
+            }
+            return keys;
+        }
+    );
+    std::unique_lock lock(_mutex);
+    verifier->trustOwn(_userPrivKey.getPublicKey().toBase58DER(), true);
+    for (const crypto::PrivateKey& previous : _previousIdentities) {
+        verifier->trustOwn(previous.getPublicKey().toBase58DER(), false);
+    }
+    _keyContinuity = verifier;
+    _userVerifier = std::make_shared<UserVerifier>(verifier);
+}
+
+void ConnectionImpl::acceptKeyChange(
+    const std::string& contextId,
+    const std::string& userId,
+    const std::string& previousPubKey,
+    const std::string& newPubKey
+) {
+    std::shared_ptr<KeyContinuityVerifier> verifier;
+    {
+        std::shared_lock lock(_mutex);
+        verifier = _keyContinuity;
+    }
+    if (!verifier) {
+        throw InvalidParamsException(
+            "key continuity is not on for this connection (useKeyContinuity): with a UserVerifier of the "
+            "application's own, a key change is accepted by what that verifier answers"
+        );
+    }
+    verifier->accept(contextId, userId, previousPubKey, newPubKey);
+}
+
+void ConnectionImpl::renewIdentity(const crypto::PrivateKey& previous) {
+    adoptPreviousIdentity(previous);
+    std::unique_lock lock(_mutex);
+    _renewsLeaves = true;
+}
+
+bool ConnectionImpl::renewsLeaves() {
+    std::shared_lock lock(_mutex);
+    return _renewsLeaves;
 }
 
 void ConnectionImpl::setPinStore(std::shared_ptr<PinStoreInterface> store) {
@@ -291,7 +346,14 @@ void ConnectionImpl::adoptPreviousIdentity(const crypto::PrivateKey& previous) {
         const std::string blob = store->load(slot).stdString();
         if (!blob.empty()) {
             body = LocalSeal(previous, LocalSeal::GROUP_PINS_LABEL, LocalSeal::GROUP_PINS_VERSION, slot).open(blob);
-            if (!body.has_value()) {
+            // An authentic blob of an earlier layout: nothing to adopt, as with no slot. Authenticated under its own
+            // version first, so a corrupted slot is not taken for one.
+            bool earlierLayout = false;
+            for (std::uint8_t version = 1; !body.has_value() && version < LocalSeal::GROUP_PINS_VERSION; ++version) {
+                earlierLayout = earlierLayout ||
+                    LocalSeal(previous, LocalSeal::GROUP_PINS_LABEL, version, slot).open(blob).has_value();
+            }
+            if (!body.has_value() && !earlierLayout) {
                 // Never ignored: a store the Bridge can write must not be able to turn adoption off by corrupting it.
                 throw LocalStateIntegrityException("the previous identity's group pins do not open");
             }
@@ -299,6 +361,9 @@ void ConnectionImpl::adoptPreviousIdentity(const crypto::PrivateKey& previous) {
     }
     // Recorded only once the slot opened (or there is none): a failed adoption leaves nothing behind.
     std::unique_lock lock(_mutex);
+    if (_keyContinuity) {
+        _keyContinuity->trustOwn(previousPub, false);
+    }
     if (std::none_of(_previousIdentities.begin(), _previousIdentities.end(), [&](const crypto::PrivateKey& k) {
             return k.getPublicKey().toBase58DER() == previousPub;
         })) {
@@ -480,4 +545,28 @@ void ConnectionImpl::processNotificationEvent(const std::string& type, const cor
             LOG_ERROR("UNRESOLVED EVENT in CPP layer: '", type, "'");
         }
     });
+}
+
+void ConnectionImpl::emitLibConnectionStateChangeUnlocked(bool connected) {
+    if (_connectedEventEmitted == connected) {
+        return;
+    }
+    _connectedEventEmitted = connected;
+    if (connected) {
+        _eventMiddleware->emitApiEvent(EventBuilder::buildLibEvent<LibConnectedEvent>());
+    } else {
+        _eventMiddleware->emitApiEvent(EventBuilder::buildLibEvent<LibDisconnectedEvent>());
+    }
+}
+
+void ConnectionImpl::emitLibConnectionStateChange(bool connected) {
+    std::lock_guard<std::mutex> lock(_connectedEventMutex);
+    emitLibConnectionStateChangeUnlocked(connected);
+}
+
+void ConnectionImpl::emitLibConnectionStateFromGateway() {
+    // The gateway state is read under the lock the listeners take, so a disconnect arriving here
+    // waits instead of being swallowed by the guard and leaving a stale libConnected behind.
+    std::lock_guard<std::mutex> lock(_connectedEventMutex);
+    emitLibConnectionStateChangeUnlocked(_gateway->isConnected());
 }
