@@ -106,7 +106,6 @@ auto UsersKeysResolver::init(
     auto addedUsersIds{core::EndpointUtils::getDifference(newUsersIds, oldUsersIds)};
 
     if (moduleCurrentKey.dataStructureVersion < 2) {
-        //force update all keys if thread keys is in older version
         _usersToAddMissingKey = _new_users;
     } else {
         for (auto new_user : _new_users) {

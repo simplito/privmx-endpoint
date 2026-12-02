@@ -97,12 +97,10 @@ public:
         std::shared_ptr<WebRTCInterface> webRtc
     ); // required before createStream and openStream
     void leaveStreamRoom(const std::string& streamRoomId);
-    // Publisher stream part
     StreamHandle createStream(const std::string& streamRoomId);
     StreamPublishResult publishStream(const StreamHandle& streamHandle);
     StreamPublishResult updateStream(const StreamHandle& streamHandle);
     void removeStream(const StreamHandle& streamHandle);
-    // Subscriber stream part
     SubscriberStreamHandle createSubscriberStream(
         const std::string& streamRoomId,
         const std::vector<StreamSubscription>& subscriptions

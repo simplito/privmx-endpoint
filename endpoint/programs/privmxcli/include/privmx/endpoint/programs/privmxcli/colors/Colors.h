@@ -38,4 +38,4 @@ void set_curpos_c(int x, int y);
 }
 #endif
 
-#endif /* _PRIVMXLIB_ENDPOINT_PRIVMXCLI_COLORS_H */
+#endif // _PRIVMXLIB_ENDPOINT_PRIVMXCLI_COLORS_H

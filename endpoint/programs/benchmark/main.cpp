@@ -65,7 +65,6 @@ int main(int argc, char** argv) {
         return -1;
     }
 
-    //form INI
     auto iniFile = std::getenv("INI_FILE_PATH");
     Poco::Util::IniFileConfiguration::Ptr reader = new Poco::Util::IniFileConfiguration(iniFile);
     const std::string userPrivKey = reader->getString("Login.user_1_privKey");
