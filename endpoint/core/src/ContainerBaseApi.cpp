@@ -47,8 +47,7 @@ ContainerBaseApi::ContainerRoster ContainerBaseApi::resolveRosterPubKeys(
 ) {
     std::vector<std::string> wanted(userIds);
     wanted.insert(wanted.end(), managerIds.begin(), managerIds.end());
-    const std::map<std::string, std::string> pubKeyByUserId =
-        _connection.getImpl()->listedPubKeys(contextId, wanted);
+    const std::map<std::string, std::string> pubKeyByUserId = _connection.getImpl()->listedPubKeys(contextId, wanted);
 
     auto resolve = [&](const std::vector<std::string>& ids) {
         std::vector<UserWithPubKey> resolved;
@@ -308,4 +307,3 @@ std::vector<server::GroupKeyEntrySet> ContainerBaseApi::buildGroupKeyEntries(
     }
     return result;
 }
-

@@ -657,8 +657,7 @@ std::unordered_map<std::string, core::GroupEpochInfo> GroupApiImpl::fetchGroupEp
         const std::vector<std::string> behind = take(
             std::vector<std::string>(
                 groupIds.begin() + offset,
-                groupIds.begin() +
-                    std::min(offset + core::ListQueryMapper::BRIDGE_MAX_BATCH_SIZE, groupIds.size())
+                groupIds.begin() + std::min(offset + core::ListQueryMapper::BRIDGE_MAX_BATCH_SIZE, groupIds.size())
             )
         );
         // Behind may be a read that lagged a concurrent one; read once more, and still behind gets no key.

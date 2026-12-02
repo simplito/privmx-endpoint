@@ -22,7 +22,7 @@ namespace endpoint {
 namespace kvdb {
 namespace server {
 
-    #define KVDB_DATA_ENTRY_EXTRA_FIELDS(F)
+#define KVDB_DATA_ENTRY_EXTRA_FIELDS(F)
 JSON_STRUCT_EXT(KvdbDataEntry, core::server::ContainerDataEntry, KVDB_DATA_ENTRY_EXTRA_FIELDS);
 
 #define KVDB_INFO_EXTRA_FIELDS(F)                                                                                      \

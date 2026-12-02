@@ -74,9 +74,7 @@ std::string BackendRequester::backendRequest(
         request_json->set("params", paramsObject);
 
         std::string requestPayload{utils::Utils::stringify(request_json)};
-        std::string requestData{
-            "POST\n/api\n" + requestPayload + "\n"
-        };
+        std::string requestData{"POST\n/api\n" + requestPayload + "\n"};
         auto timestamp = utils::Utils::getNowTimestampStr();
         std::string nonce{utils::Base64::from(crypto::Crypto::randomBytes(16))};
         std::string dataToSign{timestamp + ";" + nonce + ";" + requestData};

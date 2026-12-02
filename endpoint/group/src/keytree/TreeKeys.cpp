@@ -45,9 +45,7 @@ std::optional<privmx::crypto::PrivateKey> TreeKeys::unwrapKey(
             return std::nullopt;
         }
         return privmx::crypto::PrivateKey::fromWIF(plain.substr(label.size()));
-    } catch (...) {
-        return std::nullopt;
-    }
+    } catch (...) { return std::nullopt; }
 }
 
 std::optional<std::uint32_t> TreeKeys::positionOf(const TreeGroupState& state, const std::string& userId) {

@@ -24,11 +24,11 @@ limitations under the License.
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
-#include <set>
 #include <privmx/endpoint/core/SingletonsHolder.hpp>
 #include <privmx/rpc/Types.hpp>
 #include <privmx/utils/Logger.hpp>
 #include <privmx/utils/Utils.hpp>
+#include <set>
 
 using namespace privmx::endpoint::core;
 
@@ -258,7 +258,8 @@ std::map<std::string, std::string> ConnectionImpl::listedPubKeys(
         for (std::size_t i = 0; i < ListQueryMapper::BRIDGE_MAX_BATCH_SIZE && it != wanted.end(); ++i, ++it) {
             page.push_back(*it);
         }
-        for (const UserInfo& user : listContextUsers(contextId, ListQueryMapper::pageOfIds("#userId", page)).readItems) {
+        for (const UserInfo& user :
+             listContextUsers(contextId, ListQueryMapper::pageOfIds("#userId", page)).readItems) {
             keys.emplace(user.user.userId, user.user.pubKey);
         }
     }

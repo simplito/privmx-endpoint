@@ -443,8 +443,6 @@ core::KeyProvider::GroupPrivKeyResolver GroupKeys::resolverOver(
             return resolveGroupPrivKey(groupId, epoch, seatedRead, with);
         } catch (const GroupHistoryForkException&) {
             throw; // a rollback is not "no key": it must reach the caller as itself
-        } catch (...) {
-            return std::nullopt;
-        }
+        } catch (...) { return std::nullopt; }
     };
 }

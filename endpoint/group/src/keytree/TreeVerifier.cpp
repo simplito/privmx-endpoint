@@ -67,7 +67,8 @@ bool TreeVerifier::describes(const CommitStatement& latest, const server::GroupI
 }
 
 bool TreeVerifier::inItsContext(const server::GroupInfo& group) {
-    return group.resourceId.has_value() && TreeCommits::deriveGroupId(group.contextId, group.resourceId.value()) == group.id;
+    return group.resourceId.has_value() &&
+        TreeCommits::deriveGroupId(group.contextId, group.resourceId.value()) == group.id;
 }
 
 std::string TreeVerifier::verifiedKey(
