@@ -20,6 +20,7 @@ limitations under the License.
 
 #include <atomic>
 #include <chrono>
+#include <functional>
 #include <condition_variable>
 #include <iostream>
 #include <mutex>
@@ -27,6 +28,7 @@ limitations under the License.
 #include <thread>
 
 #include <privmx/crypto/Crypto.hpp>
+#include <privmx/crypto/ecc/PrivateKey.hpp>
 #include <privmx/crypto/utils/Base58.hpp>
 #include <privmx/utils/Utils.hpp>
 #include <privmx/endpoint/core/Connection.hpp>
@@ -5972,4 +5974,57 @@ TEST_F(GroupApiLyingBridge, ASharedEnvelopeLooksUpAFewUnknownRecipientGroupsAtMo
     const std::size_t afterFirst = count("alice", "context.groupGetEpochKeys");
     EXPECT_THROW(client("alice").decryptShared(CONTEXT, NOWHERE, seal(strangers), ANY), EnvelopeNotARecipientException);
     EXPECT_EQ(count("alice", "context.groupGetEpochKeys") - afterFirst, 8u) << "12 strangers, 8 looked up";
+}
+
+// ECDSA signatures made and verified per operation, all of it: tree commits, key entries and the group data planes.
+// Counted only where the crypto library was built with `PRIVMX_SIGNATURE_COUNTERS` (builds with tests). The bounds
+// are this branch's counts: the group data planes carry one signature each (their DIO), not three.
+TEST_F(GroupApiLyingBridge, SignaturesPerOperation) {
+    using privmx::crypto::SignatureCounters;
+    struct Cost {
+        std::uint64_t signs;
+        std::uint64_t verifies;
+        double ms;
+    };
+    const auto measure = [](const std::function<void()>& op) {
+        const std::uint64_t signs = SignatureCounters::signs.load();
+        const std::uint64_t verifies = SignatureCounters::verifies.load();
+        const auto start = std::chrono::steady_clock::now();
+        op();
+        const std::chrono::duration<double, std::milli> took = std::chrono::steady_clock::now() - start;
+        return Cost{SignatureCounters::signs.load() - signs, SignatureCounters::verifies.load() - verifies, took.count()};
+    };
+    std::string groupId;
+    client("alice"); // the client's own setup is not the operation's
+    const Cost create = measure([&] { groupId = createGroup({"alice", "bob", "carol"}); });
+    if (create.signs == 0) {
+        GTEST_SKIP() << "the crypto library counts no signatures in this build";
+    }
+    clients.erase("bob");
+    client("bob");
+    const Cost coldRead = measure([&] { client("bob").getGroup(groupId); });
+    const Cost warmRead = measure([&] { client("bob").getGroup(groupId); });
+    const Cost publicMeta = measure([&] { client("alice").updateGroupPublicMeta(groupId, core::Buffer::from("p2"), 1); });
+    const Cost privateMeta = measure([&] {
+        client("alice").updateGroupPrivateMeta(groupId, core::Buffer::from("q2"), 1);
+    });
+    const Cost rotation = measure([&] { client("alice").rotateGroupKey(groupId); });
+    for (const auto& [name, cost] : std::vector<std::pair<std::string, Cost>>{
+             {"createGroup", create},
+             {"getGroup (cold client)", coldRead},
+             {"getGroup (warm client)", warmRead},
+             {"updateGroupPublicMeta", publicMeta},
+             {"updateGroupPrivateMeta", privateMeta},
+             {"rotateGroupKey", rotation}
+         }) {
+        std::cout << "[signatures] " << name << ": " << cost.signs << " signed, " << cost.verifies << " verified, "
+                  << cost.ms << " ms" << std::endl;
+    }
+    // Before one signature per plane: 11, 12, 11, 3, 3 and 11.
+    EXPECT_LE(create.signs, 5u) << "the tree commit, its key entry and one DIO per plane";
+    EXPECT_LE(coldRead.verifies, 5u);
+    EXPECT_LE(warmRead.verifies, 4u) << "the commit and one DIO per plane";
+    EXPECT_LE(publicMeta.signs, 1u);
+    EXPECT_LE(privateMeta.signs, 1u);
+    EXPECT_LE(rotation.signs, 5u);
 }

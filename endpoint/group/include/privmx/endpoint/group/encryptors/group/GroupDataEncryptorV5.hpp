@@ -3,7 +3,7 @@
 
 #include <privmx/endpoint/core/CoreTypes.hpp>
 #include <privmx/endpoint/core/encryptors/DIO/DIOEncryptorV1.hpp>
-#include <privmx/endpoint/core/encryptors/DataEncryptorV4.hpp>
+#include <privmx/endpoint/core/encryptors/DataInnerEncryptorV4.hpp>
 #include <privmx/endpoint/core/encryptors/module/Constants.hpp>
 
 #include "privmx/endpoint/group/encryptors/group/DynamicTypes.hpp"
@@ -14,7 +14,8 @@ namespace endpoint {
 namespace group {
 
 // Three envelopes, one per plane, each checking only its own field checksums so the three stay separately
-// writable. Driven from `GroupDataSchemaMapper`: `TypedDataSchemaStrategyV5` routes one envelope under one key.
+// writable. One signature per envelope: the DIO, whose field checksums are what makes the fields authentic. The
+// encrypted fields are AES-256-CBC with HMAC-SHA256 under the epoch's key, so they also refuse anybody without it. Driven from `GroupDataSchemaMapper`: `TypedDataSchemaStrategyV5` routes one envelope under one key.
 class GroupDataEncryptorV5 {
 public:
     dynamic::EncryptedGroupRosterV5 encryptRoster(
@@ -28,7 +29,7 @@ public:
     );
     core::DataIntegrityObject getRosterDIOAndAssertIntegrity(const dynamic::EncryptedGroupRosterV5& encryptedData);
 
-    // Takes no encryption key: every field of the public plane is signed and none is encrypted. Whether the
+    // Takes no encryption key: no field of the public plane is encrypted, each is covered by the DIO's checksum. Whether the
     // entry is attested is the `publicMetaTag` check in `GroupDataSchemaMapper`, not optional for a key holder.
     dynamic::EncryptedGroupPublicMetaV5 encryptPublicMeta(
         const GroupPublicMetaToEncryptV5& data,
@@ -52,25 +53,19 @@ public:
         const dynamic::EncryptedGroupPrivateMetaV5& encryptedData
     );
 
-private:
-    // Only the roster envelope carries `internalMeta` — the module's own identity is read from nowhere else — but
-    // the round trip stays factored out, since encrypt and decrypt must agree on the encoding.
-    std::string encodeInternalMeta(
-        const core::ModuleInternalMetaV5& internalMeta,
-        const privmx::crypto::PrivateKey& authorPrivateKey,
-        const std::string& encryptionKey
-    );
+    // The roster's `internalMeta`, decrypted but not verified: authentic only once the caller has checked the
+    // roster DIO's checksum over `encoded` (`getRosterDIOAndAssertIntegrity` or the internal-meta view).
+    core::ModuleInternalMetaV5 decryptInternalMeta(const std::string& encoded, const std::string& encryptionKey);
 
-    core::ModuleInternalMetaV5 decodeInternalMeta(
-        const std::string& encoded,
-        const privmx::crypto::PublicKey& authorPublicKey,
-        const std::string& encryptionKey
-    );
+private:
+    // Only the roster envelope carries `internalMeta` — the module's own identity is read from nowhere else.
+    std::string encodeInternalMeta(const core::ModuleInternalMetaV5& internalMeta, const std::string& encryptionKey);
+    dynamic::MetaBlock decodeMetaBlock(const std::string& encoded);
 
     void assertRosterFormat(const dynamic::EncryptedGroupRosterV5& encryptedData);
     void assertPublicMetaFormat(const dynamic::EncryptedGroupPublicMetaV5& encryptedData);
     void assertPrivateMetaFormat(const dynamic::EncryptedGroupPrivateMetaV5& encryptedData);
-    core::DataEncryptorV4 _dataEncryptor;
+    core::DataInnerEncryptorV4 _innerEncryptor;
     core::DIOEncryptorV1 _DIOEncryptor;
 };
 

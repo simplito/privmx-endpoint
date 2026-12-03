@@ -127,8 +127,8 @@ public:
     // this plane is encrypted, so a bridge with a keypair of its own could otherwise re-author the envelope.
     static std::string publicMetaTag(const std::string& key, int64_t keyVersion, int64_t metaVersion);
 
-    // `HMAC(subkey, "privateMeta" | epoch | privateMetaVersion)`. This plane also sign-and-encrypts under the
-    // content key, with every field verified against the one `authorPubKey` the DIO pins.
+    // `HMAC(subkey, "privateMeta" | epoch | privateMetaVersion)`. This plane also encrypts `privateMeta` under the
+    // content key; every field is authentic through the checksums of the one DIO, signed by its `authorPubKey`.
     static std::string privateMetaTag(const std::string& key, int64_t keyVersion, int64_t metaVersion);
 
     // One subkey per tag purpose, derived from the epoch's content key, which is also the AES key for the meta
@@ -217,17 +217,27 @@ private:
         int64_t metaVersion
     );
 
-    // Both metadata planes at once. Only the private plane needs a key; the public plane's key is what attests
-    // it, and that already ran. Returns the lib object plus each plane's DIO, for the duplicate-randomId sweep.
-    std::tuple<Group, core::DataIntegrityObject, core::DataIntegrityObject> decryptMetaPlanes(
+    // Both metadata planes at once, each DIO verified once. Only the private plane needs a key; the public plane's
+    // key is what attests it. Returns the lib object plus both planes, for the attestation and the randomId sweep.
+    std::tuple<Group, DecryptedGroupPublicMetaV5, DecryptedGroupPrivateMetaV5> decryptMetaPlanes(
         const server::GroupInfo& groupInfo,
         const core::DecryptedEncKey& privateMetaKey
+    );
+    DecryptedGroupPublicMetaV5 openPublicPlane(const server::GroupInfo& groupInfo);
+    DecryptedGroupPrivateMetaV5 openPrivatePlane(const server::GroupInfo& groupInfo, const std::string& key);
+
+    // Both planes' attestation, on the meta block the plane's verified DIO covered (absent when it did not verify).
+    void assertMetaIsAttested(
+        bool publicPlane,
+        const server::GroupInfo& groupInfo,
+        const core::DecryptedEncKeyV2& key,
+        const std::optional<PriorRole>& prior,
+        const std::optional<dynamic::MetaBlock>& meta
     );
 
     // Throws GroupHistoryForkException when a counter is below its pin. Call with `_pinMutex` held.
     void assertNotBelowPins(const server::GroupInfo& groupInfo);
 
-    core::DataEncryptorV4 _dataEncryptor;
     // Own DIO encryptor, for the one envelope `GroupDataEncryptorV5` has no method for: the internal-meta view.
     core::DIOEncryptorV1 _DIOEncryptor;
     GroupDataEncryptorV5 _groupEncryptor;

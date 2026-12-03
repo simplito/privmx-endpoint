@@ -50,6 +50,7 @@ limitations under the License.
 #include <privmx/endpoint/core/UserVerifier.hpp>
 #include <privmx/endpoint/group/GroupException.hpp>
 #include <privmx/endpoint/group/VarSerializer.hpp>
+#include <privmx/endpoint/group/encryptors/group/GroupDataEncryptorV5.hpp>
 #include <privmx/endpoint/group/encryptors/group/GroupDataSchemaMapper.hpp>
 #include <Poco/JSON/Object.h>
 #include <privmx/endpoint/group/keytree/TreeCommits.hpp>
@@ -604,6 +605,245 @@ TEST_F(GroupRosterTag, TheInternalMetaViewReadsTheRosterPlane) {
         }
     );
     EXPECT_EQ(mapper.decryptInternalMeta(publicMeta, key(encKey)).secret, "");
+}
+
+// -- one signature per plane: the DIO --
+//
+// No field of a plane carries a signature of its own. Each is authentic only through the DIO's checksum over it,
+// and the DIO only if signed by the very key the envelope names as its author. Each case is one of those links cut.
+
+class GroupPlaneSignatures : public GroupRosterTag {
+protected:
+    PrivateKey other = PrivateKey::generateRandom();
+    GroupDataEncryptorV5 encryptor;
+    server::GroupInfo group = serve({"bob", "carol"}, {"alice"}, 4, 2, encKey);
+
+    // The plane as `signer` writes it, its DIO naming `claimedKey` as the creator. Deterministic but for the
+    // encrypted fields' IVs, so an envelope by another signer over the same input carries the same checksums.
+    Poco::Dynamic::Var publicPlane(const PrivateKey& signer, const PrivateKey& claimedKey) {
+        auto dio = dioFor(group, "alice", "rnd2");
+        dio.creatorPubKey = claimedKey.getPublicKey().toBase58DER();
+        return encryptor
+            .encryptPublicMeta(
+                GroupPublicMetaToEncryptV5{
+                    .publicMeta = core::Buffer::from(std::string("pub")), .dio = dio, .meta = metaBlock()
+                },
+                signer
+            )
+            .toJSON();
+    }
+    Poco::Dynamic::Var privatePlane(const PrivateKey& signer, const PrivateKey& claimedKey) {
+        auto dio = dioFor(group, "alice", "rnd3");
+        dio.creatorPubKey = claimedKey.getPublicKey().toBase58DER();
+        return encryptor
+            .encryptPrivateMeta(
+                GroupPrivateMetaToEncryptV5{
+                    .privateMeta = core::Buffer::from(std::string("priv")), .dio = dio, .meta = metaBlock()
+                },
+                signer, encKey
+            )
+            .toJSON();
+    }
+    Poco::Dynamic::Var rosterPlane(const PrivateKey& signer, const PrivateKey& claimedKey) {
+        auto dio = dioFor(group, "alice", "rnd");
+        dio.creatorPubKey = claimedKey.getPublicKey().toBase58DER();
+        return encryptor
+            .encryptRoster(
+                GroupRosterToEncryptV5{
+                    .internalMeta = core::ModuleInternalMetaV5{.secret = "s", .resourceId = "res1", .randomId = "rnd"},
+                    .dio = dio,
+                    .membership = dynamic::MembershipBlock{
+                        .rosterTag = "tag", .groupPubKey = PUB0, .keyId = "key1", .keyVersion = 2, .rosterVersion = 4
+                    }
+                },
+                signer, encKey
+            )
+            .toJSON();
+    }
+    static dynamic::MetaBlock metaBlock() {
+        return dynamic::MetaBlock{.metaTag = "tag", .keyId = "metaKey1", .keyVersion = 2, .metaVersion = 1};
+    }
+
+    // `envelope` with `fields` taken from `donor`, everything else left as it was.
+    static Poco::Dynamic::Var with(
+        const Poco::Dynamic::Var& envelope,
+        const Poco::Dynamic::Var& donor,
+        const std::vector<std::string>& fields
+    ) {
+        auto result = privmx::utils::Utils::parseJsonObject(privmx::utils::Utils::stringifyVar(envelope));
+        auto from = privmx::utils::Utils::parseJsonObject(privmx::utils::Utils::stringifyVar(donor));
+        for (const auto& field : fields) {
+            result->set(field, from->get(field));
+        }
+        return result;
+    }
+    static Poco::Dynamic::Var withValue(
+        const Poco::Dynamic::Var& envelope,
+        const std::string& field,
+        const std::string& value
+    ) {
+        auto result = privmx::utils::Utils::parseJsonObject(privmx::utils::Utils::stringifyVar(envelope));
+        result->set(field, value);
+        return result;
+    }
+    static std::string encoded(const std::string& plain) { return privmx::utils::Base64::from(plain); }
+
+    // `envelope`'s DIO, unchanged, but its signature made by `signer`: `DIOEncryptorV1` itself refuses to sign a
+    // DIO naming somebody else's key, so a forger's is assembled by hand (`1 | length | signature | DIO`).
+    static Poco::Dynamic::Var resignedDio(const Poco::Dynamic::Var& envelope, const PrivateKey& signer) {
+        auto result = privmx::utils::Utils::parseJsonObject(privmx::utils::Utils::stringifyVar(envelope));
+        const std::string packed = privmx::utils::Base64::toString(result->getValue<std::string>("dio"));
+        const std::string dio = packed.substr(2 + static_cast<uint8_t>(packed[1]));
+        const std::string signature = signer.signToCompactSignatureWithHash(dio);
+        result->set(
+            "dio",
+            encoded(std::string(1, '\x01') + std::string(1, static_cast<char>(signature.size())) + signature + dio)
+        );
+        return result;
+    }
+
+    DecryptedGroupPublicMetaV5 openPublic(const Poco::Dynamic::Var& envelope) {
+        return encryptor.extractPublicMeta(dynamic::EncryptedGroupPublicMetaV5::fromJSON(envelope));
+    }
+    DecryptedGroupPrivateMetaV5 openPrivate(const Poco::Dynamic::Var& envelope) {
+        return encryptor.decryptPrivateMeta(dynamic::EncryptedGroupPrivateMetaV5::fromJSON(envelope), encKey);
+    }
+    DecryptedGroupRosterV5 openRoster(const Poco::Dynamic::Var& envelope) {
+        return encryptor.decryptRoster(dynamic::EncryptedGroupRosterV5::fromJSON(envelope), encKey);
+    }
+};
+
+TEST_F(GroupPlaneSignatures, HonestPlanesOpenAndCarryNoFieldSignature) {
+    const auto publicMeta = openPublic(publicPlane(author, author));
+    ASSERT_FALSE(publicMeta.error != nullptr);
+    EXPECT_EQ(publicMeta.publicMeta.stdString(), "pub");
+    ASSERT_TRUE(publicMeta.meta.has_value());
+    EXPECT_EQ(publicMeta.meta->metaTag, "tag");
+    const auto privateMeta = openPrivate(privatePlane(author, author));
+    ASSERT_FALSE(privateMeta.error != nullptr);
+    EXPECT_EQ(privateMeta.privateMeta.stdString(), "priv");
+    const auto roster = openRoster(rosterPlane(author, author));
+    ASSERT_FALSE(roster.error != nullptr);
+    EXPECT_EQ(roster.internalMeta.secret, "s");
+    EXPECT_EQ(roster.membership.rosterVersion, 4);
+    // The unencrypted fields are the bare encoding of their content: no signature prefix in front of it.
+    auto envelope = privmx::utils::Utils::parseJsonObject(privmx::utils::Utils::stringifyVar(publicPlane(author, author)));
+    EXPECT_EQ(envelope->getValue<std::string>("publicMeta"), encoded("pub"));
+}
+
+TEST_F(GroupPlaneSignatures, SECURITY_APublicMetaFieldSwappedUnderTheSameDioIsRejected) {
+    const auto honest = publicPlane(author, author);
+    for (const std::string field : {"publicMeta", "meta"}) {
+        const auto opened = openPublic(withValue(honest, field, encoded(field == "meta" ? "{}" : "forged")));
+        EXPECT_TRUE(opened.error != nullptr) << field;
+        EXPECT_FALSE(opened.meta.has_value()) << field;
+    }
+    // And through the attestation, which reads only the meta block the DIO covered.
+    group.publicMeta.data = withValue(
+        honest, "meta",
+        encoded(privmx::utils::Utils::stringifyVar(
+            dynamic::MetaBlock{.metaTag = "forged", .keyId = "metaKey1", .keyVersion = 2, .metaVersion = 1}.toJSON()
+        ))
+    );
+    GroupDataSchemaMapper verifier(PrivateKey::generateRandom(), core::Connection());
+    EXPECT_THROW(verifier.assertPublicMetaIsAttested(group, key(encKey)), GroupMembershipMismatchException);
+}
+
+TEST_F(GroupPlaneSignatures, SECURITY_APrivateMetaFieldSwappedUnderTheSameDioIsRejected) {
+    const auto honest = privatePlane(author, author);
+    // Another ciphertext of the same plaintext under the same key: decrypts fine, but is not what the DIO covers.
+    const auto reencrypted = privatePlane(author, author);
+    EXPECT_TRUE(openPrivate(with(honest, reencrypted, {"privateMeta"})).error != nullptr);
+    const auto forgedMeta = openPrivate(withValue(honest, "meta", encoded("{}")));
+    EXPECT_TRUE(forgedMeta.error != nullptr);
+    EXPECT_FALSE(forgedMeta.meta.has_value());
+}
+
+TEST_F(GroupPlaneSignatures, SECURITY_ARosterFieldSwappedUnderTheSameDioIsRejected) {
+    const auto honest = rosterPlane(author, author);
+    const auto reencrypted = rosterPlane(author, author);
+    GroupDataSchemaMapper verifier(PrivateKey::generateRandom(), core::Connection());
+    const auto refused = [&](const Poco::Dynamic::Var& envelope) {
+        server::GroupInfo served = group;
+        served.data.back().data = envelope;
+        EXPECT_THROW(verifier.assertDataIntegrity(served), GroupDataIntegrityException);
+        EXPECT_TRUE(openRoster(envelope).error != nullptr);
+    };
+    refused(with(honest, reencrypted, {"internalMeta"}));
+    // The internal-meta view yields the `secret` only out of the very ciphertext the DIO covers.
+    EXPECT_EQ(verifier.decryptInternalMeta(with(honest, reencrypted, {"internalMeta"}), key(encKey)).secret, "");
+    refused(withValue(honest, "membership", encoded("{}")));
+    // The honest envelope does open, so each refusal above is the swap's doing.
+    server::GroupInfo served = group;
+    served.data.back().data = honest;
+    EXPECT_NO_THROW(verifier.assertDataIntegrity(served));
+    EXPECT_EQ(verifier.decryptInternalMeta(honest, key(encKey)).secret, "s");
+}
+
+TEST_F(GroupPlaneSignatures, SECURITY_ASwappedDioIsRejected) {
+    // A DIO the author really signed, but over another entry of the same plane: its checksums do not match.
+    const auto publicMeta = publicPlane(author, author);
+    const auto otherPublicMeta = withValue(publicMeta, "publicMeta", encoded("other"));
+    auto otherDio = encryptor.encryptPublicMeta(
+        GroupPublicMetaToEncryptV5{
+            .publicMeta = core::Buffer::from(std::string("other")), .dio = dioFor(group, "alice", "x"), .meta = metaBlock()
+        },
+        author
+    );
+    EXPECT_FALSE(openPublic(with(otherPublicMeta, otherDio.toJSON(), {"dio"})).error != nullptr) << "control";
+    EXPECT_TRUE(openPublic(with(publicMeta, otherDio.toJSON(), {"dio"})).error != nullptr);
+    EXPECT_TRUE(openPrivate(with(privatePlane(author, author), privatePlane(author, author), {"dio"})).error != nullptr);
+    const auto roster = rosterPlane(author, author);
+    EXPECT_TRUE(openRoster(with(roster, rosterPlane(author, author), {"dio"})).error != nullptr);
+    EXPECT_EQ(
+        GroupDataSchemaMapper(author, core::Connection())
+            .decryptInternalMeta(with(roster, rosterPlane(author, author), {"dio"}), key(encKey))
+            .secret,
+        ""
+    );
+    // A DIO that does not decode as one.
+    EXPECT_TRUE(openPublic(withValue(publicMeta, "dio", encoded("not a dio"))).error != nullptr);
+}
+
+TEST_F(GroupPlaneSignatures, SECURITY_ADioSignedByAnotherKeyThanTheAuthorsIsRejected) {
+    // Signed by `other` while naming the author's key: the signature does not verify under the key it names.
+    EXPECT_FALSE(openPublic(resignedDio(publicPlane(author, author), author)).error != nullptr) << "control";
+    EXPECT_TRUE(openPublic(resignedDio(publicPlane(author, author), other)).error != nullptr);
+    EXPECT_TRUE(openPrivate(resignedDio(privatePlane(author, author), other)).error != nullptr);
+    EXPECT_TRUE(openRoster(resignedDio(rosterPlane(author, author), other)).error != nullptr);
+    // Signed by `other` and naming `other`, in the author's envelope: the DIO verifies, under the wrong identity.
+    // The checksums match (same content, same IVs taken along), so only the creator check refuses it.
+    const auto publicMeta = publicPlane(author, author);
+    const auto byOther = publicPlane(other, other);
+    EXPECT_FALSE(openPublic(byOther).error != nullptr) << "control: other's own envelope opens";
+    EXPECT_TRUE(openPublic(with(publicMeta, byOther, {"dio"})).error != nullptr);
+    const auto privateByOther = privatePlane(other, other);
+    EXPECT_TRUE(openPrivate(with(privatePlane(author, author), privateByOther, {"dio", "privateMeta"})).error != nullptr
+    );
+    const auto rosterByOther = rosterPlane(other, other);
+    const auto roster = with(rosterPlane(author, author), rosterByOther, {"dio", "internalMeta"});
+    EXPECT_TRUE(openRoster(roster).error != nullptr);
+    server::GroupInfo served = group;
+    served.data.back().data = roster;
+    GroupDataSchemaMapper verifier(PrivateKey::generateRandom(), core::Connection());
+    EXPECT_THROW(verifier.assertDataIntegrity(served), GroupDataIntegrityException);
+    EXPECT_EQ(verifier.decryptInternalMeta(roster, key(encKey)).secret, "");
+}
+
+TEST_F(GroupPlaneSignatures, SECURITY_AnEncryptedFieldUnderAnotherKeyIsRejected) {
+    // The encrypted fields are authenticated (HMAC-SHA256) under the epoch's key, not merely encrypted.
+    const auto opened = encryptor.decryptPrivateMeta(
+        dynamic::EncryptedGroupPrivateMetaV5::fromJSON(privatePlane(author, author)),
+        privmx::crypto::Crypto::randomBytes(32)
+    );
+    EXPECT_TRUE(opened.error != nullptr);
+    EXPECT_TRUE(opened.meta.has_value()) << "the DIO and the meta block verified; only the content key differs";
+    EXPECT_EQ(
+        GroupDataSchemaMapper(author, core::Connection())
+            .decryptInternalMeta(rosterPlane(author, author), key(privmx::crypto::Crypto::randomBytes(32)))
+            .secret,
+        ""
+    );
 }
 
 // A read opens the head and the two metadata keys, never the other epochs': each one costs a grant-key resolution

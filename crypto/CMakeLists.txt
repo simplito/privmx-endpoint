@@ -81,6 +81,7 @@ if(PRIVMX_ENABLE_CRYPTO_OPENSSL)
 endif(PRIVMX_ENABLE_CRYPTO_OPENSSL)
 
 if(PRIVMX_ENABLE_TESTS)
+    target_compile_definitions(privmxcrypto PRIVATE PRIVMX_SIGNATURE_COUNTERS)
     include(FindGTest)
     include(GoogleTest)
     enable_testing()
