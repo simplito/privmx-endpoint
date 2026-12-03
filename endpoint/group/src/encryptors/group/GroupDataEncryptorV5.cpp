@@ -23,6 +23,23 @@ std::string GroupDataEncryptorV5::encodeInternalMeta(
 }
 
 core::ModuleInternalMetaV5 GroupDataEncryptorV5::decryptInternalMeta(
+    const dynamic::EncryptedGroupInternalMetaViewV5& view,
+    const std::string& encryptionKey
+) {
+    if (view.version != core::ModuleDataSchema::Version::VERSION_5) {
+        throw InvalidEncryptedGroupDataVersionException(std::to_string(view.version));
+    }
+    // The signed DIO, not just a signature over the field: this yields the container's `secret`, which must stay
+    // tied to the identity, context and resource the DIO commits to.
+    auto dio = _DIOEncryptor.decodeAndVerify(view.dio);
+    if (dio.creatorPubKey != view.authorPubKey ||
+        dio.fieldChecksums.at("internalMeta") != privmx::crypto::Crypto::sha256(view.internalMeta)) {
+        throw core::InvalidDataIntegrityObjectChecksumException();
+    }
+    return decryptInternalMetaField(view.internalMeta, encryptionKey);
+}
+
+core::ModuleInternalMetaV5 GroupDataEncryptorV5::decryptInternalMetaField(
     const std::string& encoded,
     const std::string& encryptionKey
 ) {
@@ -66,7 +83,7 @@ DecryptedGroupRosterV5 GroupDataEncryptorV5::decryptRoster(
         result.dio = getRosterDIOAndAssertIntegrity(encryptedData);
         result.authorPubKey = encryptedData.authorPubKey;
 
-        result.internalMeta = decryptInternalMeta(encryptedData.internalMeta, encryptionKey);
+        result.internalMeta = decryptInternalMetaField(encryptedData.internalMeta, encryptionKey);
 
         auto membershipRaw = _innerEncryptor.decode(encryptedData.membership);
         result.membership = dynamic::MembershipBlock::fromJSON(
@@ -106,7 +123,6 @@ void GroupDataEncryptorV5::assertRosterFormat(const dynamic::EncryptedGroupRoste
     }
 }
 
-// Unsigned: called only once the plane's DIO has verified the checksum over `encoded`.
 dynamic::MetaBlock GroupDataEncryptorV5::decodeMetaBlock(const std::string& encoded) {
     return dynamic::MetaBlock::fromJSON(
         privmx::utils::Utils::parseJsonObject(_innerEncryptor.decode(encoded).stdString())

@@ -49,8 +49,8 @@ class GroupDataSchemaMapper : public core::BaseModuleDataSchemaMapper {
 public:
     GroupDataSchemaMapper(const privmx::crypto::PrivateKey& userPrivKey, const core::Connection& connection);
 
-    // Takes no key: every field of the public plane is signed and none is encrypted. The content key is still
-    // what binds the entry to its epoch and version, through the `publicMetaTag` the caller puts in `data.meta`.
+    // Takes no key: no field of the public plane is encrypted, each is covered by the DIO's checksum. The content
+    // key still binds the entry to its epoch and version, through the `publicMetaTag` the caller puts in `data.meta`.
     Poco::Dynamic::Var encryptPublicMeta(const GroupPublicMetaToEncryptV5& data);
 
     Poco::Dynamic::Var encryptPrivateMeta(const GroupPrivateMetaToEncryptV5& data, const std::string& key);
@@ -71,6 +71,8 @@ public:
     void importVersionPins(const std::map<std::string, std::array<std::int64_t, 3>>& stored);
     void onPinsMoved(std::function<void(bool major)> callback) { _onPinsMoved = std::move(callback); }
 
+    // Reads the roster head's `membership` block, which carries no signature of its own: call only after
+    // `assertDataIntegrity` on the same `groupInfo`, whose DIO checksum is what makes the block authentic.
     void assertRosterIsAttested(const server::GroupInfo& groupInfo, const core::DecryptedEncKeyV2& rosterKey);
 
     // A plane's author and whoever wrapped its key must be on the attested roster, and the author must hold the
@@ -238,8 +240,6 @@ private:
     // Throws GroupHistoryForkException when a counter is below its pin. Call with `_pinMutex` held.
     void assertNotBelowPins(const server::GroupInfo& groupInfo);
 
-    // Own DIO encryptor, for the one envelope `GroupDataEncryptorV5` has no method for: the internal-meta view.
-    core::DIOEncryptorV1 _DIOEncryptor;
     GroupDataEncryptorV5 _groupEncryptor;
     // Monotone pins per group: roster, publicMeta and privateMeta version. A tag stays valid forever, so only a pin
     // refuses a genuinely tagged rollback. The counters move independently, so each is compared on its own.

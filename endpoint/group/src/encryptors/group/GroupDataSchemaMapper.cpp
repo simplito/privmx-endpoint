@@ -190,21 +190,34 @@ void GroupDataSchemaMapper::assertPublicMetaIsAttested(
     const core::DecryptedEncKeyV2& publicMetaKey,
     const std::optional<PriorRole>& prior
 ) {
-    assertMetaIsAttested(true, groupInfo, publicMetaKey, prior, openPublicPlane(groupInfo).meta);
+    std::optional<dynamic::MetaBlock> meta;
+    try {
+        auto encData = dynamic::EncryptedGroupPublicMetaV5::fromJSON(groupInfo.publicMeta.data);
+        _groupEncryptor.getPublicMetaDIOAndAssertIntegrity(encData);
+        meta = _groupEncryptor.decodeMetaBlock(encData.meta);
+    } catch (...) {}
+    assertMetaIsAttested(true, groupInfo, publicMetaKey, prior, meta);
 }
 
-// The private plane's counterpart, against its own entry, its own tag domain and its own counter. Opening it
-// verifies only the DIO and the meta block; the content key decides `privateMeta` itself, not the attestation.
+// The private plane's counterpart, against its own entry, its own tag domain and its own counter. Only the DIO
+// and the meta block are read: whether `privateMeta` itself decrypts is the read's status, not the attestation's.
 void GroupDataSchemaMapper::assertPrivateMetaIsAttested(
     const server::GroupInfo& groupInfo,
     const core::DecryptedEncKeyV2& privateMetaKey,
     const std::optional<PriorRole>& prior
 ) {
-    assertMetaIsAttested(false, groupInfo, privateMetaKey, prior, openPrivatePlane(groupInfo, privateMetaKey.key).meta);
+    std::optional<dynamic::MetaBlock> meta;
+    try {
+        auto encData = dynamic::EncryptedGroupPrivateMetaV5::fromJSON(groupInfo.privateMeta.data);
+        _groupEncryptor.getPrivateMetaDIOAndAssertIntegrity(encData);
+        meta = _groupEncryptor.decodeMetaBlock(encData.meta);
+    } catch (...) {}
+    assertMetaIsAttested(false, groupInfo, privateMetaKey, prior, meta);
 }
 
-// `keyVersion` may legitimately lag the group's current epoch, but never lead it. What keeps the other plane
-// from being served here is the domain-separated tag, plus a parse that refuses an envelope with no `publicMeta`.
+// `keyVersion` may legitimately lag the group's current epoch, but never lead it. What keeps one plane's entry
+// from being served as the other's is the domain-separated tag, plus the DIO, which carries no checksum for the
+// other plane's content field and so does not verify there.
 void GroupDataSchemaMapper::assertMetaIsAttested(
     bool publicPlane,
     const server::GroupInfo& groupInfo,
@@ -650,17 +663,9 @@ core::ModuleInternalMetaV5 GroupDataSchemaMapper::decryptInternalMeta(
     try {
         // The roster envelope: it is the only plane that carries `internalMeta`, and the only one every caller
         // of this hands over — a metadata entry has no module identity of its own to read.
-        auto encData = dynamic::EncryptedGroupInternalMetaViewV5::fromJSON(data);
-        if (encData.version != core::ModuleDataSchema::Version::VERSION_5)
-            return {};
-        // The signed DIO, not just a signature over the field: this yields the container's `secret`, which
-        // must stay tied to the identity, context and resource the DIO commits to.
-        auto dio = _DIOEncryptor.decodeAndVerify(encData.dio);
-        if (dio.creatorPubKey != encData.authorPubKey ||
-            dio.fieldChecksums.at("internalMeta") != privmx::crypto::Crypto::sha256(encData.internalMeta)) {
-            return {};
-        }
-        return _groupEncryptor.decryptInternalMeta(encData.internalMeta, encKey.key);
+        return _groupEncryptor.decryptInternalMeta(
+            dynamic::EncryptedGroupInternalMetaViewV5::fromJSON(data), encKey.key
+        );
     } catch (...) { return {}; }
 }
 

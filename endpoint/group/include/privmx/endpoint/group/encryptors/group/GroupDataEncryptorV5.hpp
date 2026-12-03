@@ -53,14 +53,21 @@ public:
         const dynamic::EncryptedGroupPrivateMetaV5& encryptedData
     );
 
-    // The roster's `internalMeta`, decrypted but not verified: authentic only once the caller has checked the
-    // roster DIO's checksum over `encoded` (`getRosterDIOAndAssertIntegrity` or the internal-meta view).
-    core::ModuleInternalMetaV5 decryptInternalMeta(const std::string& encoded, const std::string& encryptionKey);
+    // A metadata plane's `meta` field, unsigned: call only after that plane's `get*DIOAndAssertIntegrity`.
+    dynamic::MetaBlock decodeMetaBlock(const std::string& encoded);
+
+    // The roster's `internalMeta` read through the view, never without its DIO: the signature, the creator being
+    // the envelope's author, and the checksum over the ciphertext. Throws on any of them failing.
+    core::ModuleInternalMetaV5 decryptInternalMeta(
+        const dynamic::EncryptedGroupInternalMetaViewV5& view,
+        const std::string& encryptionKey
+    );
 
 private:
+    // Decrypted, not verified: only for a ciphertext whose roster DIO checksum the caller has already checked.
+    core::ModuleInternalMetaV5 decryptInternalMetaField(const std::string& encoded, const std::string& encryptionKey);
     // Only the roster envelope carries `internalMeta` — the module's own identity is read from nowhere else.
     std::string encodeInternalMeta(const core::ModuleInternalMetaV5& internalMeta, const std::string& encryptionKey);
-    dynamic::MetaBlock decodeMetaBlock(const std::string& encoded);
 
     void assertRosterFormat(const dynamic::EncryptedGroupRosterV5& encryptedData);
     void assertPublicMetaFormat(const dynamic::EncryptedGroupPublicMetaV5& encryptedData);
