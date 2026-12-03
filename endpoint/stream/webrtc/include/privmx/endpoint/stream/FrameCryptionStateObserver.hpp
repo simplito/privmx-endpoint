@@ -12,6 +12,8 @@ limitations under the License.
 #ifndef _PRIVMXLIB_ENDPOINT_STREAM_FRAMECRYPTIONSTATEOBSERVER_HPP_
 #define _PRIVMXLIB_ENDPOINT_STREAM_FRAMECRYPTIONSTATEOBSERVER_HPP_
 
+// libwebrtc headers use fixed-width integer types without including <cstdint> themselves
+#include <cstdint>
 #include <functional>
 
 #include <pmx_frame_cryptor.h>
