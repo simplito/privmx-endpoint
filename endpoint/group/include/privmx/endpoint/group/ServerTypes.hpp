@@ -297,6 +297,16 @@ JSON_STRUCT_EXT(GroupListModel, core::server::ContainerListModel, GROUP_LIST_MOD
 #define GROUP_GET_RESULT_FIELDS(F) F(group, GroupInfo)
 JSON_STRUCT(GroupGetResult, GROUP_GET_RESULT_FIELDS);
 
+#define GROUP_GET_MANY_MODEL_FIELDS(F) F(groupIds, std::vector<std::string>)
+JSON_STRUCT(GroupGetManyModel, GROUP_GET_MANY_MODEL_FIELDS);
+
+// One asked id, in the order asked. No `group`: the bridge answered that id with an error.
+#define GROUP_GET_MANY_ENTRY_FIELDS(F) F(group, std::optional<GroupInfo>)
+JSON_STRUCT(GroupGetManyEntry, GROUP_GET_MANY_ENTRY_FIELDS);
+
+#define GROUP_GET_MANY_RESULT_FIELDS(F) F(results, std::vector<GroupGetManyEntry>)
+JSON_STRUCT(GroupGetManyResult, GROUP_GET_MANY_RESULT_FIELDS);
+
 #define GROUP_LIST_RESULT_FIELDS(F)                                                                                    \
     F(groups, std::vector<GroupSummary>)                                                                               \
     F(count, int64_t)
@@ -482,10 +492,8 @@ JSON_STRUCT(SpaceIdModel, SPACE_ID_MODEL_FIELDS);
 #define SPACE_GET_RESULT_FIELDS(F) F(space, SpaceInfo)
 JSON_STRUCT(SpaceGetResult, SPACE_GET_RESULT_FIELDS);
 
-// The Space's key ladder, a page at a time by `atKeyVersion` ascending (all rungs of a version together):
-// `nextKeyVersion` is where the next page starts. `keys`: the caller's own entries (its user's and its groups') of the
-// page's versions that still have them - a manager's rotation prunes the earlier versions' entries, anyone else's
-// keeps them, since the Bridge cannot check a rung. An earlier version is read by descending the rungs.
+// The Space's key ladder, a page at a time by `atKeyVersion` ascending: `nextKeyVersion` is where the next page
+// starts. `keys`: the caller's own entries of the page's versions that still have them.
 #define SPACE_GET_KEY_ARCHIVE_MODEL_FIELDS(F)                                                                          \
     F(id, std::string)                                                                                                 \
     F(fromKeyVersion, std::optional<int64_t>)                                                                          \

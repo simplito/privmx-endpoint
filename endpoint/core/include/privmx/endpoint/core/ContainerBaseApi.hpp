@@ -63,10 +63,6 @@ struct module_has_keys<T, std::void_t<decltype(std::declval<T>().keys)>> : std::
 // preparation around a create or an update. Group grants live one layer up, in `group::GroupAwareModuleApi`.
 class ContainerBaseApi {
 public:
-    // The bridge's list calls answer at most this many items a page.
-    static constexpr std::size_t BRIDGE_MAX_BATCH_SIZE = 100;
-    // One page of the items whose `field` is one of `ids` (at most BRIDGE_MAX_BATCH_SIZE of them).
-    static PagingQuery pageOfIds(const std::string& field, const std::vector<std::string>& ids);
     ContainerBaseApi(
         const privmx::crypto::PrivateKey& userPrivKey,
         const std::shared_ptr<core::KeyProvider>& keyProvider,
@@ -78,8 +74,7 @@ public:
     virtual ~ContainerBaseApi() = default;
 
     // The groups whose route to `keyId` was wrapped at an epoch below the one `pinnedEpoch` says this client has
-    // verified for the group: content written under that key stays readable to whoever that epoch's removal locked
-    // out. An empty `pinnedEpoch` (no group module) finds none.
+    // verified: content written under that key stays readable to whoever that epoch's removal locked out.
     static std::vector<std::string> groupsBehindPins(
         const std::vector<server::GroupKeysEntry>& groupKeys,
         const std::string& keyId,
@@ -119,9 +114,8 @@ protected:
         std::vector<UserWithPubKey> managers;
     };
 
-    // A container carries its members as bare user ids, but re-wrapping its key needs a public key per member,
-    // and the Context user list is where those live. Throws if a member has left it. The listing is only the
-    // Bridge's word for these keys: wrap to them only after `assertUserKeysVerified`.
+    // A container carries bare user ids, but re-wrapping its key needs a public key per member, and the Context
+    // user list is where those live. Only the Bridge's word: wrap to them after `assertUserKeysVerified`.
     ContainerRoster resolveRosterPubKeys(
         const std::string& contextId,
         const std::vector<std::string>& userIds,
@@ -153,9 +147,8 @@ protected:
         return plan.ctx;
     }
 
-    // The same preparation for a container whose key never reaches members as a per-member entry: a group wraps
-    // its metadata key once to its own grant public key and members open it by climbing the key tree. Nothing old is
-    // re-wrapped, so only the head's key is opened: the others would cost a grant-key resolution per epoch.
+    // The same preparation for a container whose key never reaches members as a per-member entry: a group wraps its
+    // metadata key once to its own grant public key. Only the head's key is opened; older ones would cost a descent.
     template<typename TContainer, typename TEntry>
     ContainerUpdateContext prepareContainerUpdateWithoutKeyEntries(
         const TContainer& container,
@@ -230,14 +223,12 @@ protected:
         const std::string& containerSecret
     );
 
-    // Whether a stale key is a reason to *refuse* a write. A container whose policy reads `forwardSecrecy: "no"`
-    // opted out and the bridge accepts the write, so nothing here may stop it. Re-keying is a separate question:
-    // `isRekeyNeeded` stays true either way, because moving off a superseded epoch is worth doing unasked.
+    // Whether a stale key is a reason to refuse a write. A container reading `forwardSecrecy: "no"` opted out, so
+    // nothing here may stop it. `isRekeyNeeded` stays true either way: moving off a superseded epoch is worth it.
     static bool isForwardSecrecyEnforced(const Poco::Dynamic::Var& policy);
 
-    // Stale: a group the server lists in `staleGroups`, or one `groupsBehindPins` finds — the server's list alone
-    // would let it keep a removed member reading new content. Or a current key behind an unsigned (V1) entry, which
-    // `assertWriteKey` refuses to write under: a re-key is the way out for a legacy container.
+    // Stale: a group the server lists in `staleGroups`, or one `groupsBehindPins` finds (the server's list alone
+    // would keep a removed member reading); or a current key behind an unsigned V1 entry, which is never written to.
     bool isRekeyNeeded(const server::ContainerInfoBase& c) const {
         return !rekeyReason(c.keys, c.groupKeys, c.keyId, c.staleGroups).empty();
     }
@@ -350,9 +341,8 @@ ContainerBaseApi::ContainerUpdatePlan ContainerBaseApi::planContainerUpdate(
     auto containerKeys{getAndValidateModuleKeys(
         container, resourceId, onlyCurrentKey ? std::optional<std::string>(entry.keyId) : std::nullopt
     )};
-    // `entry` is the newest data entry, which a re-key leaves under the key it replaced: it is opened with that
-    // key, but the key kept on is the container's current one, or the update hands the replaced key, which a
-    // removed member holds, back the role of the current key. A group has no `keyId` of its own.
+    // `entry` is the newest data entry, which a re-key leaves under the key it replaced: it is opened with that key,
+    // but the key kept on is the container's current one, or a removed member's key would regain that role.
     auto currentKey{findEncKeyByKeyId(containerKeys, entry.keyId)};
     auto keptKey{currentKey};
     if constexpr (std::is_base_of_v<server::ContainerInfoBase, TContainer>) {
@@ -362,7 +352,7 @@ ContainerBaseApi::ContainerUpdatePlan ContainerBaseApi::planContainerUpdate(
     if constexpr (std::is_same_v<std::decay_t<decltype(entry.data)>, Poco::Dynamic::Var>) {
         secret = _moduleDataSchemaMapper->decryptInternalMeta(entry.data, currentKey).secret;
     } else {
-        // Inbox special Case
+        // An Inbox is the special case: its `data` is a typed struct, so it goes through `toJSON()` first.
         secret = _moduleDataSchemaMapper->decryptInternalMeta(entry.data.toJSON(), currentKey).secret;
     }
     auto roster{core::UsersKeysResolver::create(container, users, managers, forceGenerateNewKey, keptKey)};

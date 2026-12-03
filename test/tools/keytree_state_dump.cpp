@@ -239,7 +239,7 @@ struct Group {
 
 // `statement` signed by its committer and chained to the group's latest, plus what it describes.
 std::string signedJson(Group& group, CommitStatement statement) {
-    statement.policyHash = TreeCommits::rules(group.policy, group.creator).hash;
+    statement.policyHash = TreeCommits::parseRules(group.policy, group.creator).hash;
     if (statement.op == CommitOp::Create || statement.op == CommitOp::Policy) {
         statement.policy = group.policy;
     }

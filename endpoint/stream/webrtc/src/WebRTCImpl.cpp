@@ -66,7 +66,6 @@ std::string WebRTCImpl::createAnswerAndSetDescriptions(
                                                                           ConnectionType::Subscriber;
     auto peerConnection = _peerConnectionManager->getConnectionWithSession(streamRoomId, connectionTypeEnum)
                               ->peerConnection;
-    // Set remote description
     std::promise<bool> tmp = std::promise<bool>();
     peerConnection->pc->SetRemoteDescription(
         sdp, type, [&]() { tmp.set_value(true); },
@@ -79,7 +78,6 @@ std::string WebRTCImpl::createAnswerAndSetDescriptions(
     if (tmp.get_future().wait_for(std::chrono::seconds(5)) == std::future_status::timeout) {
         throw stream::WebRTCException("SetRemoteDescriptionFailed");
     }
-    // Create answer
     std::promise<std::string> answer_spd = std::promise<std::string>();
     _bootstrapDataChannel = peerConnection->pc->CreateDataChannel(
         "JanusDataChannel", new libwebrtc::RTCDataChannelInit()
@@ -171,7 +169,6 @@ void WebRTCImpl::updateKeys(const std::string& streamRoomId, const std::vector<K
         peerConnection_s->keys = keyStore;
         peerConnection_p->keys = keyStore;
         LOG_DEBUG("STREAMS:WebRTC ", "updateKeys _peerConnectionObserver->UpdateCurrentKeys");
-        // update input data keys
         if (peerConnection_p->observer)
             peerConnection_p->observer->UpdateCurrentKeys(peerConnection_p->keys);
         if (peerConnection_s->observer)
@@ -181,7 +178,6 @@ void WebRTCImpl::updateKeys(const std::string& streamRoomId, const std::vector<K
     {
         std::unique_lock<std::shared_mutex> lock1(peerConnection_p->trackMutex);
         std::unique_lock<std::shared_mutex> lock2(peerConnection_s->trackMutex);
-        // update out data keys
         std::for_each(peerConnection_p->audioTracks.begin(), peerConnection_p->audioTracks.end(), [&](const auto& p) {
             p.second.frameCryptor->setKeyStore(peerConnection_p->keys);
         });

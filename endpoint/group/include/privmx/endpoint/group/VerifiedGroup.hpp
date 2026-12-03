@@ -21,6 +21,7 @@ limitations under the License.
 
 #include <privmx/endpoint/core/Connection.hpp>
 
+#include "privmx/endpoint/group/GroupReader.hpp"
 #include "privmx/endpoint/group/ServerApi.hpp"
 #include "privmx/endpoint/group/ServerTypes.hpp"
 #include "privmx/endpoint/group/keytree/TreeVerifier.hpp"
@@ -59,13 +60,9 @@ public:
     );
 
     // The one reader of VerifiedGroup: reads the group (`model`) and checks the served tree against the commit
-    // statements before any key from it is used (TreeVerifier). Checks nothing for a group without a supported tree
-    // or a caller without a seat: there is nothing it could climb, and the callers refuse both. Any failure is
-    // re-read once and checked again: a torn read, or a concurrent read having pinned a newer state, passes the
-    // second time. `afterVerify` runs once the answer is in, whatever the check then does (it saves the pins the
-    // check moved).
+    // statements before any key from it is used. Any failure is re-read once and checked again.
     static GroupRead read(
-        ServerApi& serverApi,
+        GroupReader& reader,
         keytree::TreeVerifier& treeVerifier,
         const core::Connection& connection,
         const server::GroupGetModel& model,

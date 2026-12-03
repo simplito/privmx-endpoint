@@ -9,8 +9,6 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-#include <Poco/JSON/Array.h>
-#include <Poco/JSON/Object.h>
 #include <algorithm>
 #include <privmx/utils/Utils.hpp>
 #include <set>
@@ -47,21 +45,9 @@ ContainerBaseApi::ContainerRoster ContainerBaseApi::resolveRosterPubKeys(
     const std::vector<std::string>& userIds,
     const std::vector<std::string>& managerIds
 ) {
-    std::set<std::string> wanted(userIds.begin(), userIds.end());
-    wanted.insert(managerIds.begin(), managerIds.end());
-
-    std::unordered_map<std::string, std::string> pubKeyByUserId;
-    auto it = wanted.begin();
-    while (it != wanted.end()) {
-        std::vector<std::string> ids;
-        for (size_t i = 0; i < BRIDGE_MAX_BATCH_SIZE && it != wanted.end(); ++i, ++it) {
-            ids.push_back(*it);
-        }
-        auto page = _connection.listContextUsers(contextId, pageOfIds("#userId", ids));
-        for (const auto& userInfo : page.readItems) {
-            pubKeyByUserId.emplace(userInfo.user.userId, userInfo.user.pubKey);
-        }
-    }
+    std::vector<std::string> wanted(userIds);
+    wanted.insert(wanted.end(), managerIds.begin(), managerIds.end());
+    const std::map<std::string, std::string> pubKeyByUserId = _connection.getImpl()->listedPubKeys(contextId, wanted);
 
     auto resolve = [&](const std::vector<std::string>& ids) {
         std::vector<UserWithPubKey> resolved;
@@ -78,8 +64,8 @@ ContainerBaseApi::ContainerRoster ContainerBaseApi::resolveRosterPubKeys(
     return ContainerRoster{.users = resolve(userIds), .managers = resolve(managerIds)};
 }
 
+// As for the author of anything this client reads: the application vouches for each pair.
 void ContainerBaseApi::assertUserKeysVerified(const std::string& contextId, const std::vector<UserWithPubKey>& users) {
-    // As for the author of anything this client reads: the application vouches for each pair.
     _connection.getImpl()->getUserVerifier()->assertKeysVerified(contextId, users);
 }
 
@@ -121,15 +107,14 @@ std::vector<server::KeyEntrySet> ContainerBaseApi::buildRosterKeyEntries(const C
     return keyEntries;
 }
 
+// Only the container's own policy reaches a client — "default" and "inherit" resolve on the bridge, against the
+// context. Anything but an explicit opt-out is taken as enforcing, so the stricter answer is the default.
 bool ContainerBaseApi::isForwardSecrecyEnforced(const Poco::Dynamic::Var& policy) {
-    // Only the container's own policy reaches a client — "default" and "inherit" resolve on the bridge, against
-    // the context. Anything but an explicit opt-out is taken as enforcing, so the stricter answer is the default.
     return Factory::parsePolicyServerObject(policy).forwardSecrecy.value_or("default") != "no";
 }
 
-// `forwardSecrecy: "no"` is the container's opt-out, and the bridge honours it by accepting an item write under a
-// key wrapped to a superseded group epoch. Refusing it here would strand a writer who cannot re-key the container
-// itself — the write the bridge was willing to take never goes out.
+// `forwardSecrecy: "no"` is the container's opt-out, and the bridge honours it. Refusing here would strand a
+// writer who cannot re-key the container itself: a write the bridge was willing to take would never go out.
 void ContainerBaseApi::assertRekeyNotNeeded(const server::ContainerInfoBase& c) const {
     if (!isForwardSecrecyEnforced(c.policy)) {
         return;
@@ -321,23 +306,4 @@ std::vector<server::GroupKeyEntrySet> ContainerBaseApi::buildGroupKeyEntries(
         );
     }
     return result;
-}
-
-PagingQuery ContainerBaseApi::pageOfIds(const std::string& field, const std::vector<std::string>& ids) {
-    Poco::JSON::Array::Ptr idArray = new Poco::JSON::Array();
-    for (const std::string& id : ids) {
-        idArray->add(id);
-    }
-    Poco::JSON::Object::Ptr in = new Poco::JSON::Object();
-    in->set("$in", idArray);
-    Poco::JSON::Object::Ptr query = new Poco::JSON::Object();
-    query->set(field, in);
-    return PagingQuery{
-        .skip = 0,
-        .limit = static_cast<int64_t>(ids.size()),
-        .sortOrder = "asc",
-        .lastId = std::nullopt,
-        .sortBy = std::nullopt,
-        .queryAsJson = privmx::utils::Utils::stringify(query)
-    };
 }

@@ -29,11 +29,11 @@ using Pin = TreeVerifier::Pin;
 using PinSet = TreeVerifier::PinSet;
 using Planes = PinBlob::Planes;
 
-std::uint64_t PinBlob::counter(std::int64_t value) {
+std::uint64_t PinBlob::toWireCounter(std::int64_t value) {
     return value < 0 ? 0 : static_cast<std::uint64_t>(value);
 }
 
-std::int64_t PinBlob::signedCounter(std::uint64_t value) {
+std::int64_t PinBlob::fromWireCounter(std::uint64_t value) {
     if (value > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())) {
         throw std::out_of_range("counter");
     }
@@ -47,7 +47,7 @@ void PinBlob::putSet(std::string& out, const std::set<std::string>& values) {
     }
 }
 
-std::string PinBlob::record(const std::string& groupId, const Pin& pin, const Planes& planes, bool full) {
+std::string PinBlob::encodeRecord(const std::string& groupId, const Pin& pin, const Planes& planes, bool full) {
     std::string out;
     be::putLp(out, groupId);
     be::putLp(out, pin.contextId);
@@ -68,7 +68,7 @@ std::string PinBlob::record(const std::string& groupId, const Pin& pin, const Pl
     be::putU64(out, pin.refusedSeq);
     be::putU64(out, pin.seenAt);
     for (const std::int64_t value : planes) {
-        be::putU64(out, counter(value));
+        be::putU64(out, toWireCounter(value));
     }
     be::putU8(out, full ? ROSTER | NODES : 0);
     if (full) {
@@ -92,7 +92,7 @@ std::set<std::string> PinBlob::readSet(be::Reader& in) {
     return values;
 }
 
-const Pin* PinBlob::find(const std::map<std::string, Pin>& pins, const std::string& groupId) {
+const Pin* PinBlob::findPin(const std::map<std::string, Pin>& pins, const std::string& groupId) {
     const auto it = pins.find(groupId);
     return it == pins.end() ? nullptr : &it->second;
 }
@@ -124,12 +124,12 @@ std::string PinBlob::encode(const PinSet& pins) {
     std::size_t total = 4;
     const Pin none;
     for (const std::string& groupId : groups) {
-        const Pin* pin = find(pins.tree, groupId);
+        const Pin* pin = findPin(pins.tree, groupId);
         const Pin& value = pin != nullptr ? *pin : none;
         Entry entry;
-        entry.compact = record(groupId, value, planesOf(pins, groupId), false);
+        entry.compact = encodeRecord(groupId, value, planesOf(pins, groupId), false);
         if (value.seq > 0 && value.hasRoster) {
-            entry.full = record(groupId, value, planesOf(pins, groupId), true);
+            entry.full = encodeRecord(groupId, value, planesOf(pins, groupId), true);
         }
         entry.seenAt = value.seenAt;
         total += entry.compact.size();
@@ -194,7 +194,7 @@ std::optional<PinSet> PinBlob::decode(const std::string& body) {
             pin.seenAt = in.u64();
             Planes planes{};
             for (std::int64_t& value : planes) {
-                value = signedCounter(in.u64());
+                value = fromWireCounter(in.u64());
             }
             const std::uint8_t flags = in.u8();
             if ((flags & ~(ROSTER | NODES)) != 0 || ((flags & NODES) != 0 && (flags & ROSTER) == 0)) {
@@ -273,7 +273,7 @@ PinSet PinBlob::mergeForSave(const PinSet& mine, const PinSet& stored) {
     addGroupIds(groups, stored);
     PinSet merged;
     for (const std::string& groupId : groups) {
-        Pin kept = higher(find(mine.tree, groupId), find(stored.tree, groupId));
+        Pin kept = higher(findPin(mine.tree, groupId), findPin(stored.tree, groupId));
         if (kept.seq > 0 || kept.refusedSeq > 0) {
             merged.tree.emplace(groupId, std::move(kept));
         }

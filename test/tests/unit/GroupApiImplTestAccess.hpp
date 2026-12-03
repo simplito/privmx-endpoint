@@ -82,13 +82,13 @@ struct GroupApiImplTestAccess {
     }
     // As if the call that released the group's unresolved commit ran `ms` earlier: no clock to move in a unit test.
     static void ageUnresolved(GroupApiImpl& api, const std::string& groupId, std::uint64_t ms) {
-        const auto session = api._sessions.of(groupId);
+        const auto session = api._sessions.getOrCreate(groupId);
         std::lock_guard<std::mutex> lock(session->mutex);
         session->unresolved.value().date -= ms;
     }
     // The group's session key cache, to plant a wrong key (a client bug) in it.
     static std::shared_ptr<keytree::TreeKeyCache> keyCacheOf(GroupApiImpl& api, const std::string& groupId) {
-        return api._sessions.of(groupId)->treeKeys();
+        return api._sessions.getOrCreate(groupId)->treeKeys();
     }
     static std::size_t sessionCount(GroupApiImpl& api) {
         std::size_t count = 0;

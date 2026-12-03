@@ -59,9 +59,8 @@ void CommitEngine::commitWithRetry(const std::function<void()>& attempt) {
     }
 }
 
-// A concurrent commit — most often a self-update, which every member under a blanked node runs on its own — moved
-// the generations or versions this one was planned against. Nothing about the request was wrong, so a fresh read
-// and a fresh plan are all it takes; anything else the bridge refuses is reported as it is.
+// A concurrent commit moved the generations or versions this one was planned against; a fresh read and a fresh
+// plan are all it takes. A rotation shows as a stale child generation, every other commit as a stale base one.
 bool CommitEngine::isRetryableCommitRejection(const privmx::endpoint::core::Exception& e) {
     const unsigned int code = e.getCode();
     if (code == privmx::endpoint::server::GroupRotatedAlreadyException().getCode() ||
@@ -69,8 +68,6 @@ bool CommitEngine::isRetryableCommitRejection(const privmx::endpoint::core::Exce
         return true;
     }
     if (code == privmx::endpoint::server::GroupTreeInvalidException().getCode()) {
-        // A rotation moves no node, so a self-update under it shows as its grant edge's stale child generation
-        // (the root's); every other commit sees it as a stale base generation.
         return e.getData().find("\"STALE_BASE_GENERATION\"") != std::string::npos ||
             e.getData().find("\"STALE_CHILD_GENERATION\"") != std::string::npos;
     }
@@ -102,7 +99,7 @@ std::optional<GroupRead> CommitEngine::readForCommit(
         if (refuseUnverified) {
             refuseUnverified();
         }
-        return read; // planning on it refuses it (`planOn`)
+        return read; // planning on it refuses it (`requireVerified`)
     }
     switch (settle(model.groupId, op, mayCompleteOther)) {
     case Settled::Done:
@@ -122,9 +119,8 @@ void CommitEngine::chainTo(keytree::CommitStatement& statement, const VerifiedGr
     // A clock behind the last committer's signs its date. The bridge takes a date equal to the previous one even
     // past its tolerance, so this never freezes; keep the max: the exception is equality, not "anything later".
     statement.date = std::max(statement.date, previous.date);
-    // What every reader will check, checked before this member signs it, on the verified read it was planned on
-    // (`describes` bound group.policy, group.creator and the roster to the latest statement). Without it, a mistaken
-    // app call by an honest member gives a malicious bridge a genuinely signed out-of-role statement to land.
+    // What every reader will check, checked before this member signs it: without it a mistaken app call by an
+    // honest member gives a malicious bridge a genuinely signed out-of-role statement to land.
     const std::set<std::string> users(group->users.begin(), group->users.end());
     const std::set<std::string> managers(group->managers.begin(), group->managers.end());
     if (const auto problem = keytree::TreeCommits::deltasProblem(statement, users, managers)) {
@@ -138,7 +134,7 @@ void CommitEngine::chainTo(keytree::CommitStatement& statement, const VerifiedGr
 }
 
 void CommitEngine::forgetUnresolved(const std::string& groupId, const std::string& digest) const {
-    const auto session = deps.sessions.of(groupId);
+    const auto session = deps.sessions.getOrCreate(groupId);
     std::lock_guard<std::mutex> lock(session->mutex);
     if (session->unresolved.has_value() && session->unresolved->digest == digest) {
         session->unresolved.reset();
@@ -150,7 +146,7 @@ void CommitEngine::submit(
     const keytree::CommitStatement& statement,
     UnresolvedCommit commit
 ) const {
-    const auto session = deps.sessions.of(groupId);
+    const auto session = deps.sessions.getOrCreate(groupId);
     std::unique_lock<std::mutex> lock(session->commitMutex);
     commit.digest = keytree::TreeCommits::digest(statement);
     commit.seq = statement.seq;
@@ -158,9 +154,8 @@ void CommitEngine::submit(
     if (statement.seq <= deps.treeVerifier.pinnedSeq(groupId)) {
         throw StalePlan{}; // planned behind a state this client verified (or committed) since
     }
-    // Under the lock: a concurrent commit of ours may have been refused as a lost race since this was planned. That
-    // is honest concurrency, so re-planned; a plan read that still serves no statement at that seq is refused there
-    // (`chainTo`).
+    // Under the lock: a concurrent commit of ours may have been refused as a lost race since this was planned.
+    // That is honest concurrency, so re-planned.
     if (!deps.treeVerifier.maySignAt(groupId, statement.seq)) {
         throw StalePlan{};
     }
@@ -200,7 +195,7 @@ void CommitEngine::complete(const std::string& groupId, const UnresolvedCommit& 
 }
 
 Settled CommitEngine::settle(const std::string& groupId, const std::string& op, bool mayCompleteOther) const {
-    const auto session = deps.sessions.of(groupId);
+    const auto session = deps.sessions.getOrCreate(groupId);
     std::optional<UnresolvedCommit> first;
     {
         std::lock_guard<std::mutex> lock(session->mutex);
@@ -250,14 +245,12 @@ Settled CommitEngine::settle(const std::string& groupId, const std::string& op, 
             return done;
         }
         // An event op (a rotation) found landed past its window is an earlier call's: this call is a new request,
-        // planned on a fresh read (`after` changed the group). Never Done then, or the key the caller wants replaced
-        // stays current with the call returning success.
+        // Never Done then, or the key the caller wants replaced stays current with the call returning success.
         return pending.namesEndState || commitDate() < pending.date + RELEASE_WINDOW_MS ? Settled::Done :
                                                                                           Settled::Reread;
     };
-    // Landed only when a verified read pinned it, or a statement chained above it, never on what the bridge serves as
-    // the head: a served head is unverified, and `landed` cannot refuse it (its `pinCommitted` passes over a statement
-    // below the pin). Before the gate, which lets go of the entry once the pin reaches its seq.
+    // Landed only when a verified read pinned it, or a statement chained above it, never on what the bridge serves
+    // as the head: a served head is unverified, and `landed` cannot refuse it.
     if (deps.treeVerifier.pinnedDigest(groupId) == pending.digest || landedBelowPin) {
         return finish(Settled::Proceed); // it landed; only the answer was lost
     }

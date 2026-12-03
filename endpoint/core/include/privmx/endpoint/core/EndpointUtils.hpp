@@ -32,9 +32,6 @@ public:
         const std::vector<UserWithPubKey>& list2
     );
 
-    /**
-     * Returns vector of elements which do exist on the baseList and not on the subList
-     */
     static std::vector<std::string> getDifference(
         const std::vector<std::string>& baseList,
         const std::vector<std::string>& subList

@@ -111,7 +111,7 @@ protected:
     ) {
         GroupDataSchemaMapper authorMapper(author, core::Connection());
         server::GroupInfo group;
-        group.id = keytree::TreeCommits::groupId("ctx1", "res1");
+        group.id = keytree::TreeCommits::deriveGroupId("ctx1", "res1");
         group.contextId = "ctx1";
         group.resourceId = "res1";
         group.groupPubKey = PUB0;
@@ -206,7 +206,7 @@ TEST_F(GroupRosterTag, AnHonestRosterVerifies) {
 TEST_F(GroupRosterTag, SECURITY_AGroupServedInAContextItsIdDoesNotFollowFromIsRefused) {
     // A group's id is `H(contextId, resourceId)`: the context its entries were signed in counts only through it.
     auto group = serve({"bob", "carol"}, {"alice"}, 4, 2, encKey);
-    group.id = keytree::TreeCommits::groupId("ctx2", "res1");
+    group.id = keytree::TreeCommits::deriveGroupId("ctx2", "res1");
     GroupDataSchemaMapper verifier(PrivateKey::generateRandom(), core::Connection());
     EXPECT_THROW(verifier.assertDataIntegrity(group), GroupDataIntegrityException);
 }
@@ -490,7 +490,7 @@ TEST_F(GroupRosterTag, SECURITY_AMetadataEntryWrittenOffTheRosterIsRefused) {
     EXPECT_THROW(verifier.assertPublicMetaIsAttested(group, key(encKey)), GroupMembershipMismatchException);
     EXPECT_THROW(verifier.assertPrivateMetaIsAttested(group, key(encKey)), GroupMembershipMismatchException);
     PriorRole prior{
-        .rules = keytree::TreeCommits::rules(policyOf({}), "alice"),
+        .rules = keytree::TreeCommits::parseRules(policyOf({}), "alice"),
         .users = {"bob", "carol"},
         .managers = {"alice", "dave"},
         .publicMeta = group.publicMeta,

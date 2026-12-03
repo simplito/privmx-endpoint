@@ -37,10 +37,8 @@ public:
 
     void clear();
 
-    // The highest ladder floor (the era floor) seen for this group in this session: stores
-    // max(stored, seen) and returns it. A floor only ever rises on an honest bridge, so a lower one served later is
-    // the bridge's lie and is ignored; nothing is repaired or required below the returned value. Survives `clear()`:
-    // forgetting keys is no reason to forget a floor.
+    // The highest ladder floor (the era floor) seen for this group in this session: stores max(stored, seen) and
+    // returns it. A lower one served later is the bridge's lie and is ignored. Survives `clear()`.
     std::uint32_t raiseFloor(std::uint32_t seen);
 
 private:
