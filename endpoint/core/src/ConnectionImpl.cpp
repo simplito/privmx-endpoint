@@ -280,6 +280,14 @@ void ConnectionImpl::useKeyContinuity() {
             return listedPubKeys(contextId, userIds);
         }
     );
+    std::weak_ptr<KeyContinuityVerifier> weak = verifier;
+    verifier->onChange([this, weak]() {
+        if (const auto pinned = weak.lock()) {
+            saveKeyPins(pinned);
+        }
+    });
+    // Read before the verifier is in use: a slot that does not open leaves the connection as it was.
+    loadKeyPins(verifier);
     std::unique_lock lock(_mutex);
     verifier->trustOwn(_userPrivKey.getPublicKey().toBase58DER(), true);
     for (const crypto::PrivateKey& previous : _previousIdentities) {
@@ -287,6 +295,45 @@ void ConnectionImpl::useKeyContinuity() {
     }
     _keyContinuity = verifier;
     _userVerifier = std::make_shared<UserVerifier>(verifier);
+}
+
+void ConnectionImpl::loadKeyPins(const std::shared_ptr<KeyContinuityVerifier>& verifier) {
+    const std::shared_ptr<PinStoreInterface> store = getPinStore();
+    if (!store || !verifier) {
+        return;
+    }
+    const std::string slot = localStateSlot(LocalSeal::KEY_PINS, _userPrivKey.getPublicKey());
+    const std::string blob = store->load(slot).stdString();
+    if (blob.empty()) {
+        return;
+    }
+    const std::optional<std::string>
+        body = LocalSeal(_userPrivKey, LocalSeal::KEY_PINS_LABEL, LocalSeal::KEY_PINS_VERSION, slot).open(blob);
+    // Never ignored, as with the group pins: a store the Bridge can write must not turn continuity back into first use.
+    if (!body.has_value()) {
+        throw LocalStateIntegrityException("the key pins do not open");
+    }
+    try {
+        verifier->load(body.value());
+    } catch (const std::out_of_range&) { throw LocalStateIntegrityException("the key pins are malformed"); }
+}
+
+void ConnectionImpl::saveKeyPins(const std::shared_ptr<KeyContinuityVerifier>& verifier) {
+    const std::shared_ptr<PinStoreInterface> store = getPinStore();
+    if (!store) {
+        return;
+    }
+    const std::string slot = localStateSlot(LocalSeal::KEY_PINS, _userPrivKey.getPublicKey());
+    const LocalSeal seal(_userPrivKey, LocalSeal::KEY_PINS_LABEL, LocalSeal::KEY_PINS_VERSION, slot);
+    const std::string mine = verifier->save();
+    // ponytail: a store contended past LocalSeal's attempts keeps the pins in memory only until the next change.
+    if (!seal.update(*store, [&](const std::optional<std::string>& stored) {
+            return KeyContinuityVerifier::join(stored, mine);
+        })) {
+        LOG_WARN("ConnectionImpl: the key pins were not saved (the pin store kept changing)")
+        return;
+    }
+    loadKeyPins(verifier);
 }
 
 void ConnectionImpl::acceptKeyChange(
@@ -321,8 +368,14 @@ bool ConnectionImpl::renewsLeaves() {
 }
 
 void ConnectionImpl::setPinStore(std::shared_ptr<PinStoreInterface> store) {
-    std::unique_lock lock(_mutex);
-    _pinStore = store;
+    std::shared_ptr<KeyContinuityVerifier> verifier;
+    {
+        std::unique_lock lock(_mutex);
+        _pinStore = store;
+        verifier = _keyContinuity;
+    }
+    // Key continuity turned on before the store was set: what the store already knows comes in now.
+    loadKeyPins(verifier);
 }
 
 std::shared_ptr<PinStoreInterface> ConnectionImpl::getPinStore() {

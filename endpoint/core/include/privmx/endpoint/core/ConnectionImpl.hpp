@@ -147,6 +147,11 @@ private:
     // hex(SHA256(lp(url) || lp(pubKey or "") || lp(instanceId or ""))) of the Bridge this connection reached: every
     // local-state slot is named and sealed under it, so a second Bridge reached with the same key has slots of its own.
     std::string localStateScope();
+    // Key continuity's pins in the PinStore, next to the group pins. `loadKeyPins` throws LocalStateIntegrityException
+    // when the slot does not open; `saveKeyPins` joins what the store holds (another connection on the device may
+    // have pinned more) and takes the result back in.
+    void loadKeyPins(const std::shared_ptr<KeyContinuityVerifier>& verifier);
+    void saveKeyPins(const std::shared_ptr<KeyContinuityVerifier>& verifier);
     void assertServerVersion();
     std::string generateDIORandomId();
     DataIntegrityObject createDIOExt(

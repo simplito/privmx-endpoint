@@ -11,13 +11,16 @@ limitations under the License.
 
 #include "privmx/endpoint/core/KeyContinuityVerifier.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <cstddef>
 #include <optional>
 #include <set>
 #include <utility>
 
+#include "privmx/endpoint/core/BigEndian.hpp"
 #include "privmx/endpoint/core/CoreException.hpp"
+#include <privmx/utils/Logger.hpp>
 
 using namespace privmx::endpoint::core;
 
@@ -99,34 +102,41 @@ std::vector<bool> KeyContinuityVerifier::verify(const std::vector<VerificationRe
             listed[i] = user != listing->end() && user->second == item.senderPubKey;
         }
     }
-    std::lock_guard<std::mutex> lock(_mutex);
     std::vector<bool> result;
     result.reserve(request.size());
-    for (std::size_t i = 0; i < request.size(); ++i) {
-        const VerificationRequest& item = request[i];
-        if (own[i] != Own::UNDECIDED) {
-            result.push_back(own[i] == Own::YES);
-            continue;
-        }
-        std::vector<Known>& known = _keys[{item.contextId, item.senderId}];
-        if (known.empty()) {
-            // SECURITY: first use takes the Bridge's key for the user, never one pinned to another user.
-            const bool ok = listed[i] && !pinnedToAnother(item.contextId, item.senderId, item.senderPubKey);
-            if (ok) {
-                known.push_back(Known{item.senderPubKey, CURRENT});
-            } else {
-                _keys.erase({item.contextId, item.senderId});
+    bool pinned = false;
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        for (std::size_t i = 0; i < request.size(); ++i) {
+            const VerificationRequest& item = request[i];
+            if (own[i] != Own::UNDECIDED) {
+                result.push_back(own[i] == Own::YES);
+                continue;
+            }
+            std::vector<Known>& known = _keys[{item.contextId, item.senderId}];
+            if (known.empty()) {
+                // SECURITY: first use takes the Bridge's key for the user, never one pinned to another user.
+                const bool ok = listed[i] && !pinnedToAnother(item.contextId, item.senderId, item.senderPubKey);
+                if (ok) {
+                    known.push_back(Known{item.senderPubKey, CURRENT});
+                    pinned = true;
+                } else {
+                    _keys.erase({item.contextId, item.senderId});
+                }
+                result.push_back(ok);
+                continue;
+            }
+            bool ok = false;
+            for (const Known& key : known) {
+                if (key.pubKey == item.senderPubKey) {
+                    ok = key.validUntil == CURRENT || item.date <= key.validUntil;
+                }
             }
             result.push_back(ok);
-            continue;
         }
-        bool ok = false;
-        for (const Known& key : known) {
-            if (key.pubKey == item.senderPubKey) {
-                ok = key.validUntil == CURRENT || item.date <= key.validUntil;
-            }
-        }
-        result.push_back(ok);
+    }
+    if (pinned) {
+        changed();
     }
     return result;
 }
@@ -152,30 +162,151 @@ void KeyContinuityVerifier::accept(
         throw InvalidParamsException("the new key is the previous key");
     }
     const std::int64_t now = nowMs();
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        std::vector<Known>& known = _keys[{contextId, userId}];
+        for (const Known& key : known) {
+            if (key.validUntil == CURRENT && key.pubKey != previousPubKey) {
+                throw InvalidParamsException("previousPubKey is not the key this client knows the user by");
+            }
+        }
+        bool retired = false;
+        for (Known& key : known) {
+            if (key.pubKey == previousPubKey) {
+                key.validUntil = now;
+                retired = true;
+            }
+        }
+        if (!retired) {
+            known.push_back(Known{previousPubKey, now}); // a user not seen yet: both keys are the caller's word
+        }
+        bool present = false;
+        for (Known& key : known) {
+            if (key.pubKey == newPubKey) {
+                key.validUntil = CURRENT;
+                present = true;
+            }
+        }
+        if (!present) {
+            known.push_back(Known{newPubKey, CURRENT});
+        }
+    }
+    changed();
+}
+
+std::string KeyContinuityVerifier::save() {
     std::lock_guard<std::mutex> lock(_mutex);
-    std::vector<Known>& known = _keys[{contextId, userId}];
-    for (const Known& key : known) {
-        if (key.validUntil == CURRENT && key.pubKey != previousPubKey) {
-            throw InvalidParamsException("previousPubKey is not the key this client knows the user by");
+    return write(_keys);
+}
+
+void KeyContinuityVerifier::load(const std::string& body) {
+    Pins stored = parse(body);
+    std::lock_guard<std::mutex> lock(_mutex);
+    _keys = combine(std::move(stored), _keys);
+}
+
+std::string KeyContinuityVerifier::join(const std::optional<std::string>& stored, const std::string& mine) {
+    return write(combine(stored.has_value() ? parse(stored.value()) : Pins{}, parse(mine)));
+}
+
+void KeyContinuityVerifier::onChange(std::function<void()> callback) {
+    std::lock_guard<std::mutex> lock(_mutex);
+    _onChange = std::move(callback);
+}
+
+void KeyContinuityVerifier::changed() {
+    std::function<void()> callback;
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        callback = _onChange;
+    }
+    if (!callback) {
+        return;
+    }
+    try {
+        callback();
+    } catch (const std::exception& e) {
+        LOG_WARN("KeyContinuityVerifier: the key pins were not saved: ", e.what())
+    } catch (...) { LOG_WARN("KeyContinuityVerifier: the key pins were not saved") }
+}
+
+// u32 count, then per user: lp(contextId) lp(userId) u32 keys, per key: lp(pubKey) u64(validUntil + 1).
+KeyContinuityVerifier::Pins KeyContinuityVerifier::parse(const std::string& body) {
+    Pins pins;
+    bigendian::Reader reader(body);
+    const std::uint32_t users = reader.u32();
+    for (std::uint32_t i = 0; i < users; ++i) {
+        const std::string contextId = reader.lp();
+        const std::string userId = reader.lp();
+        const std::uint32_t count = reader.u32();
+        std::vector<Known>& keys = pins[{contextId, userId}];
+        for (std::uint32_t j = 0; j < count; ++j) {
+            const std::string pubKey = reader.lp();
+            const std::int64_t validUntil = static_cast<std::int64_t>(reader.u64()) - 1;
+            keys.push_back(Known{pubKey, validUntil});
         }
     }
-    bool retired = false;
-    for (Known& key : known) {
-        if (key.pubKey == previousPubKey) {
-            key.validUntil = now;
-            retired = true;
+    if (!reader.done()) {
+        throw std::out_of_range("trailing bytes after the key pins");
+    }
+    return pins;
+}
+
+std::string KeyContinuityVerifier::write(const Pins& pins) {
+    std::string out;
+    std::uint32_t users = 0;
+    std::string entries;
+    for (const auto& [user, keys] : pins) {
+        if (keys.empty()) {
+            continue;
+        }
+        ++users;
+        bigendian::putLp(entries, user.first);
+        bigendian::putLp(entries, user.second);
+        bigendian::putU32(entries, static_cast<std::uint32_t>(keys.size()));
+        for (const Known& key : keys) {
+            bigendian::putLp(entries, key.pubKey);
+            bigendian::putU64(entries, static_cast<std::uint64_t>(key.validUntil + 1));
         }
     }
-    if (!retired) {
-        known.push_back(Known{previousPubKey, now}); // a user not seen yet: both keys are the caller's word
-    }
-    for (Known& key : known) {
-        if (key.pubKey == newPubKey) {
-            key.validUntil = CURRENT;
-            return;
+    bigendian::putU32(out, users);
+    return out + entries;
+}
+
+KeyContinuityVerifier::Pins KeyContinuityVerifier::combine(Pins base, const Pins& other) {
+    // CURRENT is "no end", so the earlier end wins: a key retired on either side stays retired.
+    const auto earlier = [](std::int64_t a, std::int64_t b) {
+        return a == CURRENT ? b : b == CURRENT ? a : std::min(a, b);
+    };
+    for (const auto& [user, keys] : other) {
+        std::vector<Known>& merged = base[user];
+        const auto find = [&](const std::string& pubKey) {
+            return std::find_if(merged.begin(), merged.end(), [&](const Known& k) { return k.pubKey == pubKey; });
+        };
+        for (const Known& key : keys) {
+            const auto found = find(key.pubKey);
+            if (found != merged.end()) {
+                found->validUntil = earlier(found->validUntil, key.validUntil);
+            }
+        }
+        for (const Known& key : keys) {
+            if (key.validUntil != CURRENT && find(key.pubKey) == merged.end()) {
+                merged.push_back(key);
+            }
+        }
+        // SECURITY: a first key pinned on one side never replaces the other side's current key: two first uses that
+        // disagree keep the one already kept, and the other needs an accepted change like any new key.
+        const bool hasCurrent = std::any_of(merged.begin(), merged.end(), [](const Known& k) {
+            return k.validUntil == CURRENT;
+        });
+        for (const Known& key : keys) {
+            if (key.validUntil == CURRENT && !hasCurrent && find(key.pubKey) == merged.end()) {
+                merged.push_back(key);
+                break;
+            }
         }
     }
-    known.push_back(Known{newPubKey, CURRENT});
+    return base;
 }
 
 bool KeyContinuityVerifier::isPinned(const std::string& contextId, const std::string& userId) {
