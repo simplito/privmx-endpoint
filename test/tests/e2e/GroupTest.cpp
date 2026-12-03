@@ -60,7 +60,7 @@ TEST_F(GroupTest, getGroup) {
     EXPECT_EQ(group.privateMetaVersion, reader->getInt64("Group_1.privateMetaVersion"));
     EXPECT_EQ(group.publicMeta.stdString(), privmx::utils::Hex::toString(reader->getString("Group_1.publicMeta_inHex")));
     EXPECT_EQ(group.privateMeta.stdString(), privmx::utils::Hex::toString(reader->getString("Group_1.privateMeta_inHex")));
-    EXPECT_EQ(group.statusCode, 0);
+    EXPECT_EQ(errCode(group), 0);
     EXPECT_EQ(group.users.size(), 1);
     if (group.users.size() == 1) {
         EXPECT_EQ(group.users[0], reader->getString("Login.user_1_id"));
@@ -212,7 +212,7 @@ TEST_F(GroupTest, createGroup) {
     EXPECT_NO_THROW({
         group = groupApi->getGroup(groupId);
     });
-    EXPECT_EQ(group.statusCode, 0);
+    EXPECT_EQ(errCode(group), 0);
     EXPECT_EQ(group.contextId, reader->getString("Context_1.contextId"));
     EXPECT_EQ(group.publicMeta.stdString(), "public");
     EXPECT_EQ(group.privateMeta.stdString(), "private");
@@ -247,7 +247,7 @@ TEST_F(GroupTest, createGroup) {
     EXPECT_NO_THROW({
         group = groupApi->getGroup(groupId);
     });
-    EXPECT_EQ(group.statusCode, 0);
+    EXPECT_EQ(errCode(group), 0);
     EXPECT_EQ(group.publicMeta.stdString(), "public2");
     EXPECT_EQ(group.privateMeta.stdString(), "private2");
     EXPECT_EQ(group.publicMetaVersion, 1);
@@ -299,7 +299,7 @@ TEST_F(GroupTest, updateGroupPublicMeta_correct_data) {
     });
     group::Group group;
     EXPECT_NO_THROW({ group = groupApi->getGroup(groupId); });
-    EXPECT_EQ(group.statusCode, 0);
+    EXPECT_EQ(errCode(group), 0);
     EXPECT_EQ(group.publicMetaVersion, before.publicMetaVersion + 1);
     EXPECT_EQ(group.publicMeta.stdString(), "updated_public");
     // The whole point of the split: writing one plane leaves the other's counter and bytes untouched.
@@ -319,7 +319,7 @@ TEST_F(GroupTest, updateGroupPublicMeta_correct_data) {
         groupApi->updateGroupPublicMeta(groupId, core::Buffer::from("updated_public_2"), group.publicMetaVersion);
     });
     EXPECT_NO_THROW({ group = groupApi->getGroup(groupId); });
-    EXPECT_EQ(group.statusCode, 0);
+    EXPECT_EQ(errCode(group), 0);
     EXPECT_EQ(group.publicMetaVersion, before.publicMetaVersion + 2);
     EXPECT_EQ(group.publicMeta.stdString(), "updated_public_2");
     EXPECT_EQ(group.privateMetaVersion, before.privateMetaVersion);
@@ -354,7 +354,7 @@ TEST_F(GroupTest, metadata_written_by_a_different_manager_keeps_the_group_readab
     // user_2 wrote both metadata planes; user_1 is still the roster head's author.
     group::Group asUser2;
     EXPECT_NO_THROW({ asUser2 = groupApi->getGroup(groupId); });
-    EXPECT_EQ(asUser2.statusCode, 0);
+    EXPECT_EQ(errCode(asUser2), 0);
     EXPECT_EQ(asUser2.publicMeta.stdString(), "public2");
 
     // And the member who did not write the metadata reads it just the same.
@@ -362,7 +362,7 @@ TEST_F(GroupTest, metadata_written_by_a_different_manager_keeps_the_group_readab
     connectAs(1);
     group::Group asUser1;
     EXPECT_NO_THROW({ asUser1 = groupApi->getGroup(groupId); });
-    EXPECT_EQ(asUser1.statusCode, 0);
+    EXPECT_EQ(errCode(asUser1), 0);
     EXPECT_EQ(asUser1.privateMeta.stdString(), "private2");
     EXPECT_EQ(asUser1.publicMetaVersion, 2);
     EXPECT_EQ(asUser1.privateMetaVersion, 2);
@@ -379,7 +379,7 @@ TEST_F(GroupTest, updateGroupPrivateMeta_correct_data) {
     });
     group::Group group;
     EXPECT_NO_THROW({ group = groupApi->getGroup(groupId); });
-    EXPECT_EQ(group.statusCode, 0);
+    EXPECT_EQ(errCode(group), 0);
     EXPECT_EQ(group.privateMetaVersion, before.privateMetaVersion + 1);
     EXPECT_EQ(group.privateMeta.stdString(), "updated_private");
     EXPECT_EQ(group.publicMetaVersion, before.publicMetaVersion);
@@ -398,7 +398,7 @@ TEST_F(GroupTest, updateGroupRules_correct_data) {
 
     group::Group after;
     EXPECT_NO_THROW({ after = groupApi->getGroup(groupId); });
-    EXPECT_EQ(after.statusCode, 0);
+    EXPECT_EQ(errCode(after), 0);
     EXPECT_EQ(after.rules.changeVisibility, "members");
     EXPECT_EQ(after.rules.addMembers, "managers") << "the rest stays";
     EXPECT_EQ(after.publicMetaVersion, before.publicMetaVersion);
@@ -442,7 +442,7 @@ TEST_F(GroupTest, both_planes_at_version_three_still_verify) {
 
     group::Group group;
     EXPECT_NO_THROW({ group = groupApi->getGroup(groupId); });
-    EXPECT_EQ(group.statusCode, 0);
+    EXPECT_EQ(errCode(group), 0);
     EXPECT_EQ(group.publicMetaVersion, 3);
     EXPECT_EQ(group.privateMetaVersion, 3);
     EXPECT_EQ(group.publicMeta.stdString(), "v3");
@@ -460,7 +460,7 @@ TEST_F(GroupTest, updateGroupPublicMeta_cannot_skip_the_version_check) {
     }, core::Exception);
     group::Group after;
     EXPECT_NO_THROW({ after = groupApi->getGroup(groupId); });
-    EXPECT_EQ(after.statusCode, 0) << "a refused update must leave the group readable";
+    EXPECT_EQ(errCode(after), 0) << "a refused update must leave the group readable";
     EXPECT_EQ(after.publicMetaVersion, before.publicMetaVersion);
     EXPECT_EQ(after.privateMetaVersion, before.privateMetaVersion);
     EXPECT_EQ(after.publicMeta.stdString(), before.publicMeta.stdString());
@@ -476,7 +476,7 @@ TEST_F(GroupTest, updateGroupPrivateMeta_cannot_skip_the_version_check) {
     }, core::Exception);
     group::Group after;
     EXPECT_NO_THROW({ after = groupApi->getGroup(groupId); });
-    EXPECT_EQ(after.statusCode, 0) << "a refused update must leave the group readable";
+    EXPECT_EQ(errCode(after), 0) << "a refused update must leave the group readable";
     EXPECT_EQ(after.publicMetaVersion, before.publicMetaVersion);
     EXPECT_EQ(after.privateMetaVersion, before.privateMetaVersion);
     EXPECT_EQ(after.publicMeta.stdString(), before.publicMeta.stdString());
@@ -530,7 +530,7 @@ TEST_F(GroupTest, group_member_can_read) {
     EXPECT_NO_THROW({
         group = groupApi->getGroup(groupId);
     });
-    EXPECT_EQ(group.statusCode, 0);
+    EXPECT_EQ(errCode(group), 0);
     EXPECT_EQ(group.publicMeta.stdString(), "shared_public");
     EXPECT_EQ(group.privateMeta.stdString(), "shared_private");
     EXPECT_EQ(group.groupId, groupId);
@@ -660,9 +660,9 @@ TEST_F(GroupTest, envelope_is_bound_to_its_location_and_its_author) {
         }
     );
     ASSERT_EQ(page.size(), 2u);
-    EXPECT_EQ(page[0].statusCode, 0);
+    EXPECT_EQ(errCode(page[0]), 0);
     EXPECT_EQ(page[0].envelope.data.stdString(), "pay 100");
-    EXPECT_EQ(page[1].statusCode, static_cast<int64_t>(group::EnvelopeWrongLocationException::FULL_CODE));
+    EXPECT_EQ(errCode(page[1]), static_cast<int64_t>(group::EnvelopeWrongLocationException::FULL_CODE));
 }
 
 TEST_F(GroupTest, envelope_survives_a_key_rotation) {
@@ -900,17 +900,17 @@ TEST_F(GroupTest, getGroups_reports_each_group_on_its_own) {
     std::vector<group::GroupResult> results;
     ASSERT_NO_THROW({ results = groupApi->getGroups({first, "no-such-group", second}); });
     ASSERT_EQ(results.size(), 3u);
-    EXPECT_EQ(results[0].statusCode, 0);
+    EXPECT_EQ(errCode(results[0]), 0);
     EXPECT_EQ(results[0].group.groupId, first);
-    EXPECT_NE(results[1].statusCode, 0);
-    EXPECT_EQ(results[2].statusCode, 0);
+    EXPECT_NE(errCode(results[1]), 0);
+    EXPECT_EQ(errCode(results[2]), 0);
     EXPECT_EQ(results[2].group.groupId, second);
 
     disconnect();
     connectAs(2);
     ASSERT_NO_THROW({ results = groupApi->getGroups({first, second}); });
-    EXPECT_EQ(results[0].statusCode, 0);
-    EXPECT_NE(results[1].statusCode, 0); // user_2 is not in the second one
+    EXPECT_EQ(errCode(results[0]), 0);
+    EXPECT_NE(errCode(results[1]), 0); // user_2 is not in the second one
 }
 
 TEST_F(GroupTest, a_removal_and_a_rotation_say_which_epoch_they_made) {
@@ -1150,7 +1150,7 @@ TEST_F(GroupTest, a_role_change_is_a_statement_every_member_verifies) {
     ASSERT_NO_THROW({ groupApi->setGroupRoles(groupId, {group::GroupRoleChange{.userId = user2, .role = "manager"}}); });
     group::Group promoted;
     ASSERT_NO_THROW({ promoted = groupApi->getGroup(groupId); });
-    EXPECT_EQ(promoted.statusCode, 0);
+    EXPECT_EQ(errCode(promoted), 0);
     EXPECT_EQ(promoted.keyVersion, 1) << "a role is not a key: no epoch opens";
     EXPECT_EQ(promoted.rosterVersion, 2);
     EXPECT_NE(std::find(promoted.managers.begin(), promoted.managers.end(), user2), promoted.managers.end());
@@ -1170,7 +1170,7 @@ TEST_F(GroupTest, a_role_change_is_a_statement_every_member_verifies) {
     connectAs(2);
     group::Group asManager;
     ASSERT_NO_THROW({ asManager = groupApi->getGroup(groupId); });
-    EXPECT_EQ(asManager.statusCode, 0);
+    EXPECT_EQ(errCode(asManager), 0);
     ASSERT_NO_THROW({
         groupApi->updateGroupPublicMeta(groupId, core::Buffer::from("by the new manager"), asManager.publicMetaVersion);
     });
@@ -1181,7 +1181,7 @@ TEST_F(GroupTest, a_role_change_is_a_statement_every_member_verifies) {
     ASSERT_NO_THROW({ groupApi->setGroupRoles(groupId, {group::GroupRoleChange{.userId = user2, .role = "user"}}); });
     group::Group demoted;
     ASSERT_NO_THROW({ demoted = groupApi->getGroup(groupId); });
-    EXPECT_EQ(demoted.statusCode, 0);
+    EXPECT_EQ(errCode(demoted), 0);
     EXPECT_EQ(demoted.publicMeta.stdString(), "by the new manager");
     EXPECT_EQ(std::find(demoted.managers.begin(), demoted.managers.end(), user2), demoted.managers.end());
     // A group that has managers keeps one.
@@ -1197,7 +1197,7 @@ TEST_F(GroupTest, a_role_change_is_a_statement_every_member_verifies) {
     disconnect();
     connectAs(2);
     ASSERT_NO_THROW({ demoted = groupApi->getGroup(groupId); });
-    EXPECT_EQ(demoted.statusCode, 0);
+    EXPECT_EQ(errCode(demoted), 0);
     EXPECT_THROW(
         { groupApi->updateGroupPublicMeta(groupId, core::Buffer::from("no longer mine"), demoted.publicMetaVersion); },
         core::Exception
@@ -1240,7 +1240,7 @@ TEST_F(GroupTest, the_rules_split_adding_from_removing) {
     ASSERT_NO_THROW({ groupApi->updateGroupRules(groupId, group::GroupRulesUpdate{.removeMembers = "members"}); });
     group::Group opened;
     ASSERT_NO_THROW({ opened = groupApi->getGroup(groupId); });
-    EXPECT_EQ(opened.statusCode, 0);
+    EXPECT_EQ(errCode(opened), 0);
     EXPECT_EQ(opened.rules.addMembers, "members");
     EXPECT_EQ(opened.rules.removeMembers, "members");
 

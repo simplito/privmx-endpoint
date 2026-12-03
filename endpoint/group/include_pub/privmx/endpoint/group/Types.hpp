@@ -206,9 +206,9 @@ struct Group {
     core::Buffer privateMeta;
 
     /**
-     * status code of retrieval and verification of the Group (0 = success)
+     * Set when retrieval or verification of the Group failed, empty otherwise.
      */
-    int64_t statusCode;
+    std::optional<core::Error> error;
 
     /**
      * Version of the Group data structure and how it is encoded/encrypted
@@ -246,7 +246,7 @@ struct Group {
  * deliberately carries no roster and no per-Group state — no `users`/`managers` (they grow with membership),
  * no encrypted data, key entries, history, tree or signed statement. So there is
  * no `publicMeta`/`privateMeta` here (nothing to decrypt from), no `schemaVersion` (it is recorded inside the
- * encrypted data), and no `statusCode` (nothing was decrypted or verified, so there is no status to report).
+ * encrypted data), and no `error` (nothing was decrypted or verified, so there is no status to report).
  * Call `getGroup` for any of those.
  */
 struct GroupSummary {
@@ -422,9 +422,9 @@ struct GroupErrorDetails {
 
 /** `decryptMany` reports per item. */
 struct DecryptResult {
-    /** 0 on success; otherwise the code of the exception `decrypt` would have thrown. */
-    int64_t statusCode;
-    /** Empty unless `statusCode` is 0. */
+    /** Empty on success; otherwise the exception `decrypt` would have thrown. */
+    std::optional<core::Error> error;
+    /** Empty unless `error` is empty. */
     DecryptedEnvelope envelope;
     GroupErrorDetails details;
 };
@@ -482,9 +482,9 @@ struct DecryptedSharedEnvelope {
 
 /** `getGroups` reports per Group, the way lists do elsewhere in the Endpoint. */
 struct GroupResult {
-    /** 0 on success; otherwise the code of the exception `getGroup` would have thrown. */
-    int64_t statusCode;
-    /** Meaningful only when `statusCode` is 0. */
+    /** Empty on success; otherwise the exception `getGroup` would have thrown. */
+    std::optional<core::Error> error;
+    /** Meaningful only when `error` is empty. */
     Group group;
 };
 
@@ -719,7 +719,7 @@ struct DecryptedSpaceEnvelope {
 
 /** `decryptManyInSpace` reports per item. */
 struct SpaceDecryptResult {
-    int64_t statusCode;
+    std::optional<core::Error> error;
     DecryptedSpaceEnvelope envelope;
     GroupErrorDetails details;
 };

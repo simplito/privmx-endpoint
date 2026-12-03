@@ -1650,7 +1650,7 @@ std::vector<SpaceDecryptResult> GroupApiImpl::decryptManyInSpace(
         try {
             result.envelope = decryptInSpace(spaceId, item.location, item.envelope, item.options);
         } catch (const core::Exception& e) {
-            result.statusCode = e.getCode();
+            result.error = core::toPublicError(e);
             try {
                 const EnvelopeRouting routing = GroupEnvelopeEncryptor::peekAny(item.envelope);
                 if (e.getCode() == EnvelopeWrongKindException::FULL_CODE) {
@@ -1661,7 +1661,7 @@ std::vector<SpaceDecryptResult> GroupApiImpl::decryptManyInSpace(
                     result.details.pubKey = routing.authorPubKey;
                 }
             } catch (...) {}
-        } catch (...) { result.statusCode = ENDPOINT_CORE_EXCEPTION_CODE; }
+        } catch (...) { result.error = core::toPublicError(*core::unknownError("decrypting an envelope in a space")); }
         results.push_back(std::move(result));
     }
     return results;

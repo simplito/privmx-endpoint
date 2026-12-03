@@ -106,7 +106,7 @@ std::optional<PendingCarry> GroupOperations::narrowing(
     const PriorRole& prior,
     const std::string& self
 ) {
-    if (mapped.statusCode != 0) {
+    if (mapped.error.has_value()) {
         return std::nullopt; // nothing attested to carry
     }
     const auto keeps = [&](const std::string& userId, bool publicPlane) {

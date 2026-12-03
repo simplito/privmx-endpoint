@@ -146,10 +146,10 @@ TEST_F(GroupSpaceTest, a_read_names_the_space_the_place_and_the_author) {
         }
     );
     ASSERT_EQ(results.size(), 3u);
-    EXPECT_EQ(results[0].statusCode, 0);
+    EXPECT_EQ(errCode(results[0]), 0);
     EXPECT_EQ(results[0].envelope.data.stdString(), "x");
-    EXPECT_EQ(results[1].statusCode, static_cast<int64_t>(EnvelopeWrongLocationException::FULL_CODE));
-    EXPECT_EQ(results[2].statusCode, static_cast<int64_t>(EnvelopeWrongKindException::FULL_CODE));
+    EXPECT_EQ(errCode(results[1]), static_cast<int64_t>(EnvelopeWrongLocationException::FULL_CODE));
+    EXPECT_EQ(errCode(results[2]), static_cast<int64_t>(EnvelopeWrongKindException::FULL_CODE));
     EXPECT_EQ(results[2].details.envelopeKind, "member");
 }
 

@@ -230,7 +230,7 @@ public:
      * A narrowing of `editPublicMeta` or `editPrivateMeta` refuses that plane when its author loses the rule: this
      * call carries such a plane forward under the caller's name, and is refused before signing when the caller itself
      * would lose that plane's rule while such a plane exists. Until that carry-forward completes (it is retried by
-     * this client's next call on the Group if it fails), `getGroup` returns a non-zero `statusCode` for such a plane,
+     * this client's next call on the Group if it fails), `getGroup` returns a set `error` for such a plane,
      * also to concurrent readers; any write of the plane by a member holding its rule repairs it.
      *
      * @param groupId ID of the Group

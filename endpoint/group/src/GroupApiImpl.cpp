@@ -170,9 +170,9 @@ std::vector<GroupResult> GroupApiImpl::getGroups(const std::vector<std::string>&
         GroupResult result{};
         try {
             result.group = getGroup(groupId);
-            result.statusCode = result.group.statusCode;
-        } catch (const core::Exception& e) { result.statusCode = e.getCode(); } catch (...) {
-            result.statusCode = ENDPOINT_CORE_EXCEPTION_CODE;
+            result.error = result.group.error;
+        } catch (const core::Exception& e) { result.error = core::toPublicError(e); } catch (...) {
+            result.error = core::toPublicError(*core::unknownError("reading group " + groupId));
         }
         results.push_back(std::move(result));
     }
@@ -190,7 +190,7 @@ GroupPublicKey GroupApiImpl::getGroupPublicKey(const std::string& contextId, con
     std::optional<std::string> creator;
     try {
         const Group group = getGroup(groupId);
-        if (group.statusCode == 0 && group.contextId == contextId) {
+        if (!group.error.has_value() && group.contextId == contextId) {
             creator = group.creator;
         }
     } catch (const core::Exception& e) {
@@ -481,15 +481,15 @@ Group GroupApiImpl::getGroup(const std::string& groupId) {
     if (!attested) {
         // Outsiders seal anonymous envelopes to it: only as the latest statement vouches for it.
         result.groupPubKey.clear();
-        if (result.statusCode == 0) {
+        if (!result.error.has_value()) {
             // Planes opened under keys the resolver found, on a policy and roster nobody signed: not handed out.
-            result.statusCode = GroupDataIntegrityException().getCode();
+            result.error = core::toPublicError(GroupDataIntegrityException());
             result.publicMeta = core::Buffer();
             result.privateMeta = core::Buffer();
         }
     }
     // Writes take their key from this cache, so only an answer that passed everything may fill it.
-    if (seated && result.statusCode == 0) {
+    if (seated && !result.error.has_value()) {
         assertHeadKeyAtEpoch(group);
         // The roster with the keys, never one without the other: an author is checked against the roster of the
         // same answer the cached keys came from.
@@ -687,7 +687,7 @@ void GroupApiImpl::processNotificationEvent(const std::string& type, const core:
                 .userId = raw.author.id,
                 .authorPubKey = {},
                 .payload = {},
-                .statusCode = 0
+                .error = std::nullopt
             };
             // A failure here is reported, never thrown: the event loop has nobody to throw to, and one
             // unreadable notification must not cost the caller the readable ones behind it.
@@ -722,8 +722,8 @@ void GroupApiImpl::processNotificationEvent(const std::string& type, const core:
                 }
                 data.payload = core::Buffer::from(payload.value());
                 data.authorPubKey = decrypted.authorPubKey;
-            } catch (const core::Exception& e) { data.statusCode = e.getCode(); } catch (...) {
-                data.statusCode = ENDPOINT_CORE_EXCEPTION_CODE;
+            } catch (const core::Exception& e) { data.error = core::toPublicError(e); } catch (...) {
+                data.error = core::toPublicError(*core::unknownError("decrypting the group event"));
             }
             auto event = core::EventBuilder::buildEvent<GroupCustomEvent>(
                 "group/" + raw.id + "/" + channelName, data, notification
@@ -1328,7 +1328,7 @@ std::vector<DecryptResult> GroupApiImpl::decryptMany(
         try {
             result.envelope = decrypt(groupId, item.location, item.envelope, item.options);
         } catch (const core::Exception& e) {
-            result.statusCode = e.getCode();
+            result.error = core::toPublicError(e);
             // What the failure is about, read off the plain header: enough to name it in a warning, and
             // unauthenticated, so never shown as fact.
             try {
@@ -1342,7 +1342,7 @@ std::vector<DecryptResult> GroupApiImpl::decryptMany(
                     result.details.pubKey = routing.authorPubKey;
                 }
             } catch (...) {}
-        } catch (...) { result.statusCode = ENDPOINT_CORE_EXCEPTION_CODE; }
+        } catch (...) { result.error = core::toPublicError(*core::unknownError("decrypting an envelope")); }
         results.push_back(std::move(result));
     }
     return results;

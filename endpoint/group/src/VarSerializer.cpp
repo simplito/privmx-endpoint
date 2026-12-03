@@ -26,7 +26,7 @@ Poco::Dynamic::Var VarSerializer::serialize<group::Group>(const group::Group& va
     obj->set("rosterVersion", serialize(val.rosterVersion));
     obj->set("publicMeta", serialize(val.publicMeta));
     obj->set("privateMeta", serialize(val.privateMeta));
-    obj->set("statusCode", serialize(val.statusCode));
+    obj->set("error", serialize(val.error));
     obj->set("schemaVersion", serialize(val.schemaVersion));
     obj->set("keyVersion", serialize(val.keyVersion));
     obj->set("visibleTo", serialize(val.visibleTo));
@@ -103,7 +103,7 @@ Poco::Dynamic::Var VarSerializer::serialize<group::DecryptResult>(const group::D
     if (_options.addType) {
         obj->set("__type", "group$DecryptResult");
     }
-    obj->set("statusCode", serialize(val.statusCode));
+    obj->set("error", serialize(val.error));
     obj->set("envelope", serialize(val.envelope));
     obj->set("details", serialize(val.details));
     return obj;
@@ -294,7 +294,7 @@ Poco::Dynamic::Var VarSerializer::serialize<group::SpaceDecryptResult>(const gro
     if (_options.addType) {
         obj->set("__type", "group$SpaceDecryptResult");
     }
-    obj->set("statusCode", serialize(val.statusCode));
+    obj->set("error", serialize(val.error));
     obj->set("envelope", serialize(val.envelope));
     obj->set("details", serialize(val.details));
     return obj;
@@ -518,7 +518,7 @@ Poco::Dynamic::Var VarSerializer::serialize<group::GroupCustomEventData>(const g
     obj->set("userId", serialize(val.userId));
     obj->set("authorPubKey", serialize(val.authorPubKey));
     obj->set("payload", serialize(val.payload));
-    obj->set("statusCode", serialize(val.statusCode));
+    obj->set("error", serialize(val.error));
     return obj;
 }
 
@@ -533,7 +533,7 @@ Poco::Dynamic::Var VarSerializer::serialize<group::GroupResult>(const group::Gro
     if (_options.addType) {
         obj->set("__type", "group$GroupResult");
     }
-    obj->set("statusCode", serialize(val.statusCode));
+    obj->set("error", serialize(val.error));
     obj->set("group", serialize(val.group));
     return obj;
 }
