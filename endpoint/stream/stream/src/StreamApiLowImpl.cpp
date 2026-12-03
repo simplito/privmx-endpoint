@@ -68,17 +68,7 @@ StreamApiLowImpl::~StreamApiLowImpl() {
     _eventMiddleware->removeConnectedEventListener(_connectedListenerId);
     _eventMiddleware->removeDisconnectedEventListener(_disconnectedListenerId);
     _guardedExecutor.reset();
-    _streamRoomMap.forAll([&]([[maybe_unused]] std::string key,
-                              std::shared_ptr<privmx::endpoint::stream::StreamApiLowImpl::StreamRoomData> roomValue) {
-        {
-            std::lock_guard<std::recursive_mutex> lock(roomValue->mutex);
-            roomValue->left = true;
-            roomValue->publisherStream.reset();
-            roomValue->subscriberStream.reset();
-        }
-        roomValue->webRtc->closeAll(roomValue->streamRoomId);
-    });
-    _streamRoomMap.clear();
+    closeAllStreamRoomConnections();
     LOG_TRACE("~StreamApiLowImpl Done");
 }
 
@@ -250,6 +240,32 @@ void StreamApiLowImpl::processConnectedEvent() {
 
 void StreamApiLowImpl::processDisconnectedEvent() {
     LOG_TRACE("StreamApiLowImpl recived DisconnectedEvent");
+    closeAllStreamRoomConnections();
+}
+
+void StreamApiLowImpl::closeAllStreamRoomConnections() {
+    // closes the PeerConnections locally only - the server is not notified, so this is safe on a lost connection
+    _streamRoomMap.forAllLockSave([&]([[maybe_unused]] const std::string& streamRoomId,
+                                      const std::shared_ptr<StreamRoomData>& room) {
+        {
+            std::lock_guard<std::recursive_mutex> lock(room->mutex);
+            room->left = true;
+            if (room->publisherStream) {
+                if (room->publisherStream->streamHandle.has_value()) {
+                    _handleToRoomId.erase(room->publisherStream->streamHandle.value());
+                }
+                room->publisherStream.reset();
+            }
+            if (room->subscriberStream) {
+                if (room->subscriberStream->streamHandle.has_value()) {
+                    _handleToRoomId.erase(room->subscriberStream->streamHandle.value());
+                }
+                room->subscriberStream.reset();
+            }
+        }
+        room->webRtc->closeAll(room->streamRoomId);
+    });
+    _streamRoomMap.clear();
 }
 
 std::shared_ptr<privmx::endpoint::stream::StreamApiLowImpl::StreamRoomData> StreamApiLowImpl::createEmptyStreamRoomData(
@@ -824,6 +840,27 @@ void StreamApiLowImpl::acceptOfferOnReconfigure(const int64_t sessionId, const S
     _serverApi->streamAcceptOffer(model);
 }
 
+void StreamApiLowImpl::restartSubscriberIce(const std::string& streamRoomId) {
+    auto room = getStreamRoomData(streamRoomId);
+    if (!room->subscriberStream) {
+        throw SubscriberStreamHandleNotInitialized();
+    }
+    // the media server owns the subscriber's offer, so the restart is asked for rather than offered
+    server::StreamRestartSubscriberIceModel model;
+    model.streamRoomId = streamRoomId;
+    auto result = _serverApi->streamRestartSubscriberIce(model);
+    room->subscriberStream->sessionId = result.sessionId;
+    room->webRtc->updateSessionId(streamRoomId, result.sessionId, "subscriber");
+    if (!result.offer.has_value()) {
+        // the offer did not come with the answer, so it arrives as a reoffer event and is handled there
+        return;
+    }
+    std::string sdp = room->webRtc->createAnswerAndSetDescriptions(
+        streamRoomId, result.offer.value().sdp, result.offer.value().type, "subscriber"
+    );
+    acceptOfferOnReconfigure(result.sessionId, SdpWithTypeModel{.sdp = sdp, .type = "answer"});
+}
+
 void StreamApiLowImpl::setNewOfferOnReconfigure(const int64_t sessionId, const SdpWithTypeModel& sdp) {
     server::SessionDescription sessionDescription;
     sessionDescription.sdp = sdp.sdp;
@@ -831,7 +868,36 @@ void StreamApiLowImpl::setNewOfferOnReconfigure(const int64_t sessionId, const S
     server::StreamSetNewOfferModel model;
     model.sessionId = sessionId;
     model.offer = sessionDescription;
-    _serverApi->streamSetNewOffer(model);
+    auto result = _serverApi->streamSetNewOffer(model);
+    if (!result.answer.has_value()) {
+        return;
+    }
+    auto connection = findConnectionBySessionId(sessionId);
+    if (!connection.has_value()) {
+        LOG_ERROR("StreamApiLowImpl::setNewOfferOnReconfigure", "no connection holds session ", sessionId)
+        return;
+    }
+    auto room = getStreamRoomData(connection.value().first);
+    room->webRtc->setAnswerAndSetRemoteDescription(
+        room->streamRoomId, result.answer.value().sdp, result.answer.value().type, connection.value().second
+    );
+}
+
+std::optional<std::pair<std::string, std::string>> StreamApiLowImpl::findConnectionBySessionId(
+    const int64_t sessionId
+) {
+    std::optional<std::pair<std::string, std::string>> found;
+    _streamRoomMap.forAll([&](const std::string& streamRoomId, const std::shared_ptr<StreamRoomData>& room) {
+        if (found.has_value()) {
+            return;
+        }
+        if (room->publisherStream && room->publisherStream->sessionId == sessionId) {
+            found = std::make_pair(streamRoomId, std::string("publisher"));
+        } else if (room->subscriberStream && room->subscriberStream->sessionId == sessionId) {
+            found = std::make_pair(streamRoomId, std::string("subscriber"));
+        }
+    });
+    return found;
 }
 
 void StreamApiLowImpl::applyRoomUpdate(StreamRoomData& room, const server::StreamRoomInfo& raw) {
@@ -918,6 +984,10 @@ std::vector<stream::Key> StreamApiLowImpl::generateWebRTCKeysFromStreamRoomInfo(
         }
     );
     return webRTCKeys;
+}
+
+void StreamApiLowImpl::refreshStreamRoomKeys(const std::string& streamRoomId) {
+    applyRoomKeys(*getStreamRoomData(streamRoomId), getRawStreamRoom(streamRoomId));
 }
 
 std::unordered_map<std::string, privmx::endpoint::core::DecryptedEncKeyV2> StreamApiLowImpl::extractStreamRoomKeys(

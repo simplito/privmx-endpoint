@@ -11,8 +11,10 @@
  * no rejected input where its Thread and Store counterparts check four cases.
  */
 #include <gtest/gtest.h>
+#include <map>
 #include "BaseTest.hpp"
 #include "FalseUserVerifierInterface.hpp"
+#include "PairBindingUserVerifierInterface.hpp"
 #include <privmx/endpoint/core/Exception.hpp>
 #include <Poco/Util/IniFileConfiguration.h>
 #include <privmx/endpoint/core/EventQueueImpl.hpp>
@@ -855,4 +857,43 @@ TEST_F(KvdbTest, SECURITY_a_key_the_verifier_refuses_is_never_wrapped_to) {
     EXPECT_EQ(kvdbApi->getKvdb(withOne).version, 1);
     // Without user_2 nothing is refused.
     EXPECT_NO_THROW({ kvdbApi->updateKvdb(withBoth, users({1}), users({1}), core::Buffer::from("public"), core::Buffer::from("private"), 1, false, true); });
+}
+
+TEST_F(KvdbTest, entryUpdatedByAnotherManager_bindsTheEditorToTheirOwnKey) {
+    const std::string entryKey = "probe";
+    const std::string kvdbId = kvdbApi->createKvdb(contextId(), users({1, 2}), users({1, 2}), core::Buffer::from("public"), core::Buffer::from("private"));
+    kvdbApi->setEntry(kvdbId, entryKey, core::Buffer::from("public"), core::Buffer::from("private"), core::Buffer::from("from user_1"), 0);
+
+    disconnect();
+    connectAs(ConnectionType::User2);
+    auto verifier = std::make_shared<core::PairBindingUserVerifierInterface>(
+        std::map<std::string, std::string>{{user(1).userId, user(1).pubKey}, {user(2).userId, user(2).pubKey}}
+    );
+    connection->setUserVerifier(verifier);
+
+    kvdb::KvdbEntry created;
+    EXPECT_NO_THROW({ created = kvdbApi->getEntry(kvdbId, entryKey); });
+    EXPECT_EQ(created.statusCode, 0);
+    EXPECT_EQ(created.info.author, user(1).userId);
+    EXPECT_EQ(created.lastModifierPubKey, user(1).pubKey);
+
+    EXPECT_NO_THROW({
+        kvdbApi->setEntry(kvdbId, entryKey, core::Buffer::from("public"), core::Buffer::from("private"), core::Buffer::from("updated by user_2"), created.version);
+    });
+
+    kvdb::KvdbEntry updated;
+    EXPECT_NO_THROW({ updated = kvdbApi->getEntry(kvdbId, entryKey); });
+    // The entry keeps naming user_1 as its creator, while the signature over it is now user_2's.
+    EXPECT_EQ(updated.info.author, user(1).userId);
+    EXPECT_EQ(updated.lastModifierPubKey, user(2).pubKey);
+    EXPECT_EQ(updated.statusCode, 0);
+
+    core::PagingList<kvdb::KvdbEntry> listed;
+    EXPECT_NO_THROW({ listed = kvdbApi->listEntries(kvdbId, {.skip=0, .limit=1, .sortOrder="desc"}); });
+    ASSERT_EQ(listed.readItems.size(), 1);
+    EXPECT_EQ(listed.readItems[0].statusCode, 0);
+
+    for(const auto& one : verifier->refused) {
+        ADD_FAILURE() << "verifier was asked to accept " << one.senderId << " paired with a key that is not theirs";
+    }
 }

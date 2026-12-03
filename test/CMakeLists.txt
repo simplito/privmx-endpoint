@@ -114,6 +114,12 @@ if(PRIVMX_BUILD_WITH_WEBRTC)
     target_link_libraries(test_e2e_StreamTest privmx privmxendpointcore privmxendpointstream privmxendpointstream_webrtc libwebrtc Poco::Foundation Poco::Util GTest::GTest GTest::Main)
     add_executable(test_e2e_StreamEventsTest ${CMAKE_CURRENT_SOURCE_DIR}/tests/e2e/StreamEventsTest.cpp)
     target_link_libraries(test_e2e_StreamEventsTest privmx privmxendpointcore privmxendpointstream privmxendpointstream_webrtc libwebrtc Poco::Foundation Poco::Util GTest::GTest GTest::Main)
+    # Stream connection state aggregation, grace period and recovery policy (offline, no Bridge required)
+    add_executable(test_unit_ConnectionStateTrackerTest ${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/ConnectionStateTrackerTest.cpp)
+    target_link_libraries(test_unit_ConnectionStateTrackerTest privmx privmxendpointcore privmxendpointstream privmxendpointstream_webrtc libwebrtc Poco::Foundation Poco::Util GTest::GTest GTest::Main)
+    # Key refresh in-flight guard and cooldown (offline, no Bridge required)
+    add_executable(test_unit_KeyRefreshSchedulerTest ${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/KeyRefreshSchedulerTest.cpp)
+    target_link_libraries(test_unit_KeyRefreshSchedulerTest privmx privmxendpointcore privmxendpointstream privmxendpointstream_webrtc libwebrtc Poco::Foundation Poco::Util GTest::GTest GTest::Main)
 endif()
 
 ## UNIT TESTS

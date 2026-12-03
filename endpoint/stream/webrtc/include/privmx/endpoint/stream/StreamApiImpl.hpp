@@ -12,12 +12,18 @@ limitations under the License.
 #ifndef _PRIVMXLIB_ENDPOINT_STREAM_STREAMAPIIMPL_HPP_
 #define _PRIVMXLIB_ENDPOINT_STREAM_STREAMAPIIMPL_HPP_
 
+#include <atomic>
 #include <memory>
+#include <mutex>
 #include <optional>
+#include <set>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
+#include "privmx/endpoint/stream/ConnectionStateTracker.hpp"
+#include "privmx/endpoint/stream/KeyRefreshScheduler.hpp"
 #include "privmx/endpoint/stream/PeerConnectionManager.hpp"
 #include "privmx/endpoint/stream/PmxPeerConnectionObserver.hpp"
 #include "privmx/endpoint/stream/StreamApiLow.hpp"
@@ -94,6 +100,12 @@ public:
         EventSelectorType selectorType,
         const std::string& selectorId
     );
+    static std::string buildConnectionStateSubscriptionQuery(const std::string& streamRoomId);
+    void setConnectionState(
+        const std::string& streamRoomId,
+        const std::string& connectionType,
+        PeerConnectionState state
+    );
 
     std::vector<StreamInfo> listStreams(const std::string& streamRoomId);
     std::vector<StreamSubscriber> listStreamRoomParticipants(const std::string& streamRoomId);
@@ -124,6 +136,7 @@ public:
     );
     void removeSubscriberStream(const SubscriberStreamHandle& subscriptionHandle);
     void dropBrokenFrames(const std::string& streamRoomId, bool enable);
+    void refreshStreamRoomKeys(const std::string& streamRoomId);
     void addRemoteStreamListener(
         const std::string& streamRoomId,
         std::optional<int64_t> streamId,
@@ -131,7 +144,14 @@ public:
     );
     void sendData(const StreamHandle& streamHandle, core::Buffer data);
 
+    // test-only: drops the PeerConnection of the Stream Room the way a lost network connection would
+    void simulateConnectionLossForTest(const std::string& streamRoomId, const std::string& connectionType);
+    // test-only: reports the connection as failed while leaving it in place, so the library runs a real
+    void reportConnectionFailedForTest(const std::string& streamRoomId, const std::string& connectionType);
+
 private:
+    void processDisconnectedEvent();
+
     enum StreamStatus {
         Offline = 0,
         Online = 1
@@ -213,6 +233,23 @@ private:
         std::atomic<uint32_t> seq{1};
     };
 
+    using AudioTrackList = std::vector<std::pair<std::string, libwebrtc::scoped_refptr<libwebrtc::RTCAudioTrack>>>;
+    using VideoTrackList = std::vector<std::pair<std::string, libwebrtc::scoped_refptr<libwebrtc::RTCVideoTrack>>>;
+    using DataChannelUpdate = std::optional<std::pair<std::string, std::function<void(std::string)>*>>;
+
+    // The tracks staged by addTrack and removeTrack, as sent to the WebRTC layer. It is applied to the local
+    // Stream state by applyTracksUpdate only after the server accepts the publication.
+    struct StreamTracksUpdate {
+        AudioTrackList audioTracksToAdd;
+        AudioTrackList audioTracksToRemove;
+        VideoTrackList videoTracksToAdd;
+        VideoTrackList videoTracksToRemove;
+        VideoTrackList desktopTracksToAdd;
+        VideoTrackList desktopTracksToRemove;
+        DataChannelUpdate dataChannel;
+        DataChannelUpdate dataChannelBeforeUpdate;
+    };
+
     struct StreamData {
         StreamData(
             utils::ThreadSaveMap<std::string, std::shared_ptr<StreamAudioTrackInfo>> _audioTracks,
@@ -234,14 +271,59 @@ private:
         return s;
     }
 
+    std::shared_ptr<StreamData> getStreamData(const StreamHandle& streamHandle);
+    void stopCapturerOfReplacedTrack(const std::shared_ptr<StreamData>& streamData, const std::string& trackId);
+    StreamTracksUpdate collectTracksUpdate(const std::shared_ptr<StreamData>& streamData);
+    void sendTracksUpdateToPeerConnection(const std::string& streamRoomId, const StreamTracksUpdate& update);
+    void revertTracksUpdateOnPeerConnection(const std::string& streamRoomId, const StreamTracksUpdate& update);
+    void applyTracksUpdate(const std::shared_ptr<StreamData>& streamData, const StreamTracksUpdate& update);
+    static VideoTrackList joinVideoTracks(const VideoTrackList& videoTracks, const VideoTrackList& desktopTracks);
+
     libwebrtc::scoped_refptr<libwebrtc::RTCPeerConnectionFactory> _peerConnectionFactory;
     privmx::utils::ThreadSaveMap<StreamHandle, std::shared_ptr<StreamData>> _streamDataMap;
     libwebrtc::scoped_refptr<libwebrtc::RTCMediaConstraints> _constraints;
     libwebrtc::RTCConfiguration _configuration;
     privmx::webrtc::FrameCryptorOptions _frameCryptorOptions;
     int _connectedListenerId, _disconnectedListenerId;
+    std::shared_ptr<core::EventMiddleware> _eventMiddleware;
     std::shared_ptr<StreamApiLow> _api;
     std::shared_ptr<WebRTCImpl> _webRTC;
+    // subscriptions for the events this API raises itself, which the Bridge knows nothing about
+    privmx::utils::ThreadSaveMap<std::string, std::string> _localSubscriptions;
+    // Stream Rooms mapped to the IDs of the Streams whose remote tracks the media server took away while
+    // they were still subscribed, which is what a republication looks like from here
+    privmx::utils::ThreadSaveMap<std::string, std::set<int64_t>> _staleStreams;
+    // Streams whose tracks the media server is about to take away because the application unsubscribed
+    // from them; a Stream appears once per track, so the same ID can be awaited several times
+    privmx::utils::ThreadSaveMap<std::string, std::multiset<int64_t>> _expectedRemovals;
+    // guards the read-modify-write on _staleStreams and _expectedRemovals: markStreamsAsStale runs on the
+    // signalling thread, updateSubscriberStream on the caller's
+    std::mutex _staleStreamsMutex;
+    privmx::utils::ThreadSaveMap<SubscriberStreamHandle, std::string> _subscriberHandleToRoomId;
+    std::atomic_int64_t _nextLocalSubscriptionId{1};
+    // both reset first in the destructor, so the threads they use are joined before anything they reach is gone
+    std::shared_ptr<ConnectionStateTracker> _connectionStateTracker;
+    std::shared_ptr<KeyRefreshScheduler> _keyRefreshScheduler;
+
+    static constexpr std::string_view CONNECTION_STATE_CHANNEL = "streamroom/connectionState";
+
+    static bool isConnectionStateSubscriptionQuery(const std::string& subscriptionQuery);
+    void markStreamsAsStale(const std::string& streamRoomId, const std::vector<std::string>& streamIds);
+    void expectStreamRemovals(
+        const std::string& streamRoomId,
+        const std::vector<StreamSubscription>& subscriptionsToRemove
+    );
+    // throws unless every stale Stream the call touches is being redone, which means appearing in both
+    // the added and the removed subscriptions
+    void assertStaleStreamsAreRedone(
+        const std::string& streamRoomId,
+        const std::vector<StreamSubscription>& subscriptionsToAdd,
+        const std::vector<StreamSubscription>& subscriptionsToRemove
+    );
+    void emitConnectionStateChangedEvent(const std::string& streamRoomId, StreamConnectionState state);
+    // runs on the tracker's thread, so it is kept short; returns whether a recovery was started
+    bool recoverConnection(const std::string& streamRoomId, const std::string& connectionType);
+    void recoverPublisherConnection(const std::string& streamRoomId);
 };
 
 } // namespace stream

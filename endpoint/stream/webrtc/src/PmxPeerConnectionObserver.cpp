@@ -9,6 +9,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 #include "privmx/endpoint/stream/PmxPeerConnectionObserver.hpp"
+#include "privmx/endpoint/stream/FrameCryptionStateObserver.hpp"
 #include <privmx/utils/Logger.hpp>
 #include <rtc_video_frame.h>
 
@@ -19,10 +20,14 @@ PmxPeerConnectionObserver::PmxPeerConnectionObserver(
     const std::string& streamRoomId,
     std::shared_ptr<privmx::webrtc::KeyStore> keys,
     const privmx::webrtc::FrameCryptorOptions& options,
-    std::shared_ptr<StreamApiLow> apiLow
+    std::shared_ptr<StreamApiLow> apiLow,
+    std::function<void(const std::string&, const std::string&, PeerConnectionState)> onConnectionState,
+    std::function<void(const std::string&, const std::vector<std::string>&)> onRemoteStreamsGone,
+    std::function<void(const std::string&)> onKeysOutdated
 )
     : _peerConnectionFactory(peerConnectionFactory), _streamRoomId(streamRoomId), _currentKeys(keys), _options(options),
-      _apiLow(apiLow), _roomOnTrackInterface(nullptr),
+      _apiLow(apiLow), _onConnectionState(onConnectionState), _onRemoteStreamsGone(onRemoteStreamsGone),
+      _onKeysOutdated(onKeysOutdated), _roomOnTrackInterface(nullptr),
       _streamOnTrackInterfacesMap(
           std::make_shared<privmx::utils::ThreadSaveMap<std::string, std::shared_ptr<OnTrackInterface>>>()
       ) {}
@@ -38,7 +43,7 @@ void PmxPeerConnectionObserver::OnSignalingState([[maybe_unused]] libwebrtc::RTC
     };
     LOG_DEBUG("STREAMS ", "API ", _streamRoomId + ": ON SIGNALING STATE " + map[state])
 }
-void PmxPeerConnectionObserver::OnPeerConnectionState([[maybe_unused]] libwebrtc::RTCPeerConnectionState state) {
+void PmxPeerConnectionObserver::OnPeerConnectionState(libwebrtc::RTCPeerConnectionState state) {
     std::map<libwebrtc::RTCPeerConnectionState, std::string> map = {
         {libwebrtc::RTCPeerConnectionState::RTCPeerConnectionStateNew, "RTCPeerConnectionStateNew"},
         {libwebrtc::RTCPeerConnectionState::RTCPeerConnectionStateConnecting, "RTCPeerConnectionStateConnecting"},
@@ -48,6 +53,31 @@ void PmxPeerConnectionObserver::OnPeerConnectionState([[maybe_unused]] libwebrtc
         {libwebrtc::RTCPeerConnectionState::RTCPeerConnectionStateClosed, "RTCPeerConnectionStateClosed"}
     };
     LOG_DEBUG("STREAMS ", "API ", _streamRoomId + ": ON PEER CONNECTION STATE " + map[state])
+    if (!_onConnectionState || _connectionType.empty()) {
+        return;
+    }
+    try {
+        _onConnectionState(_streamRoomId, _connectionType, mapPeerConnectionState(state));
+    } catch (...) {
+        LOG_ERROR("PmxPeerConnectionObserver::OnPeerConnectionState", "reporting the connection state failed")
+    }
+}
+
+PeerConnectionState PmxPeerConnectionObserver::mapPeerConnectionState(libwebrtc::RTCPeerConnectionState state) {
+    switch (state) {
+    case libwebrtc::RTCPeerConnectionState::RTCPeerConnectionStateConnecting:
+        return PeerConnectionState::PeerConnectionConnecting;
+    case libwebrtc::RTCPeerConnectionState::RTCPeerConnectionStateConnected:
+        return PeerConnectionState::PeerConnectionConnected;
+    case libwebrtc::RTCPeerConnectionState::RTCPeerConnectionStateDisconnected:
+        return PeerConnectionState::PeerConnectionDisconnected;
+    case libwebrtc::RTCPeerConnectionState::RTCPeerConnectionStateFailed:
+        return PeerConnectionState::PeerConnectionFailed;
+    case libwebrtc::RTCPeerConnectionState::RTCPeerConnectionStateClosed:
+        return PeerConnectionState::PeerConnectionClosed;
+    default:
+        return PeerConnectionState::PeerConnectionNew;
+    }
 }
 void PmxPeerConnectionObserver::OnIceGatheringState([[maybe_unused]] libwebrtc::RTCIceGatheringState state) {
     std::map<libwebrtc::RTCIceGatheringState, std::string> map = {
@@ -100,7 +130,7 @@ void PmxPeerConnectionObserver::OnDataChannel(libwebrtc::scoped_refptr<libwebrtc
             roomOnTrackInterface = _roomOnTrackInterface;
     }
     std::shared_ptr<DataChannelImpl> dataChannelImpl = std::make_shared<DataChannelImpl>(
-        roomOnTrackInterface, _apiLow, data_channel, _streamRoomId
+        roomOnTrackInterface, _apiLow, data_channel, _streamRoomId, _onKeysOutdated
     );
     _dataChannels.set(data_channel->label().std_string(), dataChannelImpl);
 }
@@ -119,12 +149,26 @@ void PmxPeerConnectionObserver::OnAddTrack(
     [[maybe_unused]] libwebrtc::scoped_refptr<libwebrtc::RTCRtpReceiver> receiver
 ) {
     LOG_DEBUG("STREAMS ", "API ", _streamRoomId + ": ON ADD TRACK")
-    _frameCryptors.set(
-        receiver->track()->id().std_string(),
-        privmx::webrtc::FrameCryptorFactory::frameCryptorFromRtpReceiver(
+    std::string receiverId = receiver->id().std_string();
+    auto installedFrameCryptor = _frameCryptors.get(receiverId);
+    if (installedFrameCryptor.has_value()) {
+        installedFrameCryptor.value()->setKeyStore(_currentKeys);
+        installedFrameCryptor.value()->setOptions(_options);
+    } else {
+        auto frameCryptor = privmx::webrtc::FrameCryptorFactory::frameCryptorFromRtpReceiver(
             _peerConnectionFactory, receiver, _currentKeys, _options
-        )
-    );
+        );
+        // the frame cryptor keeps the observer alive, so it is not held here as well
+        frameCryptor->registerFrameCryptorObserver(
+            std::make_shared<FrameCryptionStateObserver>([streamRoomId = _streamRoomId,
+                                                          onKeysOutdated = _onKeysOutdated]() {
+                if (onKeysOutdated) {
+                    onKeysOutdated(streamRoomId);
+                }
+            })
+        );
+        _frameCryptors.set(receiverId, frameCryptor);
+    }
 
     DataType dataType = receiver->track()->kind().std_string() == "video" ? DataType::VIDEO : DataType::AUDIO;
     auto track = receiver->track();
@@ -134,6 +178,7 @@ void PmxPeerConnectionObserver::OnAddTrack(
         LOG_TRACE("PmxPeerConnectionObserver::OnAddTrack streamId: ", streamId.std_string())
         streamIds.push_back(streamId.std_string());
     }
+    _trackToStreamIds.set(track->id().std_string(), streamIds);
     std::shared_ptr<privmx::endpoint::stream::OnTrackInterface> roomOnTrackInterface = nullptr;
     {
         std::shared_lock<std::shared_mutex> lock(_onTrackInterfaceMutex);
@@ -163,6 +208,8 @@ void PmxPeerConnectionObserver::OnAddTrack(
     }
     if (dataType == DataType::VIDEO) {
         auto videoTrack = static_cast<libwebrtc::RTCVideoTrack*>(track.get());
+        // a recycled track still renders into the renderer of the Stream it carried before
+        detachVideoRenderer(track);
         std::shared_ptr<RTCVideoRendererImpl> renderer = std::make_shared<RTCVideoRendererImpl>(
             roomOnTrackInterface, _streamOnTrackInterfacesMap, streamIds, track
         );
@@ -216,11 +263,30 @@ void PmxPeerConnectionObserver::OnRemoveTrack(
             TrackAction::REMOVED
         );
     }
-    _frameCryptors.erase(receiver->track()->id().std_string());
     if (dataType == DataType::AUDIO)
-        _audioTrackSinks.erase(receiver->track()->id().std_string());
+        _audioTrackSinks.erase(track->id().std_string());
     if (dataType == DataType::VIDEO)
-        _RTCVideoRenderers.erase(receiver->track()->id().std_string());
+        detachVideoRenderer(track);
+    auto goneStreamIds = _trackToStreamIds.get(track->id().std_string()).value_or(streamIds);
+    _trackToStreamIds.erase(track->id().std_string());
+    LOG_TRACE("PmxPeerConnectionObserver::OnRemoveTrack streamIds.size(): ", goneStreamIds.size())
+    // the media server stops feeding a subscribed Stream by taking its track away, which is the only
+    // local sign that the subscriptions held for that Stream went stale
+    if (_onRemoteStreamsGone && _connectionType == "subscriber" && !goneStreamIds.empty()) {
+        try {
+            _onRemoteStreamsGone(_streamRoomId, goneStreamIds);
+        } catch (...) { LOG_ERROR("PmxPeerConnectionObserver::OnRemoveTrack", "reporting the removed Streams failed") }
+    }
+}
+
+void PmxPeerConnectionObserver::detachVideoRenderer(libwebrtc::scoped_refptr<libwebrtc::RTCMediaTrack> track) {
+    std::string trackId = track->id().std_string();
+    auto renderer = _RTCVideoRenderers.get(trackId);
+    if (!renderer.has_value()) {
+        return;
+    }
+    static_cast<libwebrtc::RTCVideoTrack*>(track.get())->RemoveRenderer(renderer.value().get());
+    _RTCVideoRenderers.erase(trackId);
 }
 
 void PmxPeerConnectionObserver::UpdateCurrentKeys(std::shared_ptr<privmx::webrtc::KeyStore> newKeys) {

@@ -58,8 +58,11 @@ public:
         ListStreamRoomParticipants = 22,
         EncryptDataChannelMessage = 23,
         DecryptDataChannelMessage = 24,
+
         SetNewOfferOnReconfigure = 25,
-        RotateStreamRoomKeys = 26,
+        RestartSubscriberIce = 26,
+        RefreshStreamRoomKeys = 27,
+        RotateStreamRoomKeys = 28
     };
 
     // `groupApi` is optional: without it the StreamApiLow is group-unaware. Passed through the constructor because
@@ -101,6 +104,8 @@ public:
 
     Poco::Dynamic::Var trickle(const Poco::Dynamic::Var& args);
     Poco::Dynamic::Var setNewOfferOnReconfigure(const Poco::Dynamic::Var& args);
+    Poco::Dynamic::Var restartSubscriberIce(const Poco::Dynamic::Var& args);
+    Poco::Dynamic::Var refreshStreamRoomKeys(const Poco::Dynamic::Var& args);
 
     Poco::Dynamic::Var encryptDataChannelMessage(const Poco::Dynamic::Var& args);
     Poco::Dynamic::Var decryptDataChannelMessage(const Poco::Dynamic::Var& args);

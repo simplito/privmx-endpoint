@@ -16,9 +16,12 @@ limitations under the License.
 #include <privmx/endpoint/core/Exception.hpp>
 #include <privmx/endpoint/core/JsonSerializer.hpp>
 
+#include <privmx/endpoint/core/EventBuilder.hpp>
+
 #include "privmx/endpoint/stream/StreamApiImpl.hpp"
 #include "privmx/endpoint/stream/StreamApiLow.hpp"
 #include "privmx/endpoint/stream/StreamException.hpp"
+#include "privmx/endpoint/stream/webrtc/Events.hpp"
 #include <privmx/endpoint/core/CoreException.hpp>
 
 #include <base/portable.h>
@@ -33,6 +36,18 @@ using namespace privmx::endpoint::stream;
 StreamApiImpl::StreamApiImpl(core::Connection& connection, const std::optional<group::GroupApi>& groupApi) {
     std::shared_ptr<StreamApiLow> apiLow = std::make_shared<StreamApiLow>(StreamApiLow::create(connection, groupApi));
     _api = apiLow;
+    _eventMiddleware = connection.getImpl()->getEventMiddleware();
+    _connectionStateTracker = std::make_shared<ConnectionStateTracker>(
+        [this](const std::string& streamRoomId, StreamConnectionState state) {
+            emitConnectionStateChangedEvent(streamRoomId, state);
+        },
+        [this](const std::string& streamRoomId, const std::string& connectionType) {
+            return recoverConnection(streamRoomId, connectionType);
+        }
+    );
+    _keyRefreshScheduler = std::make_shared<KeyRefreshScheduler>([apiLow](const std::string& streamRoomId) {
+        apiLow->refreshStreamRoomKeys(streamRoomId);
+    });
     auto credentials = _api->getTurnCredentials();
     libwebrtc::LibWebRTC::Initialize();
     _peerConnectionFactory = libwebrtc::LibWebRTC::CreateRTCPeerConnectionFactory();
@@ -48,16 +63,38 @@ StreamApiImpl::StreamApiImpl(core::Connection& connection, const std::optional<g
     }
     _constraints = libwebrtc::RTCMediaConstraints::Create();
     _frameCryptorOptions = privmx::webrtc::FrameCryptorOptions{.dropFrameIfCryptionFailed = false};
+    std::weak_ptr<ConnectionStateTracker> tracker = _connectionStateTracker;
     _webRTC = std::make_shared<WebRTCImpl>(
         _peerConnectionFactory, _constraints, _configuration,
         [apiLow](const int64_t sessionId, const std::string& candidateAsJson) {
             apiLow->trickle(sessionId, candidateAsJson);
         },
+        [tracker](const std::string& streamRoomId, const std::string& connectionType, PeerConnectionState state) {
+            if (auto alive = tracker.lock()) {
+                alive->setConnectionState(streamRoomId, connectionType, state);
+            }
+        },
+        [this](const std::string& streamRoomId, const std::vector<std::string>& streamIds) {
+            markStreamsAsStale(streamRoomId, streamIds);
+        },
+        [scheduler = std::weak_ptr<KeyRefreshScheduler>(_keyRefreshScheduler)](const std::string& streamRoomId) {
+            if (auto alive = scheduler.lock()) {
+                alive->requestRefresh(streamRoomId);
+            }
+        },
         _frameCryptorOptions, _api
+    );
+    _eventMiddleware = connection.getImpl()->getEventMiddleware();
+    _disconnectedListenerId = _eventMiddleware->addDisconnectedEventListener(
+        std::bind(&StreamApiImpl::processDisconnectedEvent, this)
     );
 }
 
 StreamApiImpl::~StreamApiImpl() {
+    _eventMiddleware->removeDisconnectedEventListener(_disconnectedListenerId);
+    // joined first, so neither a recovery nor a key refresh runs while the layers they reach are torn down
+    _connectionStateTracker.reset();
+    _keyRefreshScheduler.reset();
     _streamDataMap.clear();
     _webRTC.reset();
     _api.reset();
@@ -78,6 +115,11 @@ void StreamApiImpl::joinStreamRoom(const std::string& streamRoomId) {
 
 void StreamApiImpl::leaveStreamRoom(const std::string& streamRoomId) {
     _api->leaveStreamRoom(streamRoomId);
+    _keyRefreshScheduler->forgetRoom(streamRoomId);
+}
+
+void StreamApiImpl::refreshStreamRoomKeys(const std::string& streamRoomId) {
+    _api->refreshStreamRoomKeys(streamRoomId);
 }
 
 StreamHandle StreamApiImpl::createStream(const std::string& streamRoomId) {
@@ -231,6 +273,8 @@ MediaTrack StreamApiImpl::addTrack(
         if (!id.has_value()) {
             throw IncorrectTrackIdException();
         }
+        // the device is captured again below, so the capturer holding it is released first
+        stopCapturerOfReplacedTrack(streamData, mediaDevice.name + "-" + mediaDevice.id);
         videoCapturer = videoDevice->Create(
             "video_capturer", id.value(), mediaTrackConstrains.idealWidth, mediaTrackConstrains.idealHeight,
             mediaTrackConstrains.idealFps
@@ -270,6 +314,8 @@ MediaTrack StreamApiImpl::addTrack(
         if (id >= desktopMediaList->GetSourceCount()) {
             throw IncorrectTrackIdException();
         }
+        // the source is captured again below, so the capturer holding it is released first
+        stopCapturerOfReplacedTrack(streamData, mediaDevice.name + "-" + mediaDevice.id);
         libwebrtc::scoped_refptr<libwebrtc::RTCDesktopCapturer> desktopCapturer = desktopDevice->CreateDesktopCapturer(
             desktopMediaList->GetSource(id)
         );
@@ -297,8 +343,13 @@ MediaTrack StreamApiImpl::addTrack(
         }
         auto streamData = streamDataOpt.value();
         std::lock_guard<std::mutex> lock(streamData->streamMutex);
-        if (streamData->dataTrack && streamData->dataTrack->status == TrackStatus::ToRemove) {
+        if (streamData->dataTrack && streamData->dataTrack->status != TrackStatus::ToRemove) {
             throw ThereCanBeOnlyOneDataTrackException();
+        }
+        if (streamData->dataTrack) {
+            // the data track staged for removal is still in the connection, so adding it again cancels that
+            streamData->dataTrack->status = TrackStatus::Published;
+            return MediaTrack{[]([[maybe_unused]] bool enabled) { return; }};
         }
         auto streamDataTrackInfo = std::make_shared<StreamDataTrackInfo>(
             TrackStatus::ToAdd, []([[maybe_unused]] std::string data) { return; }
@@ -384,129 +435,202 @@ void StreamApiImpl::removeTrack(const StreamHandle& streamHandle, const MediaDev
 }
 
 StreamPublishResult StreamApiImpl::publishStream(const StreamHandle& streamHandle) {
-    auto streamDataOpt = _streamDataMap.get(streamHandle);
-    if (!streamDataOpt.has_value()) {
-        throw IncorrectStreamHandleException();
-    }
-    auto streamData = streamDataOpt.value();
+    auto streamData = getStreamData(streamHandle);
     if (streamData->status == Online) {
         throw StreamAlreadyPublishedException();
     }
     std::lock_guard<std::mutex> lock(streamData->streamMutex);
-    std::vector<std::pair<std::string, libwebrtc::scoped_refptr<libwebrtc::RTCAudioTrack>>> audioTracksToAdd;
-    std::vector<std::pair<std::string, libwebrtc::scoped_refptr<libwebrtc::RTCVideoTrack>>> videoTracksToAdd;
-    std::optional<std::pair<std::string, std::function<void(std::string)>*>> dataChannel = std::nullopt;
-    streamData->audioTracks.forAll([&](const std::string& id, const std::shared_ptr<StreamAudioTrackInfo>& audio) {
-        if (audio->status == TrackStatus::ToAdd) {
-            audio->status = TrackStatus::Published;
-            audioTracksToAdd.push_back({id, audio->track});
-        }
-    });
-    streamData->videoTracks.forAll([&](const std::string& id, const std::shared_ptr<StreamVideoTrackInfo>& video) {
-        if (video->status == TrackStatus::ToAdd) {
-            video->status = TrackStatus::Published;
-            if (video->capturer.get() != NULL && !video->capturer->CaptureStarted()) {
-                video->capturer->StartCapture();
-            }
-            videoTracksToAdd.push_back({id, video->track});
-        }
-    });
-    streamData->desktopTracks.forAll([&](const std::string& id,
-                                         const std::shared_ptr<StreamDesktopTrackInfo>& desktop) {
-        if (desktop->status == TrackStatus::ToAdd) {
-            desktop->status = TrackStatus::Published;
-            if (!desktop->capturer->IsRunning()) {
-                desktop->capturer->Start(desktop->fps);
-            }
-            videoTracksToAdd.push_back({id, desktop->track});
-        }
-    });
-    if (streamData->dataTrack) {
-        auto track = streamData->dataTrack;
-        if (track->status == TrackStatus::ToAdd) {
-            track->status = TrackStatus::Published;
-            dataChannel = std::make_pair(track->label, &track->sendData);
-        }
-    }
-
-    streamData->status = Online;
+    StreamTracksUpdate update = collectTracksUpdate(streamData);
     _webRTC->createPeerConnectionWithLocalStream(
-        streamData->streamRoomId, audioTracksToAdd, videoTracksToAdd, dataChannel
+        streamData->streamRoomId, update.audioTracksToAdd,
+        joinVideoTracks(update.videoTracksToAdd, update.desktopTracksToAdd), update.dataChannel
     );
-    return _api->publishStream(streamHandle);
+    StreamPublishResult result{};
+    try {
+        result = _api->publishStream(streamHandle);
+    } catch (...) {
+        // nothing was published, so the connection built for it is dropped and the tracks stay staged for a retry
+        try {
+            _webRTC->close(streamData->streamRoomId, "publisher");
+        } catch (...) {
+            LOG_ERROR("StreamApiImpl::publishStream", "closing the connection of a failed publication failed")
+        }
+        throw;
+    }
+    applyTracksUpdate(streamData, update);
+    streamData->status = Online;
+    return result;
 }
 
 StreamPublishResult StreamApiImpl::updateStream(const StreamHandle& streamHandle) {
+    auto streamData = getStreamData(streamHandle);
+    if (streamData->status != Online) {
+        throw StreamHandleNotPublishedException();
+    }
+    std::lock_guard<std::mutex> lock(streamData->streamMutex);
+    StreamTracksUpdate update = collectTracksUpdate(streamData);
+    sendTracksUpdateToPeerConnection(streamData->streamRoomId, update);
+    StreamPublishResult result{};
+    try {
+        result = _api->updateStream(streamHandle);
+    } catch (...) {
+        // the other participants never learned about the staged tracks, so they must not reach them with
+        // the next update either - the connection goes back to what the Stream was published with
+        try {
+            revertTracksUpdateOnPeerConnection(streamData->streamRoomId, update);
+        } catch (...) {
+            LOG_ERROR("StreamApiImpl::updateStream", "reverting the connection after a failed update failed")
+        }
+        throw;
+    }
+    applyTracksUpdate(streamData, update);
+    return result;
+}
+
+void StreamApiImpl::stopCapturerOfReplacedTrack(
+    const std::shared_ptr<StreamData>& streamData,
+    const std::string& trackId
+) {
+    auto videoTrack = streamData->videoTracks.get(trackId);
+    if (videoTrack.has_value() &&
+        videoTrack.value()->capturer.get() != NULL &&
+        videoTrack.value()->capturer->CaptureStarted()) {
+        videoTrack.value()->capturer->StopCapture();
+    }
+    auto desktopTrack = streamData->desktopTracks.get(trackId);
+    if (desktopTrack.has_value() && desktopTrack.value()->capturer->IsRunning()) {
+        desktopTrack.value()->capturer->Stop();
+    }
+}
+
+std::shared_ptr<StreamApiImpl::StreamData> StreamApiImpl::getStreamData(const StreamHandle& streamHandle) {
     auto streamDataOpt = _streamDataMap.get(streamHandle);
     if (!streamDataOpt.has_value()) {
         throw IncorrectStreamHandleException();
     }
-    auto streamData = streamDataOpt.value();
+    return streamDataOpt.value();
+}
 
-    std::vector<std::pair<std::string, libwebrtc::scoped_refptr<libwebrtc::RTCAudioTrack>>> audioTracksToAdd;
-    std::vector<std::pair<std::string, libwebrtc::scoped_refptr<libwebrtc::RTCAudioTrack>>> audioTracksToRemove;
+StreamApiImpl::StreamTracksUpdate StreamApiImpl::collectTracksUpdate(const std::shared_ptr<StreamData>& streamData) {
+    StreamTracksUpdate update;
     streamData->audioTracks.forAll([&](const std::string& id, const std::shared_ptr<StreamAudioTrackInfo>& audio) {
         if (audio->status == TrackStatus::ToAdd) {
-            audio->status = TrackStatus::Published;
-            audioTracksToAdd.push_back({id, audio->track});
+            update.audioTracksToAdd.push_back({id, audio->track});
         } else if (audio->status == TrackStatus::ToRemove) {
-            audioTracksToRemove.push_back({id, audio->track});
+            update.audioTracksToRemove.push_back({id, audio->track});
         }
     });
-    for (const auto& toRemove : audioTracksToRemove) {
-        streamData->audioTracks.erase(toRemove.first);
-    }
-    std::vector<std::pair<std::string, libwebrtc::scoped_refptr<libwebrtc::RTCVideoTrack>>> videoTracksToAdd;
-    std::vector<std::pair<std::string, libwebrtc::scoped_refptr<libwebrtc::RTCVideoTrack>>> videoTracksToRemove;
     streamData->videoTracks.forAll([&](const std::string& id, const std::shared_ptr<StreamVideoTrackInfo>& video) {
         if (video->status == TrackStatus::ToAdd) {
-            if (video->capturer.get() != NULL && !video->capturer->CaptureStarted())
-                video->capturer->StartCapture();
-            video->status = TrackStatus::Published;
-            videoTracksToAdd.push_back({id, video->track});
+            update.videoTracksToAdd.push_back({id, video->track});
         } else if (video->status == TrackStatus::ToRemove) {
-            if (video->capturer.get() != NULL && video->capturer->CaptureStarted())
-                video->capturer->StopCapture();
-            videoTracksToRemove.push_back({id, video->track});
+            update.videoTracksToRemove.push_back({id, video->track});
         }
     });
-    for (const auto& toRemove : videoTracksToRemove) {
-        streamData->videoTracks.erase(toRemove.first);
-    }
-    std::vector<std::pair<std::string, libwebrtc::scoped_refptr<libwebrtc::RTCVideoTrack>>> desktopTracksToRemove;
     streamData->desktopTracks.forAll([&](const std::string& id,
                                          const std::shared_ptr<StreamDesktopTrackInfo>& desktop) {
         if (desktop->status == TrackStatus::ToAdd) {
-            if (!desktop->capturer->IsRunning())
-                desktop->capturer->Start(15);
-            desktop->status = TrackStatus::Published;
-            videoTracksToAdd.push_back({id, desktop->track});
+            update.desktopTracksToAdd.push_back({id, desktop->track});
         } else if (desktop->status == TrackStatus::ToRemove) {
-            if (desktop->capturer->IsRunning())
-                desktop->capturer->Stop();
-            desktopTracksToRemove.push_back({id, desktop->track});
+            update.desktopTracksToRemove.push_back({id, desktop->track});
         }
     });
-    for (const auto& toRemove : desktopTracksToRemove) {
-        streamData->desktopTracks.erase(toRemove.first);
-        videoTracksToRemove.push_back(toRemove);
-    }
-    std::optional<std::pair<std::string, std::function<void(std::string)>*>> dataChannel = std::nullopt;
     if (streamData->dataTrack) {
-        auto track = streamData->dataTrack;
-        if (track->status == TrackStatus::ToAdd) {
-            track->status = TrackStatus::Published;
-            dataChannel = std::make_pair(track->label, &track->sendData);
-        } else if (track->status == TrackStatus::Published) {
-            dataChannel = std::make_pair(track->label, &track->sendData);
+        auto dataTrack = streamData->dataTrack;
+        if (dataTrack->status != TrackStatus::ToRemove) {
+            update.dataChannel = std::make_pair(dataTrack->label, &dataTrack->sendData);
+        }
+        if (dataTrack->status != TrackStatus::ToAdd) {
+            update.dataChannelBeforeUpdate = std::make_pair(dataTrack->label, &dataTrack->sendData);
         }
     }
-    streamData->status = Online;
+    return update;
+}
+
+void StreamApiImpl::sendTracksUpdateToPeerConnection(
+    const std::string& streamRoomId,
+    const StreamTracksUpdate& update
+) {
     _webRTC->updatePeerConnectionWithLocalStream(
-        streamData->streamRoomId, audioTracksToAdd, videoTracksToAdd, audioTracksToRemove, videoTracksToRemove,
-        dataChannel
+        streamRoomId, update.audioTracksToAdd, joinVideoTracks(update.videoTracksToAdd, update.desktopTracksToAdd),
+        update.audioTracksToRemove, joinVideoTracks(update.videoTracksToRemove, update.desktopTracksToRemove),
+        update.dataChannel
     );
-    return _api->updateStream(streamHandle);
+}
+
+void StreamApiImpl::revertTracksUpdateOnPeerConnection(
+    const std::string& streamRoomId,
+    const StreamTracksUpdate& update
+) {
+    _webRTC->updatePeerConnectionWithLocalStream(
+        streamRoomId, update.audioTracksToRemove,
+        joinVideoTracks(update.videoTracksToRemove, update.desktopTracksToRemove), update.audioTracksToAdd,
+        joinVideoTracks(update.videoTracksToAdd, update.desktopTracksToAdd), update.dataChannelBeforeUpdate
+    );
+}
+
+void StreamApiImpl::applyTracksUpdate(const std::shared_ptr<StreamData>& streamData, const StreamTracksUpdate& update) {
+    for (const auto& audio : update.audioTracksToAdd) {
+        auto trackInfo = streamData->audioTracks.get(audio.first);
+        if (trackInfo.has_value()) {
+            trackInfo.value()->status = TrackStatus::Published;
+        }
+    }
+    for (const auto& audio : update.audioTracksToRemove) {
+        streamData->audioTracks.erase(audio.first);
+    }
+    for (const auto& video : update.videoTracksToAdd) {
+        auto trackInfo = streamData->videoTracks.get(video.first);
+        if (!trackInfo.has_value()) {
+            continue;
+        }
+        if (trackInfo.value()->capturer.get() != NULL && !trackInfo.value()->capturer->CaptureStarted()) {
+            trackInfo.value()->capturer->StartCapture();
+        }
+        trackInfo.value()->status = TrackStatus::Published;
+    }
+    for (const auto& video : update.videoTracksToRemove) {
+        auto trackInfo = streamData->videoTracks.get(video.first);
+        if (trackInfo.has_value() &&
+            trackInfo.value()->capturer.get() != NULL &&
+            trackInfo.value()->capturer->CaptureStarted()) {
+            trackInfo.value()->capturer->StopCapture();
+        }
+        streamData->videoTracks.erase(video.first);
+    }
+    for (const auto& desktop : update.desktopTracksToAdd) {
+        auto trackInfo = streamData->desktopTracks.get(desktop.first);
+        if (!trackInfo.has_value()) {
+            continue;
+        }
+        if (!trackInfo.value()->capturer->IsRunning()) {
+            trackInfo.value()->capturer->Start(trackInfo.value()->fps);
+        }
+        trackInfo.value()->status = TrackStatus::Published;
+    }
+    for (const auto& desktop : update.desktopTracksToRemove) {
+        auto trackInfo = streamData->desktopTracks.get(desktop.first);
+        if (trackInfo.has_value() && trackInfo.value()->capturer->IsRunning()) {
+            trackInfo.value()->capturer->Stop();
+        }
+        streamData->desktopTracks.erase(desktop.first);
+    }
+    if (streamData->dataTrack) {
+        if (streamData->dataTrack->status == TrackStatus::ToAdd) {
+            streamData->dataTrack->status = TrackStatus::Published;
+        } else if (streamData->dataTrack->status == TrackStatus::ToRemove) {
+            streamData->dataTrack = nullptr;
+        }
+    }
+}
+
+StreamApiImpl::VideoTrackList StreamApiImpl::joinVideoTracks(
+    const VideoTrackList& videoTracks,
+    const VideoTrackList& desktopTracks
+) {
+    VideoTrackList result{videoTracks};
+    result.insert(result.end(), desktopTracks.begin(), desktopTracks.end());
+    return result;
 }
 
 void StreamApiImpl::removeStream(const StreamHandle& streamHandle) {
@@ -518,11 +642,78 @@ void StreamApiImpl::removeStream(const StreamHandle& streamHandle) {
     _api->removeStream(streamHandle);
 }
 
+void StreamApiImpl::expectStreamRemovals(
+    const std::string& streamRoomId,
+    const std::vector<StreamSubscription>& subscriptionsToRemove
+) {
+    std::lock_guard<std::mutex> lock(_staleStreamsMutex);
+    auto expected = _expectedRemovals.get(streamRoomId).value_or(std::multiset<int64_t>());
+    for (const auto& removed : subscriptionsToRemove) {
+        expected.insert(removed.streamId);
+    }
+    _expectedRemovals.set(streamRoomId, expected);
+}
+
+void StreamApiImpl::markStreamsAsStale(const std::string& streamRoomId, const std::vector<std::string>& streamIds) {
+    std::lock_guard<std::mutex> lock(_staleStreamsMutex);
+    auto expected = _expectedRemovals.get(streamRoomId).value_or(std::multiset<int64_t>());
+    auto stale = _staleStreams.get(streamRoomId).value_or(std::set<int64_t>());
+    for (const auto& streamId : streamIds) {
+        int64_t id;
+        try {
+            id = std::stoll(streamId);
+        } catch (...) {
+            LOG_ERROR("StreamApiImpl::markStreamsAsStale", "unexpected Stream id '", streamId, "'")
+            continue;
+        }
+        auto awaited = expected.find(id);
+        if (awaited != expected.end()) {
+            // the track went away because the application unsubscribed, not because the Stream was republished
+            expected.erase(awaited);
+            continue;
+        }
+        stale.insert(id);
+    }
+    _expectedRemovals.set(streamRoomId, expected);
+    _staleStreams.set(streamRoomId, stale);
+}
+
+void StreamApiImpl::assertStaleStreamsAreRedone(
+    const std::string& streamRoomId,
+    const std::vector<StreamSubscription>& subscriptionsToAdd,
+    const std::vector<StreamSubscription>& subscriptionsToRemove
+) {
+    auto staleOpt = _staleStreams.get(streamRoomId);
+    if (!staleOpt.has_value()) {
+        return;
+    }
+    const auto& stale = staleOpt.value();
+    for (const auto& added : subscriptionsToAdd) {
+        if (stale.find(added.streamId) == stale.end()) {
+            continue;
+        }
+        bool isRedone = std::any_of(
+            subscriptionsToRemove.begin(), subscriptionsToRemove.end(),
+            [&](const StreamSubscription& removed) { return removed.streamId == added.streamId; }
+        );
+        if (!isRedone) {
+            throw StreamRequiresResubscriptionException();
+        }
+    }
+}
+
 SubscriberStreamHandle StreamApiImpl::createSubscriberStream(
     const std::string& streamRoomId,
     const std::vector<StreamSubscription>& subscriptions
 ) {
-    return _api->createSubscriberStream(streamRoomId, subscriptions);
+    auto handle = _api->createSubscriberStream(streamRoomId, subscriptions);
+    {
+        std::lock_guard<std::mutex> lock(_staleStreamsMutex);
+        _staleStreams.erase(streamRoomId);
+        _expectedRemovals.erase(streamRoomId);
+    }
+    _subscriberHandleToRoomId.set(handle, streamRoomId);
+    return handle;
 }
 
 void StreamApiImpl::updateSubscriberStream(
@@ -530,11 +721,36 @@ void StreamApiImpl::updateSubscriberStream(
     const std::vector<StreamSubscription>& subscriptionsToAdd,
     const std::vector<StreamSubscription>& subscriptionsToRemove
 ) {
+    auto streamRoomId = _subscriberHandleToRoomId.get(subscriptionHandle);
+    if (streamRoomId.has_value()) {
+        assertStaleStreamsAreRedone(streamRoomId.value(), subscriptionsToAdd, subscriptionsToRemove);
+        // announced before the call below, because the renegotiation can land before it returns
+        expectStreamRemovals(streamRoomId.value(), subscriptionsToRemove);
+    }
     _api->updateSubscriberStream(subscriptionHandle, subscriptionsToAdd, subscriptionsToRemove);
+    if (!streamRoomId.has_value()) {
+        return;
+    }
+    // a Stream which was subscribed anew or dropped is no longer one the application has to be warned about
+    std::lock_guard<std::mutex> lock(_staleStreamsMutex);
+    auto staleOpt = _staleStreams.get(streamRoomId.value());
+    if (!staleOpt.has_value()) {
+        return;
+    }
+    auto stale = staleOpt.value();
+    for (const auto& removed : subscriptionsToRemove) {
+        stale.erase(removed.streamId);
+    }
+    _staleStreams.set(streamRoomId.value(), stale);
 }
 
 void StreamApiImpl::removeSubscriberStream(const SubscriberStreamHandle& subscriptionHandle) {
     _api->removeSubscriberStream(subscriptionHandle);
+    auto streamRoomId = _subscriberHandleToRoomId.get(subscriptionHandle);
+    if (streamRoomId.has_value()) {
+        _staleStreams.erase(streamRoomId.value());
+    }
+    _subscriberHandleToRoomId.erase(subscriptionHandle);
 }
 
 std::string StreamApiImpl::createStreamRoom(
@@ -593,12 +809,107 @@ void StreamApiImpl::deleteStreamRoom(const std::string& streamRoomId) {
     _api->deleteStreamRoom(streamRoomId);
 }
 
+std::string StreamApiImpl::buildConnectionStateSubscriptionQuery(const std::string& streamRoomId) {
+    return std::string(CONNECTION_STATE_CHANNEL) + "|containerId=" + streamRoomId;
+}
+
+bool StreamApiImpl::isConnectionStateSubscriptionQuery(const std::string& subscriptionQuery) {
+    const std::string channel{CONNECTION_STATE_CHANNEL};
+    return subscriptionQuery.rfind(channel, 0) == 0 &&
+        (subscriptionQuery.size() == channel.size() || subscriptionQuery[channel.size()] == '|');
+}
+
 std::vector<std::string> StreamApiImpl::subscribeFor(const std::vector<std::string>& subscriptionQueries) {
-    return _api->subscribeFor(subscriptionQueries);
+    // the state of the media connections never reaches the Bridge, so its subscriptions are kept here
+    // instead of being registered on a channel the server would never publish on
+    std::vector<std::string> remoteQueries;
+    for (const auto& subscriptionQuery : subscriptionQueries) {
+        if (!isConnectionStateSubscriptionQuery(subscriptionQuery)) {
+            remoteQueries.push_back(subscriptionQuery);
+        }
+    }
+    std::vector<std::string> remoteIds = remoteQueries.empty() ? std::vector<std::string>() :
+                                                                 _api->subscribeFor(remoteQueries);
+    std::vector<std::string> result;
+    size_t nextRemoteId = 0;
+    for (const auto& subscriptionQuery : subscriptionQueries) {
+        if (isConnectionStateSubscriptionQuery(subscriptionQuery)) {
+            std::string subscriptionId = "local-" + std::to_string(_nextLocalSubscriptionId++);
+            _localSubscriptions.set(subscriptionId, subscriptionQuery);
+            result.push_back(subscriptionId);
+        } else {
+            result.push_back(nextRemoteId < remoteIds.size() ? remoteIds[nextRemoteId] : std::string());
+            nextRemoteId++;
+        }
+    }
+    return result;
 }
 
 void StreamApiImpl::unsubscribeFrom(const std::vector<std::string>& subscriptionIds) {
-    return _api->unsubscribeFrom(subscriptionIds);
+    std::vector<std::string> remoteIds;
+    for (const auto& subscriptionId : subscriptionIds) {
+        if (_localSubscriptions.has(subscriptionId)) {
+            _localSubscriptions.erase(subscriptionId);
+            continue;
+        }
+        remoteIds.push_back(subscriptionId);
+    }
+    if (remoteIds.empty()) {
+        return;
+    }
+    return _api->unsubscribeFrom(remoteIds);
+}
+
+void StreamApiImpl::setConnectionState(
+    const std::string& streamRoomId,
+    const std::string& connectionType,
+    PeerConnectionState state
+) {
+    _connectionStateTracker->setConnectionState(streamRoomId, connectionType, state);
+}
+
+void StreamApiImpl::emitConnectionStateChangedEvent(const std::string& streamRoomId, StreamConnectionState state) {
+    const auto query = buildConnectionStateSubscriptionQuery(streamRoomId);
+    std::vector<std::string> subscriptionIds;
+    _localSubscriptions.forAll([&](const std::string& subscriptionId, const std::string& subscriptionQuery) {
+        if (subscriptionQuery == query) {
+            subscriptionIds.push_back(subscriptionId);
+        }
+    });
+    if (subscriptionIds.empty()) {
+        return;
+    }
+    auto event = core::EventBuilder::buildLibEvent<StreamConnectionStateChangedEvent>();
+    event->channel = "stream";
+    event->data = StreamConnectionStateChangedEventData{.streamRoomId = streamRoomId, .state = state};
+    event->subscriptions = subscriptionIds;
+    _eventMiddleware->emitApiEvent(event);
+}
+
+bool StreamApiImpl::recoverConnection(const std::string& streamRoomId, const std::string& connectionType) {
+    if (!_webRTC->getSessionId(streamRoomId, connectionType).has_value()) {
+        return false;
+    }
+    try {
+        if (connectionType == "publisher") {
+            recoverPublisherConnection(streamRoomId);
+        } else {
+            // the media server owns the subscriber's offer, so the restart is asked for rather than
+            // offered, and the answer to that offer carries new ICE credentials on its own
+            _api->restartSubscriberIce(streamRoomId);
+        }
+    } catch (...) {
+        // one failed attempt does not mean the connection cannot be recovered, so it is left to be retried
+        LOG_ERROR("StreamApiImpl::recoverConnection", "ICE restart of the ", connectionType, " connection failed")
+    }
+    return true;
+}
+
+void StreamApiImpl::recoverPublisherConnection(const std::string& streamRoomId) {
+    auto sessionId = _webRTC->getSessionId(streamRoomId, "publisher");
+    _webRTC->restartIce(streamRoomId, "publisher");
+    std::string sdp = _webRTC->createOfferAndSetLocalDescription(streamRoomId, "publisher");
+    _api->setNewOfferOnReconfigure(sessionId.value(), SdpWithTypeModel{.sdp = sdp, .type = "offer"});
 }
 
 std::string StreamApiImpl::buildSubscriptionQuery(
@@ -639,4 +950,35 @@ void StreamApiImpl::sendData(const StreamHandle& streamHandle, core::Buffer data
         _api->encryptDataChannelMessage(streamData->streamRoomId, {data, streamData->dataTrack->seq.fetch_add(1)})
             .stdString()
     );
+}
+
+void StreamApiImpl::processDisconnectedEvent() {
+    LOG_TRACE("StreamApiImpl recived DisconnectedEvent");
+    // Closure of all remaining capturers
+    _streamDataMap.forAllLockSave([]([[maybe_unused]] const StreamHandle& streamHandle,
+                                     const std::shared_ptr<StreamData>& streamData) {
+        std::lock_guard<std::mutex> lock(streamData->streamMutex);
+        streamData->videoTracks.forAll([]([[maybe_unused]] const std::string& id,
+                                          const std::shared_ptr<StreamVideoTrackInfo>& video) {
+            if (video->capturer.get() != NULL && video->capturer->CaptureStarted()) {
+                video->capturer->StopCapture();
+            }
+        });
+        streamData->desktopTracks.forAll([]([[maybe_unused]] const std::string& id,
+                                            const std::shared_ptr<StreamDesktopTrackInfo>& desktop) {
+            if (desktop->capturer->IsRunning()) {
+                desktop->capturer->Stop();
+            }
+        });
+        streamData->status = StreamStatus::Offline;
+    });
+}
+
+void StreamApiImpl::simulateConnectionLossForTest(const std::string& streamRoomId, const std::string& connectionType) {
+    _webRTC->close(streamRoomId, connectionType);
+    setConnectionState(streamRoomId, connectionType, PeerConnectionState::PeerConnectionFailed);
+}
+
+void StreamApiImpl::reportConnectionFailedForTest(const std::string& streamRoomId, const std::string& connectionType) {
+    setConnectionState(streamRoomId, connectionType, PeerConnectionState::PeerConnectionFailed);
 }

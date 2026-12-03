@@ -17,6 +17,8 @@
 #include <privmx/utils/Utils.hpp>
 #include <privmx/endpoint/core/VarSerializer.hpp>
 #include <privmx/endpoint/core/Connection.hpp>
+#include <privmx/endpoint/stream/Events.hpp>
+#include <privmx/endpoint/stream/webrtc/Events.hpp>
 #include <privmx/endpoint/stream/StreamApi.hpp>
 #include <privmx/endpoint/stream/StreamApiImpl.hpp>
 #include <privmx/endpoint/stream/StreamVarSerializer.hpp>
@@ -73,6 +75,40 @@ private:
     mutable std::mutex _mutex;
     std::condition_variable _condition;
     std::vector<Message> _messages;
+};
+
+// Counts the video frames which reach the subscriber, so the tests can tell a decrypted Stream from a dead one.
+class VideoFrameCollector : public stream::OnTrackInterface {
+public:
+    virtual void OnRemoteTrack(stream::Track tack, stream::TrackAction action) override {
+    }
+    virtual void OnData(std::shared_ptr<stream::Data> data) override {
+        if(data->type != stream::DataType::VIDEO) {
+            return;
+        }
+        {
+            std::lock_guard<std::mutex> lock(_mutex);
+            _frameCount++;
+        }
+        _condition.notify_all();
+    }
+
+    bool waitForFrames(size_t expectedCount, const std::chrono::milliseconds& timeout) {
+        std::unique_lock<std::mutex> lock(_mutex);
+        return _condition.wait_for(lock, timeout, [this, expectedCount]() {
+            return _frameCount >= expectedCount;
+        });
+    }
+
+    void reset() {
+        std::lock_guard<std::mutex> lock(_mutex);
+        _frameCount = 0;
+    }
+
+private:
+    mutable std::mutex _mutex;
+    std::condition_variable _condition;
+    size_t _frameCount = 0;
 };
 
 using privmx::test::ScopeExit;
@@ -199,6 +235,18 @@ protected:
         api->publishStream(handle);
         std::this_thread::sleep_for(std::chrono::milliseconds(1500));
         return handle;
+    }
+    std::vector<stream::StreamSubscription> allSubscriptions(
+        const std::shared_ptr<stream::StreamApi>& api,
+        const std::string& streamRoomId
+    ) {
+        std::vector<stream::StreamSubscription> subscriptions;
+        for(const auto& publishedStream : api->listStreams(streamRoomId)) {
+            for(const auto& track : publishedStream.tracks) {
+                subscriptions.push_back(stream::StreamSubscription{publishedStream.id, track.mid});
+            }
+        }
+        return subscriptions;
     }
     StreamClient createClient(const std::string& userId, const std::string& pubKey, const std::string& privKey) {
         StreamClient client;
@@ -703,6 +751,312 @@ TEST_F(StreamTest, updateStream) {
     EXPECT_NO_THROW({ streamApi->leaveStreamRoom(roomId); });
 }
 
+TEST_F(StreamTest, republish_makesUpdateSubscriberStreamRefuseAStaleStream) {
+    auto client2 = createClient(
+        reader->getString("Login.user_2_id"),
+        reader->getString("Login.user_2_pubKey"),
+        reader->getString("Login.user_2_privKey")
+    );
+    ScopeExit cleanup([&client2]() { client2.disconnect(); });
+    auto streamRoomId_1 = fastStreamRoom(reader->getString("Context_1.contextId"));
+
+    auto subscriptionsOf = [&](const std::string& streamRoomId) {
+        std::vector<stream::StreamSubscription> subscriptions;
+        auto streamlist = client2.streamApi->listStreams(streamRoomId);
+        for(auto stream : streamlist) {
+            for(auto track : stream.tracks) {
+                subscriptions.push_back(stream::StreamSubscription{stream.id, track.mid});
+            }
+        }
+        return subscriptions;
+    };
+
+    stream::StreamHandle handle_USER_1;
+    EXPECT_NO_THROW({
+        streamApi->joinStreamRoom(streamRoomId_1);
+        handle_USER_1 = streamApi->createStream(streamRoomId_1);
+        streamApi->getImpl()->addFakeVideoTrack(handle_USER_1);
+        streamApi->publishStream(handle_USER_1);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+    });
+
+    auto subscriptionsBefore = subscriptionsOf(streamRoomId_1);
+    ASSERT_FALSE(subscriptionsBefore.empty());
+    const int64_t firstStreamId = subscriptionsBefore[0].streamId;
+
+    auto collector = std::make_shared<VideoFrameCollector>();
+    stream::SubscriberStreamHandle subHandle;
+    EXPECT_NO_THROW({
+        client2.streamApi->joinStreamRoom(streamRoomId_1);
+        // the library repairs the subscription while handling this event, so it has to be subscribed for
+        client2.streamApi->subscribeFor({
+            client2.streamApi->buildSubscriptionQuery(
+                stream::EventType::STREAM_PUBLISH, stream::EventSelectorType::STREAMROOM_ID, streamRoomId_1
+            )
+        });
+        client2.streamApi->addRemoteStreamListener(streamRoomId_1, std::nullopt, collector);
+        subHandle = client2.streamApi->createSubscriberStream(streamRoomId_1, subscriptionsBefore);
+    });
+    ASSERT_TRUE(collector->waitForFrames(5, std::chrono::seconds(15)))
+        << "the subscription never started delivering, so the rest of the test proves nothing";
+
+    // the publisher republishes into the same Stream Room, which the subscriber has no reason to react to
+    EXPECT_NO_THROW({
+        streamApi->removeStream(handle_USER_1);
+        std::this_thread::sleep_for(std::chrono::milliseconds(2000));
+        auto republished = streamApi->createStream(streamRoomId_1);
+        streamApi->getImpl()->addFakeVideoTrack(republished);
+        streamApi->publishStream(republished);
+        std::this_thread::sleep_for(std::chrono::milliseconds(2000));
+    });
+
+    auto subscriptionsAfter = subscriptionsOf(streamRoomId_1);
+    ASSERT_FALSE(subscriptionsAfter.empty());
+    EXPECT_EQ(subscriptionsAfter[0].streamId, firstStreamId)
+        << "the media server gave the republished Stream a new id, which the subscriber could react to";
+
+    // the media are gone and nothing in listStreams says so, so the library has to be the one to say it
+    collector->reset();
+    EXPECT_FALSE(collector->waitForFrames(5, std::chrono::seconds(10)))
+        << "the subscription was expected to be dead after the publisher republished";
+    EXPECT_THROW({
+        client2.streamApi->updateSubscriberStream(subHandle, subscriptionsAfter, {});
+    }, core::Exception);
+
+    EXPECT_NO_THROW({
+        client2.streamApi->leaveStreamRoom(streamRoomId_1);
+        streamApi->leaveStreamRoom(streamRoomId_1);
+    });
+}
+
+TEST_F(StreamTest, republish_subscriptionRecoversWhenTheStreamIsRedoneInOneCall) {
+    auto client2 = createClient(
+        reader->getString("Login.user_2_id"),
+        reader->getString("Login.user_2_pubKey"),
+        reader->getString("Login.user_2_privKey")
+    );
+    ScopeExit cleanup([&client2]() { client2.disconnect(); });
+    auto streamRoomId_1 = fastStreamRoom(reader->getString("Context_1.contextId"));
+
+    auto subscriptionsOf = [&](const std::string& streamRoomId) {
+        std::vector<stream::StreamSubscription> subscriptions;
+        auto streamlist = client2.streamApi->listStreams(streamRoomId);
+        for(auto stream : streamlist) {
+            for(auto track : stream.tracks) {
+                subscriptions.push_back(stream::StreamSubscription{stream.id, track.mid});
+            }
+        }
+        return subscriptions;
+    };
+
+    stream::StreamHandle handle_USER_1;
+    EXPECT_NO_THROW({
+        streamApi->joinStreamRoom(streamRoomId_1);
+        handle_USER_1 = streamApi->createStream(streamRoomId_1);
+        streamApi->getImpl()->addFakeVideoTrack(handle_USER_1);
+        streamApi->publishStream(handle_USER_1);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+    });
+
+    auto collector = std::make_shared<VideoFrameCollector>();
+    stream::SubscriberStreamHandle subHandle;
+    EXPECT_NO_THROW({
+        client2.streamApi->joinStreamRoom(streamRoomId_1);
+        client2.streamApi->addRemoteStreamListener(streamRoomId_1, std::nullopt, collector);
+        subHandle = client2.streamApi->createSubscriberStream(streamRoomId_1, subscriptionsOf(streamRoomId_1));
+    });
+    ASSERT_TRUE(collector->waitForFrames(5, std::chrono::seconds(15)));
+
+    EXPECT_NO_THROW({
+        streamApi->removeStream(handle_USER_1);
+        std::this_thread::sleep_for(std::chrono::milliseconds(2000));
+        auto republished = streamApi->createStream(streamRoomId_1);
+        streamApi->getImpl()->addFakeVideoTrack(republished);
+        streamApi->publishStream(republished);
+        std::this_thread::sleep_for(std::chrono::milliseconds(2000));
+    });
+
+    // passing the Stream as both removed and added is how the application says "make this anew", and
+    // it is the way out of StreamRequiresResubscriptionException
+    auto subscriptionsAfter = subscriptionsOf(streamRoomId_1);
+    ASSERT_FALSE(subscriptionsAfter.empty());
+    collector->reset();
+    EXPECT_NO_THROW({
+        client2.streamApi->updateSubscriberStream(subHandle, subscriptionsAfter, subscriptionsAfter);
+    });
+
+    EXPECT_TRUE(collector->waitForFrames(5, std::chrono::seconds(15)))
+        << "redoing the subscriptions did not bring the media back";
+
+    // the Stream is no longer stale, so an ordinary update on it works again
+    EXPECT_NO_THROW({
+        client2.streamApi->updateSubscriberStream(subHandle, subscriptionsAfter, {});
+    });
+
+    EXPECT_NO_THROW({
+        client2.streamApi->leaveStreamRoom(streamRoomId_1);
+        streamApi->leaveStreamRoom(streamRoomId_1);
+    });
+}
+
+TEST_F(StreamTest, updateSubscriberStream_resubscribingAfterOwnUnsubscribeIsAllowed) {
+    auto client2 = createClient(
+        reader->getString("Login.user_2_id"),
+        reader->getString("Login.user_2_pubKey"),
+        reader->getString("Login.user_2_privKey")
+    );
+    ScopeExit cleanup([&client2]() { client2.disconnect(); });
+    auto streamRoomId_1 = fastStreamRoom(reader->getString("Context_1.contextId"));
+
+    auto subscriptionsOf = [&](const std::string& streamRoomId) {
+        std::vector<stream::StreamSubscription> subscriptions;
+        auto streamlist = client2.streamApi->listStreams(streamRoomId);
+        for(auto stream : streamlist) {
+            for(auto track : stream.tracks) {
+                subscriptions.push_back(stream::StreamSubscription{stream.id, track.mid});
+            }
+        }
+        return subscriptions;
+    };
+
+    stream::StreamHandle handle_USER_1;
+    EXPECT_NO_THROW({
+        streamApi->joinStreamRoom(streamRoomId_1);
+        handle_USER_1 = streamApi->createStream(streamRoomId_1);
+        streamApi->getImpl()->addFakeVideoTrack(handle_USER_1);
+        streamApi->publishStream(handle_USER_1);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+    });
+
+    auto subscriptions = subscriptionsOf(streamRoomId_1);
+    ASSERT_FALSE(subscriptions.empty());
+
+    auto collector = std::make_shared<VideoFrameCollector>();
+    stream::SubscriberStreamHandle subHandle;
+    EXPECT_NO_THROW({
+        client2.streamApi->joinStreamRoom(streamRoomId_1);
+        client2.streamApi->addRemoteStreamListener(streamRoomId_1, std::nullopt, collector);
+        subHandle = client2.streamApi->createSubscriberStream(streamRoomId_1, subscriptions);
+    });
+    ASSERT_TRUE(collector->waitForFrames(5, std::chrono::seconds(15)));
+
+    // the Stream was not republished, so taking the subscription back must not be read as one
+    EXPECT_NO_THROW({
+        client2.streamApi->updateSubscriberStream(subHandle, {}, subscriptions);
+    });
+    // the track removal reaches the WebRTC layer after the call above returns
+    std::this_thread::sleep_for(std::chrono::milliseconds(2000));
+
+    collector->reset();
+    EXPECT_NO_THROW({
+        client2.streamApi->updateSubscriberStream(subHandle, subscriptions, {});
+    });
+    EXPECT_TRUE(collector->waitForFrames(5, std::chrono::seconds(15)))
+        << "taking the subscription back did not bring the media with it";
+
+    EXPECT_NO_THROW({
+        client2.streamApi->leaveStreamRoom(streamRoomId_1);
+        streamApi->leaveStreamRoom(streamRoomId_1);
+    });
+}
+
+TEST_F(StreamTest, publishStream_afterFailedPublish_canBeRetried) {
+    auto streamRoomId_1 = fastStreamRoom(reader->getString("Context_1.contextId"));
+    EXPECT_NO_THROW({
+        streamApi->joinStreamRoom(streamRoomId_1);
+    });
+    stream::StreamHandle handle;
+    EXPECT_NO_THROW({
+        handle = streamApi->createStream(streamRoomId_1);
+    });
+    // the server rejects a Stream without tracks, so the Stream stays unpublished
+    EXPECT_THROW({
+        streamApi->publishStream(handle);
+    }, core::Exception);
+
+    EXPECT_NO_THROW({
+        streamApi->getImpl()->addFakeVideoTrack(handle);
+        streamApi->publishStream(handle);
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+    auto streamList = streamApi->listStreams(streamRoomId_1);
+    ASSERT_EQ(streamList.size(), 1);
+    EXPECT_EQ(streamList[0].tracks.size(), 1);
+    EXPECT_NO_THROW({
+        streamApi->leaveStreamRoom(streamRoomId_1);
+    });
+}
+
+TEST_F(StreamTest, updateStream_addingSameTrackAgain_doesNotDuplicateIt) {
+    auto streamRoomId_1 = fastStreamRoom(reader->getString("Context_1.contextId"));
+    EXPECT_NO_THROW({
+        streamApi->joinStreamRoom(streamRoomId_1);
+    });
+    stream::StreamHandle handle;
+    EXPECT_NO_THROW({
+        handle = streamApi->createStream(streamRoomId_1);
+        streamApi->getImpl()->addFakeVideoTrack(handle);
+        streamApi->publishStream(handle);
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+    auto streamListBeforeUpdate = streamApi->listStreams(streamRoomId_1);
+    ASSERT_EQ(streamListBeforeUpdate.size(), 1);
+    ASSERT_EQ(streamListBeforeUpdate[0].tracks.size(), 1);
+
+    // the same device added again replaces its track instead of being published a second time
+    EXPECT_NO_THROW({
+        streamApi->getImpl()->addFakeVideoTrack(handle);
+        streamApi->updateStream(handle);
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+    auto streamListAfterUpdate = streamApi->listStreams(streamRoomId_1);
+    ASSERT_EQ(streamListAfterUpdate.size(), 1);
+    EXPECT_EQ(streamListAfterUpdate[0].tracks.size(), 1);
+    EXPECT_NO_THROW({
+        streamApi->leaveStreamRoom(streamRoomId_1);
+    });
+}
+
+TEST_F(StreamTest, updateStream_afterRemovingDataTrack_allowsAddingItAgain) {
+    auto streamRoomId_1 = fastStreamRoom(reader->getString("Context_1.contextId"));
+    EXPECT_NO_THROW({
+        streamApi->joinStreamRoom(streamRoomId_1);
+    });
+    stream::StreamHandle handle;
+    EXPECT_NO_THROW({
+        handle = streamApi->createStream(streamRoomId_1);
+        streamApi->getImpl()->addFakeVideoTrack(handle);
+        streamApi->addTrack(handle, {"", "", stream::DeviceType::Plain}, stream::MediaTrackConstrains{});
+        streamApi->publishStream(handle);
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+    EXPECT_NO_THROW({
+        streamApi->sendData(handle, core::Buffer::from("before_removal"));
+    });
+
+    EXPECT_NO_THROW({
+        streamApi->removeTrack(handle, {"", "", stream::DeviceType::Plain});
+        streamApi->updateStream(handle);
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+    // the removed data track is gone from the Stream, so sending data needs a new one
+    EXPECT_THROW({
+        streamApi->sendData(handle, core::Buffer::from("after_removal"));
+    }, core::Exception);
+
+    EXPECT_NO_THROW({
+        streamApi->addTrack(handle, {"", "", stream::DeviceType::Plain}, stream::MediaTrackConstrains{});
+        streamApi->updateStream(handle);
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+    EXPECT_NO_THROW({
+        streamApi->sendData(handle, core::Buffer::from("after_adding_again"));
+    });
+    EXPECT_NO_THROW({
+        streamApi->leaveStreamRoom(streamRoomId_1);
+    });
+}
+
 TEST_F(StreamTest, updateSubscription_invalid_data) {
     auto streamRoomId_1 = fastStreamRoom(reader->getString("Context_1.contextId"));
     EXPECT_NO_THROW({
@@ -870,6 +1224,483 @@ TEST_F(StreamTest, dataChannel_send_and_get) {
     EXPECT_EQ(messages[0].payload, dataToSend);
     EXPECT_EQ(messages[0].seq, 1);
     EXPECT_EQ(messages[0].statusCode, 0);
+    EXPECT_NO_THROW({
+        client2.streamApi->leaveStreamRoom(streamRoomId_1);
+    });
+    EXPECT_NO_THROW({
+        streamApi->leaveStreamRoom(streamRoomId_1);
+    });
+}
+
+TEST_F(StreamTest, dataChannel_isStillDecryptedAfterAKeyRotation) {
+    auto client2 = createClient(
+        reader->getString("Login.user_2_id"),
+        reader->getString("Login.user_2_pubKey"),
+        reader->getString("Login.user_2_privKey")
+    );
+    ScopeExit cleanup([&client2]() { client2.disconnect(); });
+    auto streamRoomId_1 = fastStreamRoom(reader->getString("Context_1.contextId"));
+    stream::StreamHandle handle_USER_1;
+    EXPECT_NO_THROW({
+        streamApi->joinStreamRoom(streamRoomId_1);
+        handle_USER_1 = streamApi->createStream(streamRoomId_1);
+        streamApi->getImpl()->addTrack(handle_USER_1, {"","",stream::DeviceType::Plain}, stream::MediaTrackConstrains{});
+        streamApi->publishStream(handle_USER_1);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+    });
+
+    std::vector<stream::StreamSubscription> streamsId;
+    EXPECT_NO_THROW({
+        auto streamlist = client2.streamApi->listStreams(streamRoomId_1);
+        for(auto stream : streamlist) {
+            for(auto track : stream.tracks) {
+                streamsId.push_back(stream::StreamSubscription{stream.id, track.mid});
+            }
+        }
+    });
+    auto collector = std::make_shared<PlainDataCollector>();
+    EXPECT_NO_THROW({
+        client2.streamApi->joinStreamRoom(streamRoomId_1);
+        client2.streamApi->addRemoteStreamListener(streamRoomId_1, std::nullopt, collector);
+        client2.streamApi->createSubscriberStream(streamRoomId_1, streamsId);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+    });
+    EXPECT_NO_THROW({
+        streamApi->sendData(handle_USER_1, core::Buffer::from("before_rotation"));
+    });
+    ASSERT_TRUE(collector->waitForMessages(1, std::chrono::seconds(10)));
+    ASSERT_EQ(collector->messages()[0].statusCode, 0);
+
+    // the new key reaches both sides as a Stream Room update, which has to refresh the data channel
+    // encryptor as well as the frame cryptors
+    std::vector<core::UserWithPubKey> roomUsers{
+        core::UserWithPubKey{
+            .userId=reader->getString("Login.user_1_id"), .pubKey=reader->getString("Login.user_1_pubKey")
+        },
+        core::UserWithPubKey{
+            .userId=reader->getString("Login.user_2_id"), .pubKey=reader->getString("Login.user_2_pubKey")
+        }
+    };
+    EXPECT_NO_THROW({
+        auto streamRoom = streamApi->getStreamRoom(streamRoomId_1);
+        streamApi->updateStreamRoom(
+            streamRoomId_1, roomUsers, roomUsers, streamRoom.publicMeta, streamRoom.privateMeta,
+            streamRoom.version, false, true, std::nullopt
+        );
+        std::this_thread::sleep_for(std::chrono::milliseconds(2000));
+    });
+
+    EXPECT_NO_THROW({
+        streamApi->sendData(handle_USER_1, core::Buffer::from("after_rotation"));
+    });
+    ASSERT_TRUE(collector->waitForMessages(2, std::chrono::seconds(10)))
+        << "nothing arrived after the key rotation";
+    auto messages = collector->messages();
+    EXPECT_EQ(messages[1].payload, "after_rotation");
+    EXPECT_EQ(messages[1].statusCode, 0)
+        << "the data channel encryptor was left with the keys it had when the Stream Room was joined";
+
+    EXPECT_NO_THROW({
+        client2.streamApi->leaveStreamRoom(streamRoomId_1);
+        streamApi->leaveStreamRoom(streamRoomId_1);
+    });
+}
+
+TEST_F(StreamTest, refreshStreamRoomKeys_onAJoinedStreamRoom_keepsTheDataChannelWorking) {
+    auto client2 = createClient(
+        reader->getString("Login.user_2_id"),
+        reader->getString("Login.user_2_pubKey"),
+        reader->getString("Login.user_2_privKey")
+    );
+    ScopeExit cleanup([&client2]() { client2.disconnect(); });
+    auto streamRoomId_1 = fastStreamRoom(reader->getString("Context_1.contextId"));
+    stream::StreamHandle handle_USER_1;
+    EXPECT_NO_THROW({
+        streamApi->joinStreamRoom(streamRoomId_1);
+        handle_USER_1 = streamApi->createStream(streamRoomId_1);
+        streamApi->getImpl()->addTrack(handle_USER_1, {"","",stream::DeviceType::Plain}, stream::MediaTrackConstrains{});
+        streamApi->publishStream(handle_USER_1);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+    });
+
+    std::vector<stream::StreamSubscription> streamsId;
+    EXPECT_NO_THROW({
+        auto streamlist = client2.streamApi->listStreams(streamRoomId_1);
+        for(auto stream : streamlist) {
+            for(auto track : stream.tracks) {
+                streamsId.push_back(stream::StreamSubscription{stream.id, track.mid});
+            }
+        }
+    });
+    auto collector = std::make_shared<PlainDataCollector>();
+    EXPECT_NO_THROW({
+        client2.streamApi->joinStreamRoom(streamRoomId_1);
+        client2.streamApi->addRemoteStreamListener(streamRoomId_1, std::nullopt, collector);
+        client2.streamApi->createSubscriberStream(streamRoomId_1, streamsId);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+    });
+
+    // refreshing is meant to be harmless on a Stream Room whose keys are already current
+    EXPECT_NO_THROW({
+        client2.streamApi->refreshStreamRoomKeys(streamRoomId_1);
+        streamApi->refreshStreamRoomKeys(streamRoomId_1);
+    });
+    EXPECT_NO_THROW({
+        streamApi->sendData(handle_USER_1, core::Buffer::from("after_refresh"));
+    });
+    ASSERT_TRUE(collector->waitForMessages(1, std::chrono::seconds(10)));
+    auto messages = collector->messages();
+    EXPECT_EQ(messages[0].payload, "after_refresh");
+    EXPECT_EQ(messages[0].statusCode, 0);
+
+    EXPECT_NO_THROW({
+        client2.streamApi->leaveStreamRoom(streamRoomId_1);
+        streamApi->leaveStreamRoom(streamRoomId_1);
+    });
+}
+
+TEST_F(StreamTest, refreshStreamRoomKeys_onAStreamRoomWhichWasNotJoined_throws) {
+    auto streamRoomId_1 = fastStreamRoom(reader->getString("Context_1.contextId"));
+    EXPECT_THROW({
+        streamApi->refreshStreamRoomKeys(streamRoomId_1);
+    }, core::Exception);
+}
+
+TEST_F(StreamTest, republishedStream_isStillDecryptedBySubscriber) {
+    auto client2 = createClient(
+        reader->getString("Login.user_2_id"),
+        reader->getString("Login.user_2_pubKey"),
+        reader->getString("Login.user_2_privKey")
+    );
+    ScopeExit cleanup([&client2]() { client2.disconnect(); });
+    auto streamRoomId = fastStreamRoom(reader->getString("Context_1.contextId"));
+
+    stream::StreamHandle handle;
+    EXPECT_NO_THROW({
+        streamApi->joinStreamRoom(streamRoomId);
+        handle = streamApi->createStream(streamRoomId);
+        streamApi->getImpl()->addFakeVideoTrack(handle);
+        streamApi->publishStream(handle);
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+
+    std::vector<stream::StreamSubscription> subscriptions;
+    EXPECT_NO_THROW({
+        subscriptions = allSubscriptions(client2.streamApi, streamRoomId);
+    });
+    ASSERT_FALSE(subscriptions.empty());
+    auto collector = std::make_shared<VideoFrameCollector>();
+    stream::SubscriberStreamHandle subscriberHandle;
+    EXPECT_NO_THROW({
+        client2.streamApi->joinStreamRoom(streamRoomId);
+        client2.streamApi->addRemoteStreamListener(streamRoomId, std::nullopt, collector);
+        subscriberHandle = client2.streamApi->createSubscriberStream(streamRoomId, subscriptions);
+    });
+    ASSERT_TRUE(collector->waitForFrames(1, std::chrono::seconds(20)))
+        << "the subscriber received no video before the republication";
+
+    // unpublishing and publishing again makes the media server reuse the subscriber's receiver
+    EXPECT_NO_THROW({
+        streamApi->removeStream(handle);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+        handle = streamApi->createStream(streamRoomId);
+        streamApi->getImpl()->addFakeVideoTrack(handle);
+        streamApi->publishStream(handle);
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+
+    std::vector<stream::StreamSubscription> republishedSubscriptions;
+    EXPECT_NO_THROW({
+        republishedSubscriptions = allSubscriptions(client2.streamApi, streamRoomId);
+    });
+    ASSERT_FALSE(republishedSubscriptions.empty());
+    collector->reset();
+    EXPECT_NO_THROW({
+        client2.streamApi->updateSubscriberStream(subscriberHandle, republishedSubscriptions, subscriptions);
+    });
+    EXPECT_TRUE(collector->waitForFrames(1, std::chrono::seconds(20)))
+        << "the subscriber stopped decrypting the video after the Stream was published again";
+
+    EXPECT_NO_THROW({
+        client2.streamApi->leaveStreamRoom(streamRoomId);
+    });
+    EXPECT_NO_THROW({
+        streamApi->leaveStreamRoom(streamRoomId);
+    });
+}
+
+TEST_F(StreamTest, subscriberConnectionLoss_isReportedAsStreamLost) {
+    auto client2 = createClient(
+        reader->getString("Login.user_2_id"),
+        reader->getString("Login.user_2_pubKey"),
+        reader->getString("Login.user_2_privKey")
+    );
+    ScopeExit cleanup([&client2]() { client2.disconnect(); });
+    auto streamRoomId_1 = fastStreamRoom(reader->getString("Context_1.contextId"));
+
+    stream::StreamHandle handle_USER_1;
+    EXPECT_NO_THROW({
+        streamApi->joinStreamRoom(streamRoomId_1);
+        handle_USER_1 = streamApi->createStream(streamRoomId_1);
+        streamApi->addTrack(handle_USER_1, {"", "", stream::DeviceType::Plain}, stream::MediaTrackConstrains{});
+        streamApi->publishStream(handle_USER_1);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+    });
+
+    std::vector<stream::StreamSubscription> streamsId;
+    EXPECT_NO_THROW({
+        auto streamlist = client2.streamApi->listStreams(streamRoomId_1);
+        for(auto stream : streamlist) {
+            for(auto track : stream.tracks) {
+                streamsId.push_back(stream::StreamSubscription{stream.id, track.mid});
+            }
+        }
+    });
+    ASSERT_FALSE(streamsId.empty()) << "nothing to subscribe to, the test cannot show anything";
+
+    auto collector = std::make_shared<PlainDataCollector>();
+    EXPECT_NO_THROW({
+        client2.streamApi->joinStreamRoom(streamRoomId_1);
+        client2.streamApi->addRemoteStreamListener(streamRoomId_1, std::nullopt, collector);
+        client2.streamApi->createSubscriberStream(streamRoomId_1, streamsId);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+    });
+
+    // the subscription delivers before the break, so a message missing after it means the media path died
+    EXPECT_NO_THROW({
+        streamApi->sendData(handle_USER_1, core::Buffer::from("before_break"));
+    });
+    ASSERT_TRUE(collector->waitForMessages(1, std::chrono::seconds(10)));
+
+    EXPECT_NO_THROW({
+        client2.streamApi->subscribeFor({
+            client2.streamApi->buildConnectionStateSubscriptionQuery(streamRoomId_1)
+        });
+    });
+    auto eventQueue = core::EventQueue::getInstance();
+    const auto drainUntil = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+    while(std::chrono::steady_clock::now() < drainUntil) {
+        if(eventQueue.getEvent().has_value()) continue;
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+
+    // Wi-Fi -> LTE as the subscriber sees it: its transport to the media server is gone, the Bridge is untouched
+    client2.streamApi->getImpl()->simulateConnectionLossForTest(streamRoomId_1, "subscriber");
+    EXPECT_NO_THROW({
+        streamApi->sendData(handle_USER_1, core::Buffer::from("after_break"));
+    });
+
+    EXPECT_FALSE(collector->waitForMessages(2, std::chrono::seconds(5)))
+        << "the subscription was expected to be dead after the connection loss";
+
+    // the connection itself is gone, so there is nothing left to renegotiate and the library gives up
+    // at once instead of spending its attempts on a connection it cannot reach
+    std::optional<stream::StreamConnectionStateChangedEvent> stateEvent;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while(!stateEvent.has_value() && std::chrono::steady_clock::now() < deadline) {
+        auto eventHolder = eventQueue.getEvent();
+        if(!eventHolder.has_value()) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            continue;
+        }
+        if(stream::StreamConnectionEvents::isStreamConnectionStateChangedEvent(eventHolder.value())) {
+            stateEvent = stream::StreamConnectionEvents::extractStreamConnectionStateChangedEvent(eventHolder.value());
+        }
+    }
+    ASSERT_TRUE(stateEvent.has_value())
+        << "the subscriber connection died and the application was never told";
+    EXPECT_EQ(stateEvent.value().data.streamRoomId, streamRoomId_1);
+    EXPECT_EQ(stateEvent.value().data.state, stream::StreamConnectionState::StreamLost);
+    EXPECT_EQ(stateEvent.value().connectionId, client2.connection->getConnectionId());
+
+    // the dead subscription stays invisible, so polling the API cannot stand in for the missing signal
+    EXPECT_NO_THROW({
+        client2.streamApi->listStreams(streamRoomId_1);
+        client2.streamApi->listStreamRoomParticipants(streamRoomId_1);
+    });
+
+    EXPECT_NO_THROW({
+        client2.streamApi->leaveStreamRoom(streamRoomId_1);
+    });
+    EXPECT_NO_THROW({
+        streamApi->leaveStreamRoom(streamRoomId_1);
+    });
+}
+
+TEST_F(StreamTest, publisherConnectionFailure_triggersIceRestartAndKeepsTheStreamAlive) {
+    auto client2 = createClient(
+        reader->getString("Login.user_2_id"),
+        reader->getString("Login.user_2_pubKey"),
+        reader->getString("Login.user_2_privKey")
+    );
+    ScopeExit cleanup([&client2]() { client2.disconnect(); });
+    auto streamRoomId_1 = fastStreamRoom(reader->getString("Context_1.contextId"));
+
+    stream::StreamHandle handle_USER_1;
+    EXPECT_NO_THROW({
+        streamApi->joinStreamRoom(streamRoomId_1);
+        handle_USER_1 = streamApi->createStream(streamRoomId_1);
+        streamApi->addTrack(handle_USER_1, {"", "", stream::DeviceType::Plain}, stream::MediaTrackConstrains{});
+        streamApi->publishStream(handle_USER_1);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+    });
+
+    std::vector<stream::StreamSubscription> streamsId;
+    EXPECT_NO_THROW({
+        auto streamlist = client2.streamApi->listStreams(streamRoomId_1);
+        for(auto stream : streamlist) {
+            for(auto track : stream.tracks) {
+                streamsId.push_back(stream::StreamSubscription{stream.id, track.mid});
+            }
+        }
+    });
+    ASSERT_FALSE(streamsId.empty());
+
+    auto collector = std::make_shared<PlainDataCollector>();
+    EXPECT_NO_THROW({
+        client2.streamApi->joinStreamRoom(streamRoomId_1);
+        client2.streamApi->addRemoteStreamListener(streamRoomId_1, std::nullopt, collector);
+        client2.streamApi->createSubscriberStream(streamRoomId_1, streamsId);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+    });
+    EXPECT_NO_THROW({
+        streamApi->sendData(handle_USER_1, core::Buffer::from("before_restart"));
+    });
+    ASSERT_TRUE(collector->waitForMessages(1, std::chrono::seconds(10)));
+
+    EXPECT_NO_THROW({
+        streamApi->subscribeFor({
+            streamApi->buildConnectionStateSubscriptionQuery(streamRoomId_1)
+        });
+    });
+    auto eventQueue = core::EventQueue::getInstance();
+    const auto drainUntil = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+    while(std::chrono::steady_clock::now() < drainUntil) {
+        if(eventQueue.getEvent().has_value()) continue;
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+
+    // the connection stays in place, so the library runs a real ICE restart against the media server
+    streamApi->getImpl()->reportConnectionFailedForTest(streamRoomId_1, "publisher");
+
+    std::optional<stream::StreamConnectionStateChangedEvent> stateEvent;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while(!stateEvent.has_value() && std::chrono::steady_clock::now() < deadline) {
+        auto eventHolder = eventQueue.getEvent();
+        if(!eventHolder.has_value()) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            continue;
+        }
+        if(stream::StreamConnectionEvents::isStreamConnectionStateChangedEvent(eventHolder.value())) {
+            stateEvent = stream::StreamConnectionEvents::extractStreamConnectionStateChangedEvent(eventHolder.value());
+        }
+    }
+    ASSERT_TRUE(stateEvent.has_value()) << "the library never reported that it is recovering the Stream Room";
+    EXPECT_EQ(stateEvent.value().data.streamRoomId, streamRoomId_1);
+    EXPECT_EQ(stateEvent.value().data.state, stream::StreamConnectionState::StreamReconnecting);
+
+    // the renegotiation must not tear down a Stream which is still working
+    EXPECT_NO_THROW({
+        streamApi->sendData(handle_USER_1, core::Buffer::from("after_restart"));
+    });
+    EXPECT_TRUE(collector->waitForMessages(2, std::chrono::seconds(10)))
+        << "the Stream stopped delivering after the ICE restart";
+
+    EXPECT_NO_THROW({
+        client2.streamApi->leaveStreamRoom(streamRoomId_1);
+    });
+    EXPECT_NO_THROW({
+        streamApi->leaveStreamRoom(streamRoomId_1);
+    });
+}
+
+TEST_F(StreamTest, subscriberConnectionFailure_triggersIceRestartAndKeepsTheSubscriptionAlive) {
+    auto client2 = createClient(
+        reader->getString("Login.user_2_id"),
+        reader->getString("Login.user_2_pubKey"),
+        reader->getString("Login.user_2_privKey")
+    );
+    ScopeExit cleanup([&client2]() { client2.disconnect(); });
+    auto streamRoomId_1 = fastStreamRoom(reader->getString("Context_1.contextId"));
+
+    stream::StreamHandle handle_USER_1;
+    EXPECT_NO_THROW({
+        streamApi->joinStreamRoom(streamRoomId_1);
+        handle_USER_1 = streamApi->createStream(streamRoomId_1);
+        streamApi->addTrack(handle_USER_1, {"", "", stream::DeviceType::Plain}, stream::MediaTrackConstrains{});
+        streamApi->publishStream(handle_USER_1);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+    });
+
+    std::vector<stream::StreamSubscription> streamsId;
+    EXPECT_NO_THROW({
+        auto streamlist = client2.streamApi->listStreams(streamRoomId_1);
+        for(auto stream : streamlist) {
+            for(auto track : stream.tracks) {
+                streamsId.push_back(stream::StreamSubscription{stream.id, track.mid});
+            }
+        }
+    });
+    ASSERT_FALSE(streamsId.empty());
+
+    auto collector = std::make_shared<PlainDataCollector>();
+    EXPECT_NO_THROW({
+        client2.streamApi->joinStreamRoom(streamRoomId_1);
+        client2.streamApi->addRemoteStreamListener(streamRoomId_1, std::nullopt, collector);
+        client2.streamApi->createSubscriberStream(streamRoomId_1, streamsId);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+    });
+    EXPECT_NO_THROW({
+        streamApi->sendData(handle_USER_1, core::Buffer::from("before_restart"));
+    });
+    ASSERT_TRUE(collector->waitForMessages(1, std::chrono::seconds(10)));
+
+    EXPECT_NO_THROW({
+        client2.streamApi->subscribeFor({
+            client2.streamApi->buildConnectionStateSubscriptionQuery(streamRoomId_1)
+        });
+    });
+    auto eventQueue = core::EventQueue::getInstance();
+    const auto drainUntil = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+    while(std::chrono::steady_clock::now() < drainUntil) {
+        if(eventQueue.getEvent().has_value()) continue;
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+
+    // the connection stays in place, so the library asks the media server to restart ICE on it
+    client2.streamApi->getImpl()->reportConnectionFailedForTest(streamRoomId_1, "subscriber");
+
+    // A recovery which completes before the Stream Room is evaluated leaves its state at connected the
+    // whole time, so reaching StreamReconnecting is not something the test can rely on seeing. What it
+    // can rely on is that the Stream Room is never given up on, which is what a failing restart ends in.
+    bool givenUp = false;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while(std::chrono::steady_clock::now() < deadline) {
+        auto eventHolder = eventQueue.getEvent();
+        if(!eventHolder.has_value()) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            continue;
+        }
+        if(stream::StreamConnectionEvents::isStreamConnectionStateChangedEvent(eventHolder.value())) {
+            auto stateEvent = stream::StreamConnectionEvents::extractStreamConnectionStateChangedEvent(
+                eventHolder.value()
+            );
+            EXPECT_EQ(stateEvent.data.streamRoomId, streamRoomId_1);
+            if(stateEvent.data.state == stream::StreamConnectionState::StreamLost) {
+                givenUp = true;
+                break;
+            }
+        }
+    }
+    EXPECT_FALSE(givenUp) << "the library ran out of attempts, so the ICE restart of the subscriber failed";
+
+    // the renegotiation the media server drives must not tear down a subscription which still works
+    EXPECT_NO_THROW({
+        streamApi->sendData(handle_USER_1, core::Buffer::from("after_restart"));
+    });
+    EXPECT_TRUE(collector->waitForMessages(2, std::chrono::seconds(10)))
+        << "the subscription stopped delivering after the ICE restart";
+
     EXPECT_NO_THROW({
         client2.streamApi->leaveStreamRoom(streamRoomId_1);
     });
@@ -1079,6 +1910,41 @@ TEST_F(StreamTest, listStreamRoomParticipants_after_disconnect_without_leave) {
     EXPECT_EQ(subscribers[0].userId, user1Id);
 
     EXPECT_NO_THROW({ streamApi->leaveStreamRoom(streamRoomId); });
+}
+
+TEST_F(StreamTest, disconnect_whilePublishing_tearsDownLocalMedia) {
+    auto streamRoomId = fastStreamRoom(reader->getString("Context_1.contextId"));
+    stream::StreamHandle handle;
+    EXPECT_NO_THROW({
+        streamApi->joinStreamRoom(streamRoomId);
+        handle = streamApi->createStream(streamRoomId);
+    });
+    // a real camera exercises the capturer teardown, the fake track keeps the test running without one
+    auto videoDevices = streamApi->getVideoDevices();
+    EXPECT_NO_THROW({
+        if(videoDevices.empty()) {
+            streamApi->getImpl()->addFakeVideoTrack(handle);
+        } else {
+            streamApi->addTrack(handle, videoDevices[0], stream::MediaTrackConstrains{});
+        }
+    });
+    EXPECT_NO_THROW({
+        streamApi->publishStream(handle);
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+
+    // the connection drops with the Stream still published and the Stream Room still joined
+    EXPECT_NO_THROW({
+        connection->disconnect();
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+
+    EXPECT_THROW({
+        streamApi->listStreams(streamRoomId);
+    }, core::Exception);
+    EXPECT_THROW({
+        streamApi->leaveStreamRoom(streamRoomId);
+    }, core::Exception);
 }
 
 TEST_F(StreamTest, listStreamRoomParticipants_publisher) {
