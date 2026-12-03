@@ -143,8 +143,6 @@ void GroupDataSchemaMapper::assertRosterIsAttested(
         throw GroupMembershipMismatchException();
     }
     auto encData = dynamic::EncryptedGroupRosterV5::fromJSON(groupInfo.data.back().data);
-    // Authentic by the DIO's field checksum, which `assertDataIntegrity` already verified against a signed DIO —
-    // the block carries no signature of its own.
     dynamic::MembershipBlock membership;
     try {
         membership = dynamic::MembershipBlock::fromJSON(
@@ -230,7 +228,6 @@ void GroupDataSchemaMapper::assertMetaIsAttested(
         (publicPlane ? &prior->publicMeta : &prior->privateMeta) :
         nullptr;
     assertWrittenByMember(publicPlane, groupInfo, entry, readBefore, key, prior);
-    // Absent unless the plane's DIO verified and its checksum covered the block: it has no signature of its own.
     if (!meta.has_value() ||
         meta->keyId != entry.keyId ||
         meta->keyVersion != entry.keyVersion ||
@@ -572,7 +569,6 @@ std::vector<Group> GroupDataSchemaMapper::validateDecryptAndConvertGroups(
                 continue;
             }
             assertRosterIsAttested(g, *rosterKey);
-            // Each plane's DIO is verified once, here, and the attestation reads the meta block it covered.
             auto [lib, publicPlane, privatePlane] = decryptMetaPlanes(g, *privateMetaKey);
             assertMetaIsAttested(true, g, *publicMetaKey, prior, publicPlane.meta);
             assertMetaIsAttested(false, g, *privateMetaKey, prior, privatePlane.meta);

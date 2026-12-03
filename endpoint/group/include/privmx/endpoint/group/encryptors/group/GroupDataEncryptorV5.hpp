@@ -14,8 +14,9 @@ namespace endpoint {
 namespace group {
 
 // Three envelopes, one per plane, each checking only its own field checksums so the three stay separately
-// writable. One signature per envelope: the DIO, whose field checksums are what makes the fields authentic. The
-// encrypted fields are AES-256-CBC with HMAC-SHA256 under the epoch's key, so they also refuse anybody without it. Driven from `GroupDataSchemaMapper`: `TypedDataSchemaStrategyV5` routes one envelope under one key.
+// writable. One signature per envelope, the DIO; its field checksums are what make the fields authentic. The
+// encrypted fields are AES-256-CBC with HMAC-SHA256 under the epoch's key. Driven from `GroupDataSchemaMapper`:
+// `TypedDataSchemaStrategyV5` routes one envelope under one key.
 class GroupDataEncryptorV5 {
 public:
     dynamic::EncryptedGroupRosterV5 encryptRoster(
@@ -29,8 +30,8 @@ public:
     );
     core::DataIntegrityObject getRosterDIOAndAssertIntegrity(const dynamic::EncryptedGroupRosterV5& encryptedData);
 
-    // Takes no encryption key: no field of the public plane is encrypted, each is covered by the DIO's checksum. Whether the
-    // entry is attested is the `publicMetaTag` check in `GroupDataSchemaMapper`, not optional for a key holder.
+    // Takes no encryption key: no field of the public plane is encrypted. Whether the entry is attested is the
+    // `publicMetaTag` check in `GroupDataSchemaMapper`, not optional for a key holder.
     dynamic::EncryptedGroupPublicMetaV5 encryptPublicMeta(
         const GroupPublicMetaToEncryptV5& data,
         const privmx::crypto::PrivateKey& authorPrivateKey
@@ -66,7 +67,6 @@ public:
 private:
     // Decrypted, not verified: only for a ciphertext whose roster DIO checksum the caller has already checked.
     core::ModuleInternalMetaV5 decryptInternalMetaField(const std::string& encoded, const std::string& encryptionKey);
-    // Only the roster envelope carries `internalMeta` — the module's own identity is read from nowhere else.
     std::string encodeInternalMeta(const core::ModuleInternalMetaV5& internalMeta, const std::string& encryptionKey);
 
     void assertRosterFormat(const dynamic::EncryptedGroupRosterV5& encryptedData);

@@ -29,8 +29,6 @@ core::ModuleInternalMetaV5 GroupDataEncryptorV5::decryptInternalMeta(
     if (view.version != core::ModuleDataSchema::Version::VERSION_5) {
         throw InvalidEncryptedGroupDataVersionException(std::to_string(view.version));
     }
-    // The signed DIO, not just a signature over the field: this yields the container's `secret`, which must stay
-    // tied to the identity, context and resource the DIO commits to.
     auto dio = _DIOEncryptor.decodeAndVerify(view.dio);
     if (dio.creatorPubKey != view.authorPubKey ||
         dio.fieldChecksums.at("internalMeta") != privmx::crypto::Crypto::sha256(view.internalMeta)) {

@@ -5978,7 +5978,7 @@ TEST_F(GroupApiLyingBridge, ASharedEnvelopeLooksUpAFewUnknownRecipientGroupsAtMo
 
 // ECDSA signatures made and verified per operation, all of it: tree commits, key entries and the group data planes.
 // Counted only where the crypto library was built with `PRIVMX_SIGNATURE_COUNTERS` (builds with tests). The bounds
-// are this branch's counts: the group data planes carry one signature each (their DIO), not three.
+// assume one signature per group data plane, its DIO.
 TEST_F(GroupApiLyingBridge, SignaturesPerOperation) {
     using privmx::crypto::SignatureCounters;
     struct Cost {

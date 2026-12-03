@@ -130,7 +130,7 @@ public:
     static std::string publicMetaTag(const std::string& key, int64_t keyVersion, int64_t metaVersion);
 
     // `HMAC(subkey, "privateMeta" | epoch | privateMetaVersion)`. This plane also encrypts `privateMeta` under the
-    // content key; every field is authentic through the checksums of the one DIO, signed by its `authorPubKey`.
+    // content key.
     static std::string privateMetaTag(const std::string& key, int64_t keyVersion, int64_t metaVersion);
 
     // One subkey per tag purpose, derived from the epoch's content key, which is also the AES key for the meta
