@@ -152,6 +152,12 @@ private:
     // have pinned more) and takes the result back in.
     void loadKeyPins(const std::shared_ptr<KeyContinuityVerifier>& verifier);
     void saveKeyPins(const std::shared_ptr<KeyContinuityVerifier>& verifier);
+    // `store`'s pins for `identity` into `verifier`, and the bodies `adoptPreviousIdentity` staged. Whether the
+    // current slot had to take staged pins in: they are then saved under it.
+    bool loadKeyPinsFrom(PinStoreInterface& store, KeyContinuityVerifier& verifier);
+    // The key pins sealed for `identity` in `store`, nullopt when there are none. Throws LocalStateIntegrityException
+    // when the slot does not open.
+    std::optional<std::string> openKeyPins(PinStoreInterface& store, const crypto::PrivateKey& identity);
     void assertServerVersion();
     std::string generateDIORandomId();
     DataIntegrityObject createDIOExt(
@@ -184,6 +190,7 @@ private:
     bool _renewsLeaves = false;                            // under _mutex
     std::shared_ptr<PinStoreInterface> _pinStore;          // under _mutex
     std::map<std::string, std::string> _stagedPinBodies;   // under _mutex
+    std::vector<std::string> _stagedKeyPinBodies;          // previous identities' key pins, under _mutex
     std::vector<crypto::PrivateKey> _previousIdentities;   // under _mutex
     bool _public = false;                                  // set once, in connectPublic, before the impl is shared
     std::shared_ptr<ContextProvider> _contextProvider;

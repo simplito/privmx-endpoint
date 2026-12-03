@@ -302,20 +302,46 @@ void ConnectionImpl::loadKeyPins(const std::shared_ptr<KeyContinuityVerifier>& v
     if (!store || !verifier) {
         return;
     }
-    const std::string slot = localStateSlot(LocalSeal::KEY_PINS, _userPrivKey.getPublicKey());
-    const std::string blob = store->load(slot).stdString();
+    if (loadKeyPinsFrom(*store, *verifier)) {
+        saveKeyPins(verifier);
+    }
+}
+
+bool ConnectionImpl::loadKeyPinsFrom(PinStoreInterface& store, KeyContinuityVerifier& verifier) {
+    const std::optional<std::string> body = openKeyPins(store, _userPrivKey);
+    try {
+        if (body.has_value()) {
+            verifier.load(body.value());
+        }
+    } catch (const std::out_of_range&) { throw LocalStateIntegrityException("the key pins are malformed"); }
+    std::vector<std::string> staged;
+    {
+        std::shared_lock lock(_mutex);
+        staged = _stagedKeyPinBodies;
+    }
+    for (const std::string& previous : staged) {
+        try {
+            verifier.load(previous);
+        } catch (const std::out_of_range&) {
+            throw LocalStateIntegrityException("a previous identity's key pins are malformed");
+        }
+    }
+    return !staged.empty();
+}
+
+std::optional<std::string> ConnectionImpl::openKeyPins(PinStoreInterface& store, const crypto::PrivateKey& identity) {
+    const std::string slot = localStateSlot(LocalSeal::KEY_PINS, identity.getPublicKey());
+    const std::string blob = store.load(slot).stdString();
     if (blob.empty()) {
-        return;
+        return std::nullopt;
     }
     const std::optional<std::string>
-        body = LocalSeal(_userPrivKey, LocalSeal::KEY_PINS_LABEL, LocalSeal::KEY_PINS_VERSION, slot).open(blob);
+        body = LocalSeal(identity, LocalSeal::KEY_PINS_LABEL, LocalSeal::KEY_PINS_VERSION, slot).open(blob);
     // Never ignored, as with the group pins: a store the Bridge can write must not turn continuity back into first use.
     if (!body.has_value()) {
         throw LocalStateIntegrityException("the key pins do not open");
     }
-    try {
-        verifier->load(body.value());
-    } catch (const std::out_of_range&) { throw LocalStateIntegrityException("the key pins are malformed"); }
+    return body;
 }
 
 void ConnectionImpl::saveKeyPins(const std::shared_ptr<KeyContinuityVerifier>& verifier) {
@@ -326,14 +352,25 @@ void ConnectionImpl::saveKeyPins(const std::shared_ptr<KeyContinuityVerifier>& v
     const std::string slot = localStateSlot(LocalSeal::KEY_PINS, _userPrivKey.getPublicKey());
     const LocalSeal seal(_userPrivKey, LocalSeal::KEY_PINS_LABEL, LocalSeal::KEY_PINS_VERSION, slot);
     const std::string mine = verifier->save();
-    // ponytail: a store contended past LocalSeal's attempts keeps the pins in memory only until the next change.
-    if (!seal.update(*store, [&](const std::optional<std::string>& stored) {
-            return KeyContinuityVerifier::join(stored, mine);
-        })) {
-        LOG_WARN("ConnectionImpl: the key pins were not saved (the pin store kept changing)")
-        return;
+    // Not LocalSeal::update: a slot that does not open is left alone (and reported), never overwritten.
+    for (int attempt = 0; attempt < 8; ++attempt) {
+        const std::string loaded = store->load(slot).stdString();
+        std::optional<std::string> stored;
+        if (!loaded.empty()) {
+            stored = seal.open(loaded);
+            if (!stored.has_value()) {
+                throw LocalStateIntegrityException("the key pins do not open");
+            }
+        }
+        const std::string joined = KeyContinuityVerifier::join(stored, mine);
+        if (store->save(slot, Buffer::from(seal.seal(joined)), Buffer::from(loaded))) {
+            // What another connection on the device pinned meanwhile comes in, too.
+            verifier->load(joined);
+            return;
+        }
     }
-    loadKeyPins(verifier);
+    // ponytail: a store contended past 8 attempts keeps the pins in memory only until the next change.
+    LOG_WARN("ConnectionImpl: the key pins were not saved (the pin store kept changing)")
 }
 
 void ConnectionImpl::acceptKeyChange(
@@ -369,13 +406,22 @@ bool ConnectionImpl::renewsLeaves() {
 
 void ConnectionImpl::setPinStore(std::shared_ptr<PinStoreInterface> store) {
     std::shared_ptr<KeyContinuityVerifier> verifier;
+    bool isPublic = false;
+    {
+        std::shared_lock lock(_mutex);
+        verifier = _keyContinuity;
+        isPublic = _public;
+    }
+    // Key continuity turned on before the store was set: what the store knows comes in first, and a store whose
+    // pins do not open is not taken.
+    const bool takeStaged = store && verifier && !isPublic && loadKeyPinsFrom(*store, *verifier);
     {
         std::unique_lock lock(_mutex);
         _pinStore = store;
-        verifier = _keyContinuity;
     }
-    // Key continuity turned on before the store was set: what the store already knows comes in now.
-    loadKeyPins(verifier);
+    if (takeStaged) {
+        saveKeyPins(verifier);
+    }
 }
 
 std::shared_ptr<PinStoreInterface> ConnectionImpl::getPinStore() {
@@ -420,18 +466,35 @@ void ConnectionImpl::adoptPreviousIdentity(const crypto::PrivateKey& previous) {
             }
         }
     }
-    // Recorded only once the slot opened (or there is none): a failed adoption leaves nothing behind.
-    std::unique_lock lock(_mutex);
-    if (_keyContinuity) {
-        _keyContinuity->trustOwn(previousPub, false);
+    // The previous identity's key pins move to this one, as its group pins do. Opened before anything is recorded.
+    const std::optional<std::string> keyPins = store ? openKeyPins(*store, previous) : std::nullopt;
+    std::shared_ptr<KeyContinuityVerifier> verifier;
+    {
+        // Recorded only once the slot opened (or there is none): a failed adoption leaves nothing behind.
+        std::unique_lock lock(_mutex);
+        verifier = _keyContinuity;
+        if (keyPins.has_value()) {
+            _stagedKeyPinBodies.push_back(keyPins.value());
+        }
+        if (_keyContinuity) {
+            _keyContinuity->trustOwn(previousPub, false);
+        }
+        if (std::none_of(_previousIdentities.begin(), _previousIdentities.end(), [&](const crypto::PrivateKey& k) {
+                return k.getPublicKey().toBase58DER() == previousPub;
+            })) {
+            _previousIdentities.push_back(previous);
+        }
+        if (body.has_value()) {
+            _stagedPinBodies[previousPub] = body.value();
+        }
     }
-    if (std::none_of(_previousIdentities.begin(), _previousIdentities.end(), [&](const crypto::PrivateKey& k) {
-            return k.getPublicKey().toBase58DER() == previousPub;
-        })) {
-        _previousIdentities.push_back(previous);
-    }
-    if (body.has_value()) {
-        _stagedPinBodies[previousPub] = body.value();
+    if (verifier && keyPins.has_value()) {
+        try {
+            verifier->load(keyPins.value());
+        } catch (const std::out_of_range&) {
+            throw LocalStateIntegrityException("the previous identity's key pins are malformed");
+        }
+        saveKeyPins(verifier);
     }
 }
 
