@@ -65,7 +65,8 @@ void PmxDataChannelObserver::OnMessage(const char* buffer, int length, bool bina
             );
             // only a key which is not held can be mended by fetching the keys again; every other failure
             // means the key was found and something else went wrong
-            if (decryptedData.statusCode == static_cast<int64_t>(NoStreamDecryptionKeyException::FULL_CODE) &&
+            if (decryptedData.error &&
+                decryptedData.error->code == NoStreamDecryptionKeyException::FULL_CODE &&
                 _onKeysOutdated) {
                 _onKeysOutdated(_streamRoomId);
             }
