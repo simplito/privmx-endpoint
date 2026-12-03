@@ -54,7 +54,7 @@ std::set<std::string> TreeVerifier::asSet(const std::vector<std::string>& values
 
 GroupRules TreeVerifier::servedRules(const server::GroupInfo& group) {
     try {
-        return TreeCommits::rules(group.policy, group.creator);
+        return TreeCommits::parseRules(group.policy, group.creator);
     } catch (const std::exception&) { throw GroupDataIntegrityException("the served policy does not parse"); }
 }
 
@@ -67,7 +67,8 @@ bool TreeVerifier::describes(const CommitStatement& latest, const server::GroupI
 }
 
 bool TreeVerifier::inItsContext(const server::GroupInfo& group) {
-    return group.resourceId.has_value() && TreeCommits::groupId(group.contextId, group.resourceId.value()) == group.id;
+    return group.resourceId.has_value() &&
+        TreeCommits::deriveGroupId(group.contextId, group.resourceId.value()) == group.id;
 }
 
 std::string TreeVerifier::verifiedKey(
@@ -158,10 +159,9 @@ bool TreeVerifier::checkStatements(const std::vector<Claim>& claims, const Envir
         const CommitStatement& statement = *claim.statement;
         if (entry.atDate.has_value()) {
             // A statement names its group, which has no id yet at seq 1: the creator signs its resourceId instead,
-            // and the bridge derives the id from it. Never the served resourceId, or one group's genesis passes as
-            // another's.
+            // and the bridge derives the id from it. Never the served resourceId.
             const bool namesGroup = statement.seq == 1 ?
-                TreeCommits::groupId(*claim.contextId, statement.groupId) == *claim.groupId :
+                TreeCommits::deriveGroupId(*claim.contextId, statement.groupId) == *claim.groupId :
                 statement.groupId == *claim.groupId;
             bool genuine = namesGroup && !statement.groupId.empty() && statement.treeVersion == TreeMath::TREE_VERSION;
             try {
@@ -351,7 +351,7 @@ TreeVerifier::Step TreeVerifier::step(
             throw GroupDataIntegrityException("a create or policy statement without its policy");
         }
         try {
-            next = TreeCommits::rules(statement.policy.value(), create ? statement.committer : head.rules.creator);
+            next = TreeCommits::parseRules(statement.policy.value(), create ? statement.committer : head.rules.creator);
         } catch (const std::invalid_argument& e) { throw GroupDataIntegrityException(e.what()); }
         if (next->hash != statement.policyHash) {
             throw GroupDataIntegrityException("a policy that does not hash to the policyHash signed");
@@ -399,8 +399,7 @@ void TreeVerifier::verifyChain(
         grantKeys = {canonicalKey(pin.groupPubKey)};
     } else {
         // A pin loaded without its roster. The roster to continue from is replayed from genesis and must end at
-        // exactly the pinned statement (so it reproduces the pinned rosterHash); the head, tree hash included, is the
-        // replayed one.
+        // exactly the pinned statement; the head, tree hash included, is the replayed one.
         Openers known = openersAt(groupId, contextId, pin.seq, pin.digest, environment);
         head = known.head;
         grantKeys = std::move(known.grantKeys);
@@ -449,10 +448,8 @@ void TreeVerifier::verify(const server::GroupInfo& group, Scope scope, const Env
         throw GroupDataIntegrityException("the latest statement does not describe the served group");
     }
 
-    // And the tree, by hash: every record served (and, in the path view, every copath subtree through its hash). In
-    // the path view the other seats are only bound through those copath hashes, so the seat checks here and below
-    // read a `leafAssignment` the hash does not cover outside the caller's own leaf. That view is only ever climbed,
-    // never wrapped to; every planning path reads the "plan" view, where the hash covers all of it.
+    // And the tree, by hash: every record served (and, in the path view, every copath subtree through its hash).
+    // The path view is only ever climbed; every planning path reads the "plan" view, whose hash covers all of it.
     std::string treeHash;
     std::map<std::uint32_t, std::string> subtreeHashes;
     try {
@@ -475,11 +472,8 @@ void TreeVerifier::verify(const server::GroupInfo& group, Scope scope, const Env
         throw GroupDataIntegrityException("a tree that does not hash to the latest statement's");
     }
 
-    // Each filled node vouched for by the statement that set it, whose committer is still on the roster: a removal
-    // blanks or re-keys every node the leaver set, so a node still vouched for by a former member is a planted one.
-    // And over the very subtree it was minted over: a node rolled back to an older, genuinely vouched generation
-    // sits over children re-keyed since, which a removal would not blank. (A served node off the path view's hashed
-    // path has no subtree hash, and is refused.)
+    // Each filled node vouched for by the statement that set it, whose committer is still on the roster: a node
+    // still vouched for by a former member is a planted one. And over the very subtree it was minted over.
     std::vector<CommitStatement> toVerify{latest};
     std::set<std::uint64_t> cited;
     std::set<std::uint32_t> recorded;
@@ -521,8 +515,7 @@ void TreeVerifier::verify(const server::GroupInfo& group, Scope scope, const Env
     verifyStatements(group.id, group.contextId, toVerify, environment, checkedNow);
 
     // History: never behind what this session has verified, and connected to it by statements of members. Against
-    // the pin as it stands when this state is stored: one a concurrent verification moved meanwhile, perhaps onto
-    // another branch, is checked against afresh rather than overwritten.
+    // the pin as it stands when this state is stored, so a concurrent move is checked against, not overwritten.
     Pin pin = pinOf(group.id);
     for (;;) {
         // A hint is no verified state: the first-contact checks run as well.
@@ -558,6 +551,8 @@ void TreeVerifier::verify(const server::GroupInfo& group, Scope scope, const Env
     }
 }
 
+// For a pin that appeared or moved after `movesPin` looked (a concurrent read, or stored records merged in):
+// the latest statement moves it, so its committer's key must be accepted now too.
 void TreeVerifier::assertValidNow(
     const std::string& groupId,
     const std::string& contextId,
@@ -565,8 +560,6 @@ void TreeVerifier::assertValidNow(
     const Environment& environment,
     bool& checkedNow
 ) {
-    // For a pin that appeared or moved after `movesPin` looked (a concurrent read, or stored records merged in):
-    // the latest statement moves it, so its committer's key must be accepted now too.
     if (!checkedNow) {
         verifyStatements(groupId, contextId, {latest}, environment, true);
         checkedNow = true;
@@ -599,7 +592,7 @@ bool TreeVerifier::storeIfPinned(
         }
         moved = movedLocked(groupId, before, stored, raised);
     }
-    notify(moved);
+    notifyPinsMoved(moved);
     return true;
 }
 
@@ -638,7 +631,7 @@ std::optional<bool> TreeVerifier::movedLocked(
     return major;
 }
 
-void TreeVerifier::notify(std::optional<bool> major) {
+void TreeVerifier::notifyPinsMoved(std::optional<bool> major) {
     if (major.has_value() && _onPinsMoved) {
         _onPinsMoved(major.value());
     }
@@ -693,7 +686,7 @@ TreeVerifier::Pin TreeVerifier::checkedHint(
         moved = movedLocked(groupId, before, it->second, false);
         now = checked;
     }
-    notify(moved);
+    notifyPinsMoved(moved);
     return now;
 }
 
@@ -797,7 +790,7 @@ void TreeVerifier::pinCommitted(
         }
         moved = movedLocked(groupId, before, stored, raised);
     }
-    notify(moved);
+    notifyPinsMoved(moved);
 }
 
 void TreeVerifier::assertSeatsMatchRoster(
@@ -915,6 +908,8 @@ TreeVerifier::Openers TreeVerifier::openersAt(
     return known;
 }
 
+// Only the statements since the last answer: the same checks a fetch from seq 1 makes. Replayed forward from the
+// genesis roster, so each committer was a member when it signed.
 void TreeVerifier::chainFromGenesis(
     const std::string& groupId,
     const std::string& contextId,
@@ -923,9 +918,6 @@ void TreeVerifier::chainFromGenesis(
     const std::string& pinDigest,
     const Environment& environment
 ) {
-    // Only the statements since the last answer: the same checks a fetch from seq 1 makes, the earlier ones having
-    // passed them already. Replayed forward from the genesis roster, so each committer was a member when it signed and
-    // the pinned roster hash is the replayed roster's.
     followChain(groupId, contextId, known.head, known.grantKeys, pinSeq, environment, [&](const CommitStatement& s) {
         known.byEpoch.emplace(s.keyVersion, s);
     });
@@ -1023,7 +1015,7 @@ void TreeVerifier::refusedAsLostRace(const std::string& groupId, std::uint64_t s
         stored.refusedSeq = std::max(stored.refusedSeq, seq);
         moved = movedLocked(groupId, before, stored, false);
     }
-    notify(moved);
+    notifyPinsMoved(moved);
 }
 
 void TreeVerifier::assertMaySignAt(const std::string& groupId, std::uint64_t seq) {
@@ -1086,9 +1078,7 @@ void TreeVerifier::mergeStored(const std::map<std::string, Pin>& stored, bool on
                 continue;
             }
             // M4: whoever holds the previous key can write its slot, so its record is a hint, never a verified state:
-            // seq, digest, context and tree hash only. Without grant key and epoch it satisfies no `pinnedAt` and
-            // moves no `pinnedKeyVersion`; without roster the next read that passes it replays the chain from genesis
-            // to it (`verifyChain`), one at its seq takes it only as the genuine latest statement. Never `refusedSeq`.
+            // seq, digest, context and tree hash only: it satisfies no `pinnedAt` and moves no `pinnedKeyVersion`.
             Pin hint;
             hint.contextId = record.contextId;
             hint.seq = record.seq;

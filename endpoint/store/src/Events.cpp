@@ -50,7 +50,6 @@ std::string StoreFileDeletedEvent::toJSON() const {
     return core::JsonSerializer<StoreFileDeletedEvent>::serialize(*this);
 }
 
-//
 std::shared_ptr<core::SerializedEvent> StoreCreatedEvent::serialize() const {
     return std::make_shared<core::SerializedEvent>(
         core::SerializedEvent{core::EventVarSerializer::getInstance()->serialize(*this)}
@@ -92,8 +91,6 @@ std::shared_ptr<core::SerializedEvent> StoreFileDeletedEvent::serialize() const 
         core::SerializedEvent{core::EventVarSerializer::getInstance()->serialize(*this)}
     );
 }
-
-//
 
 bool Events::isStoreCreatedEvent(const core::EventHolder& handler) {
     return handler.type() == "storeCreated";

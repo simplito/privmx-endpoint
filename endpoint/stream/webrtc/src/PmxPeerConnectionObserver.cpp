@@ -179,14 +179,12 @@ void PmxPeerConnectionObserver::OnAddTrack(
         streamIds.push_back(streamId.std_string());
     }
     _trackToStreamIds.set(track->id().std_string(), streamIds);
-    // Room interface
     std::shared_ptr<privmx::endpoint::stream::OnTrackInterface> roomOnTrackInterface = nullptr;
     {
         std::shared_lock<std::shared_mutex> lock(_onTrackInterfaceMutex);
         if (_roomOnTrackInterface)
             roomOnTrackInterface = _roomOnTrackInterface;
     }
-    // callback OnRemoteTrack
     for (const auto& stream : streams.std_vector()) {
         auto tmp = _streamOnTrackInterfacesMap->get(stream->id().std_string());
         if (tmp.has_value()) {
@@ -208,7 +206,6 @@ void PmxPeerConnectionObserver::OnAddTrack(
             TrackAction::ADDED
         );
     }
-    // callback on data
     if (dataType == DataType::VIDEO) {
         auto videoTrack = static_cast<libwebrtc::RTCVideoTrack*>(track.get());
         // a recycled track still renders into the renderer of the Stream it carried before
@@ -239,14 +236,12 @@ void PmxPeerConnectionObserver::OnRemoveTrack(
     std::vector<std::string> streamIds;
     for (const auto& streamId : receiver->stream_ids().std_vector())
         streamIds.push_back(streamId.std_string());
-    // Room interface
     std::shared_ptr<privmx::endpoint::stream::OnTrackInterface> roomOnTrackInterface = nullptr;
     {
         std::shared_lock<std::shared_mutex> lock(_onTrackInterfaceMutex);
         if (_roomOnTrackInterface)
             roomOnTrackInterface = _roomOnTrackInterface;
     }
-    // callback on track
     for (const auto& stream : streams.std_vector()) {
         auto tmp = _streamOnTrackInterfacesMap->get(stream->id().std_string());
         if (tmp.has_value()) {

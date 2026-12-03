@@ -70,6 +70,12 @@ public:
     int64_t getConnectionId();
     core::PagingList<Context> listContexts(const PagingQuery& pagingQuery);
     PagingList<UserInfo> listContextUsers(const std::string& contextId, const PagingQuery& pagingQuery);
+    // userId -> public key (Base58DER) the Context lists for `userIds`; one it does not list is left out.
+    // Asked in pages of ListQueryMapper::BRIDGE_MAX_BATCH_SIZE.
+    std::map<std::string, std::string> listedPubKeys(
+        const std::string& contextId,
+        const std::vector<std::string>& userIds
+    );
     std::vector<std::string> subscribeFor(const std::vector<std::string>& subscriptionQueries);
     void unsubscribeFrom(const std::vector<std::string>& subscriptionIds);
     std::string buildSubscriptionQuery(
@@ -98,9 +104,8 @@ public:
     std::shared_ptr<PinStoreInterface> getPinStore();
     // `<kind>/<scope>/<public key of identity>`, scope = `localStateScope()`.
     std::string localStateSlot(const std::string& kind, const crypto::PublicKey& identity);
-    // The group pins the store holds for `previous` (an identity key this user had before), opened with it and
-    // kept for every GroupApi created afterwards to adopt. Nothing stored: nothing to adopt. Throws
-    // LocalStateIntegrityException when the stored blob does not open (nothing is staged).
+    // The group pins the store holds for `previous` (an identity key this user had before), opened with it and kept
+    // for every GroupApi created afterwards to adopt. Throws LocalStateIntegrityException when the blob does not open.
     void adoptPreviousIdentity(const crypto::PrivateKey& previous);
     // The bodies `adoptPreviousIdentity` staged, by previous public key.
     std::map<std::string, std::string> getStagedPinBodies();

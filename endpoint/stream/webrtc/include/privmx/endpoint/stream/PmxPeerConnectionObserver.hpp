@@ -97,7 +97,6 @@ private:
     privmx::utils::ThreadSaveMap<std::string, std::vector<std::string>> _trackToStreamIds;
 
     std::optional<std::function<void(libwebrtc::scoped_refptr<libwebrtc::RTCIceCandidate>)>> _onIceCandidate;
-    // onTrackInterfaces
     std::shared_mutex _onTrackInterfaceMutex;
     std::shared_ptr<OnTrackInterface> _roomOnTrackInterface;
     std::shared_ptr<privmx::utils::ThreadSaveMap<std::string, std::shared_ptr<OnTrackInterface>>>

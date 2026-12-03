@@ -140,7 +140,6 @@ std::vector<AudioDevice> StreamApiImpl::getAudioDevices() {
     std::string name, deviceId;
     name.resize(255);
     deviceId.resize(255);
-    // Audio
     libwebrtc::scoped_refptr<libwebrtc::RTCAudioDevice> audioDevice = _peerConnectionFactory->GetAudioDevice();
     uint32_t audio_num = audioDevice->RecordingDevices();
     for (uint32_t i = 0; i < audio_num; ++i) {
@@ -154,7 +153,6 @@ std::vector<VideoDevice> StreamApiImpl::getVideoDevices() {
     std::string name, deviceId;
     name.resize(255);
     deviceId.resize(255);
-    // Video
     libwebrtc::scoped_refptr<libwebrtc::RTCVideoDevice> videoDevice = _peerConnectionFactory->GetVideoDevice();
     uint32_t video_num = videoDevice->NumberOfDevices();
     for (uint32_t i = 0; i < video_num; ++i) {
@@ -168,7 +166,6 @@ std::vector<DesktopDevice> StreamApiImpl::getDesktopDevices(DesktopType desktopT
     std::string name, deviceId;
     name.resize(255);
     deviceId.resize(255);
-    // Desktop
     libwebrtc::scoped_refptr<libwebrtc::RTCDesktopDevice> desktopDevice = _peerConnectionFactory->GetDesktopDevice();
     libwebrtc::scoped_refptr<libwebrtc::RTCDesktopMediaList> desktopMediaList;
     if (desktopType == DesktopType::Screen) {

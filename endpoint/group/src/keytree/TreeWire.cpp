@@ -53,8 +53,8 @@ server::GroupTreeEdge TreeWire::toWire(const TreeEdge& edge) {
     return wire;
 }
 
+// A submission carries no author: the bridge records whoever made the call.
 server::GroupArchiveRung TreeWire::toWire(const ArchiveRung& rung) {
-    // A submission carries no author: the bridge records whoever made the call.
     server::GroupArchiveRung wire;
     wire.atKeyVersion = static_cast<std::int64_t>(rung.span.at);
     wire.targetKeyVersion = static_cast<std::int64_t>(rung.span.target);

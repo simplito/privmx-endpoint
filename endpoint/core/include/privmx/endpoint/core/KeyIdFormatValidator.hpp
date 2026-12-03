@@ -24,14 +24,10 @@ public:
     virtual bool isKeyIdFormatValid(const std::string& keyId) = 0;
 
 protected:
-    // Default Key
-    // - 16 bites of data in Hex
+    // 16 bites of data in Hex
     bool hasDefaultKeyIdFormat(const std::string& keyId);
 
-    // Extended KeyId
-    // - always in < > brackets
-    // - separator between elements '-'
-    // - if prefix is empty separator is not used for prefix
+    // Extended KeyId: always in < > brackets, elements separated by '-'; an empty prefix uses no separator.
     bool hasExtendedKeyIdFormat(const std::string& keyId, const std::string& prefix, size_t dataElements);
 };
 

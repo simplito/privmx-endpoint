@@ -45,7 +45,7 @@ using namespace privmx::endpoint::group;
 using namespace privmx::endpoint::group::keytree;
 
 // What the bridge derives from the context and the resourceId the genesis statement signs.
-const std::string GROUP_ID = TreeCommits::groupId("ctx", "res");
+const std::string GROUP_ID = TreeCommits::deriveGroupId("ctx", "res");
 
 // What the test groups are created with unless a test says otherwise: every rule "members", so the existing tests,
 // whose removers and adders are plain users, keep their meaning.
@@ -198,7 +198,7 @@ public:
     std::vector<std::string> users() const { return usersOf(state, managers); }
 
     // The rules the stored policy and creator sign.
-    privmx::endpoint::group::keytree::GroupRules rules() const { return TreeCommits::rules(policy, creator); }
+    privmx::endpoint::group::keytree::GroupRules rules() const { return TreeCommits::parseRules(policy, creator); }
 
     // The shared lost-race check: a statement not extending the stored latest is answered ROTATED_ALREADY.
     void assertExtendsHead(const server::GroupTreeCommit& wire) const {
@@ -466,7 +466,7 @@ public:
         assertExtendsHead(commit);
         ASSERT_TRUE(seatOf(state, committer).has_value()) << "only a seated member commits";
         ASSERT_TRUE(commit.policy.has_value());
-        const privmx::endpoint::group::keytree::GroupRules next = TreeCommits::rules(commit.policy.value(), creator);
+        const privmx::endpoint::group::keytree::GroupRules next = TreeCommits::parseRules(commit.policy.value(), creator);
         checkStatement(commit, CommitOp::Policy, committer, state, rosterVersion, {}, {}, {}, managers, {}, next);
         policy = commit.policy.value();
         commits.push_back(commit);

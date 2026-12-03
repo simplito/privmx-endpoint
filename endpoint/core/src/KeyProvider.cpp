@@ -415,7 +415,6 @@ void KeyProvider::verifyData(
     std::unordered_map<std::string, DecryptedEncKeyV2>& decryptedKeys,
     const EncKeyLocation& location
 ) {
-    //create data validation request
     for (auto it = decryptedKeys.begin(); it != decryptedKeys.end(); ++it) {
         verifyKeyLocation(it->second, location);
     }

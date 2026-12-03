@@ -17,7 +17,6 @@ using namespace privmx::endpoint::group;
 // so without this prefix a rung could be replayed as a type 2 envelope and opened as message content.
 const std::string GroupEnvelopeEncryptor::ECIES_DOMAIN = "PMXENV1";
 
-// Domain label on the per-chunk key derivation. See `chunkKey`.
 const std::string GroupEnvelopeEncryptor::CHUNK_KEY_LABEL = "privmx/group/file-chunk";
 
 // Domain label on the location digest: a digest of a path can never be mistaken for a digest of anything else.
@@ -35,9 +34,9 @@ const std::string GroupEnvelopeEncryptor::SEQUENCE_MARK_LABEL = "privmx/group/se
 
 // -- header --------------------------------------------------------------------------------------------
 
+// Length-prefixed and kind-tagged, so no two different paths share an encoding: {"ab"} is not {"a","b"}, and a
+// name is not an identifier with the same bytes.
 std::string GroupEnvelopeEncryptor::canonicalPath(const Path& path) {
-    // Length-prefixed and kind-tagged, so no two different paths share an encoding: {"ab"} is not {"a","b"},
-    // and a name is not an identifier with the same bytes.
     std::string canonical = EnvelopeWriter::toBE(path.size(), 4);
     for (const PathSegment& segment : path) {
         canonical.push_back(segment.isId ? '\x01' : '\x00');
@@ -47,9 +46,9 @@ std::string GroupEnvelopeEncryptor::canonicalPath(const Path& path) {
     return canonical;
 }
 
+// With no segment every value of a group would be bound to the same spot, and any two could be swapped.
 EnvelopeBinding GroupEnvelopeEncryptor::bindLocation(const Path& location) {
     if (location.empty()) {
-        // With no segment every value of a group would be bound to the same spot, and any two could be swapped.
         throw InvalidEnvelopeFormatException("a location needs at least one segment");
     }
     return EnvelopeBinding{
@@ -196,39 +195,37 @@ std::size_t GroupEnvelopeEncryptor::checkSealedPrefix(
     return offset;
 }
 
+// Binding the index makes a chunk unusable in any other position; binding the per-file key makes it unusable in
+// any other file. The label keeps this separate from future derivations off the same key.
 std::string GroupEnvelopeEncryptor::chunkKey(const std::string& fileKey, ChunkIndex index) {
-    // Binding the index makes a chunk unusable in any other position; binding the per-file key makes it
-    // unusable in any other file. The label keeps this separate from future derivations off the same key.
     return privmx::crypto::Crypto::hmacSha256(fileKey, CHUNK_KEY_LABEL + EnvelopeWriter::toBE(index, 4));
 }
 
+// The sender key is a throwaway, never retained: it carries out one ECDH with the reader's key. A fresh one per
+// wrap, because the ECIES layer derives its IV from it.
 std::string GroupEnvelopeEncryptor::wrapContentKey(
     const privmx::crypto::PublicKey& pubKey,
     const std::string& contentKey,
     const std::string& domain
 ) {
-    // Throwaway, never retained: it exists only to carry out one ECDH with the reader's key. A fresh one per
-    // wrap, because the ECIES layer derives its IV from the sender key.
     privmx::crypto::PrivateKey ephemeralPrivKey = privmx::crypto::PrivateKey::generateRandom();
     return privmx::crypto::EciesEncryptor::encrypt(pubKey, domain + contentKey, ephemeralPrivKey);
 }
 
+// The key we resolved must be the key the envelope names, or a hostile server could steer us onto another epoch's
+// key. A blob that is not ours — above all an epoch-ladder rung — is refused: see ECIES_DOMAIN.
 std::string GroupEnvelopeEncryptor::unwrapContentKey(
     const privmx::crypto::PrivateKey& groupPrivKey,
     const std::string& groupPubKeyBase58,
     const std::string& wrap,
     const std::string& domain
 ) {
-    // The key we resolved must be the key the envelope names, or a hostile server could steer us onto another
-    // epoch's key with only the ECIES 4-byte checksum between us and a wrong answer.
     if (groupPrivKey.getPublicKey() !=
         privmx::crypto::PublicKeyCache::getInstance()->fromBase58DER(groupPubKeyBase58)) {
         throw InvalidEnvelopeFormatException("resolved key does not match the key named by the envelope");
     }
     std::string unwrapped = privmx::crypto::EciesEncryptor::decrypt(groupPrivKey, wrap);
     if (unwrapped.rfind(domain, 0) != 0 || unwrapped.size() != domain.size() + CONTENT_KEY_SIZE) {
-        // Not one of ours. Most importantly: an epoch-ladder rung, which is the same ECIES construction
-        // addressed to the same key but carries a grant private key. See ECIES_DOMAIN above.
         throw InvalidEnvelopeFormatException("wrapped key is not a group envelope key");
     }
     return unwrapped.substr(domain.size());
@@ -420,6 +417,8 @@ OpenedEnvelope GroupEnvelopeEncryptor::openSharedEnvelope(
 
 // -- type 2 --------------------------------------------------------------------------------------------
 
+// No author signature: the sender is anonymous by construction, so a signature by the throwaway key would attest
+// to nothing. The header is authenticated by being inside the encrypt-then-MAC payload.
 core::Buffer GroupEnvelopeEncryptor::packAnonymousEnvelope(
     const std::string& groupId,
     const privmx::crypto::PublicKey& groupPubKey,
@@ -431,8 +430,6 @@ core::Buffer GroupEnvelopeEncryptor::packAnonymousEnvelope(
 
     std::string out = header;
     EnvelopeWriter::putField(out, wrapContentKey(groupPubKey, contentKey));
-    // No author signature: the sender is anonymous by construction, so a signature by the throwaway key would
-    // attest to nothing. The header is authenticated by being inside this encrypt-then-MAC payload.
     out.append(_dataEncryptor
                    .encrypt(core::Buffer::from(header + binding.locationDigest + content.stdString()), contentKey)
                    .stdString());
@@ -706,14 +703,14 @@ std::string sequenceMarkBody(
 }
 } // namespace
 
+// The key says which sequence and which position: an item moved, replayed or lifted into another sequence does
+// not open.
 core::Buffer GroupEnvelopeEncryptor::packSequenceItem(
     const std::string& sequenceId,
     const std::string& sequenceKey,
     std::uint64_t index,
     const core::Buffer& data
 ) {
-    // The key says which sequence and which position: an item moved, replayed or lifted into another
-    // sequence does not open.
     const std::string key = privmx::crypto::Crypto::hmacSha256(
         sequenceKey, SEQUENCE_ITEM_LABEL + EnvelopeWriter::toBE(index, 8)
     );

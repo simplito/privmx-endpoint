@@ -112,6 +112,7 @@ group::PathSegment VarDeserializer::deserialize<group::PathSegment>(
     };
 }
 
+// Absent fields mean "not set": the call itself refuses options that name no author.
 template<>
 group::DecryptOptions VarDeserializer::deserialize<group::DecryptOptions>(
     const Poco::Dynamic::Var& val,
@@ -119,7 +120,6 @@ group::DecryptOptions VarDeserializer::deserialize<group::DecryptOptions>(
 ) {
     core::TypeValidator::validateObject(val, name);
     Poco::JSON::Object::Ptr obj = val.extract<Poco::JSON::Object::Ptr>();
-    // Absent fields mean "not set": the call itself refuses options that name no author.
     return {
         .expectedAuthor = deserializeOptional<std::string>(obj->get("expectedAuthor"), name + ".expectedAuthor")
                               .value_or(std::string()),

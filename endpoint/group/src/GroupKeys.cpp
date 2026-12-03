@@ -51,7 +51,7 @@ privmx::crypto::PrivateKey GroupKeys::resolveGroupPrivKey(
     const VerifiedGroup* verified = reuse ? seatedRead :
                                             (fresh->verified.has_value() ? &fresh->verified.value() : nullptr);
     const server::GroupInfo& group = reuse ? **seatedRead : fresh->group();
-    const auto session = deps.sessions.of(groupId); // after the read: the bridge serves the group
+    const auto session = deps.sessions.getOrCreate(groupId); // after the read: the bridge serves the group
 
     const int64_t currentEpoch = group.keyVersion;
     const auto cache = with != nullptr ? with->cache : session->treeKeys();
@@ -78,8 +78,7 @@ privmx::crypto::PrivateKey GroupKeys::resolveGroupPrivKey(
     // The resolver refuses an unseated read before any key, so a key comes off `verified`.
     if (resolved.key.has_value()) {
         // The climb to the current epoch went through, so the served path is the caller's to vouch for: refill
-        // whatever blanks a removal left on it, and re-key what somebody outside it set. Only recorded here: it runs
-        // at the end of a later GroupApi call on the group (`runDueWork`), never inside a container's key lookup.
+        // whatever blanks a removal left on it. Only recorded here: it runs later, in `runDueWork`.
         deferred.scheduleSelfUpdateIfNeeded(groupId, *verified);
         // A rotation this session saw happen: holding both keys, it can check (and repair) the new epoch's rungs.
         const std::uint32_t cur = keytree::GroupKeyResolver::epochOf(currentEpoch);
@@ -136,7 +135,7 @@ keytree::ResolveResult GroupKeys::resolveDescending(
             resolved.descent == keytree::DescentFailure::EraBoundary;
     };
     const std::uint32_t current = keytree::GroupKeyResolver::epochOf(group->keyVersion);
-    const std::uint32_t floor = deps.sessions.of(group->id)->treeKeys()->raiseFloor(
+    const std::uint32_t floor = deps.sessions.getOrCreate(group->id)->treeKeys()->raiseFloor(
         keytree::GroupKeyResolver::ladderFloor(group->eraFloor.value_or(1), group->keyVersion)
     );
     // Below the floor the descent ends at the floor whatever was fetched, so the path goes no lower.
@@ -173,8 +172,6 @@ server::GroupGetKeyArchiveResult GroupKeys::fetchKeyArchive(
     server::GroupGetKeyArchiveResult archive = deps.serverApi.groupGetKeyArchive(params);
     // A window comes a page of rungs at a time: read on from the last page's top epoch while pages come full. That
     // epoch's rungs come again whole on the next page, so they are dropped from this one first.
-    // Every further page starts higher, at most at the window's top epoch, so a window takes at most one page per
-    // epoch: a bridge serving tops past the window, or pages that never end, gets no more requests than that.
     server::GroupGetKeyArchiveModel next = params;
     const std::int64_t to = params.toKeyVersion.value_or(INT64_MAX);
     for (std::size_t served = archive.rungs.size(); !params.spans.has_value() && served >= ARCHIVE_RUNGS_PER_PAGE;) {
@@ -194,7 +191,7 @@ server::GroupGetKeyArchiveResult GroupKeys::fetchKeyArchive(
         served = page.rungs.size();
     }
     // Remembered no higher than the verified epoch: an epoch the archive names past it is only the bridge's word.
-    deps.sessions.of(group->id)->treeKeys()->raiseFloor(
+    deps.sessions.getOrCreate(group->id)->treeKeys()->raiseFloor(
         std::min(
             keytree::GroupKeyResolver::ladderFloor(
                 archive.eraFloor, keytree::GroupKeyResolver::newestEpoch(group, archive)
@@ -332,8 +329,7 @@ core::DecryptedEncKeyV2 GroupKeys::encKeyById(
             });
         });
         // An epoch past the verified pin (a rotation this session has not read yet) has no opener to check its
-        // wrapper against: the group is read again, which moves the pin. The entry is still the one looked up:
-        // `groupGet` serves only the current epochs, and the lookup's epoch may be one already behind them.
+        // wrapper against: the group is read again, which moves the pin. The entry is still the one looked up.
         if (candidates.empty() || pastThePin) {
             moduleKeys = moduleKeysOf(true);
             if (auto current = filterToKeyId(moduleKeys.groupKeys, groupId, keyId);
@@ -346,8 +342,7 @@ core::DecryptedEncKeyV2 GroupKeys::encKeyById(
         throw core::EncryptionKeyValidationException("Group " + groupId + " publishes no key " + keyId);
     }
     // The key provider opens one route per group, the first; the opener check below must judge that route and no
-    // other. With every served route checked, a key a former member sealed to an old epoch's grant key passed as soon
-    // as the bridge listed beside it any epoch that member had opened.
+    // other, or a key a former member sealed to an old epoch's grant key would pass.
     candidates.erase(candidates.begin() + 1, candidates.end());
     candidates.front().keys.erase(candidates.front().keys.begin() + 1, candidates.front().keys.end());
 
@@ -389,7 +384,7 @@ core::DecryptedEncKeyV2 GroupKeys::encKeyById(
         throw core::EncryptionKeyValidationException("Group key " + keyId + " is served without its epoch");
     }
     const std::int64_t epoch = routeEpoch.value();
-    const auto session = deps.sessions.of(groupId);
+    const auto session = deps.sessions.getOrCreate(groupId);
     session->envelopeKeyEpochs.set(keyId, epoch);
     session->envelopeKeys.set(keyId, found);
     if (epochOut != nullptr) {
@@ -425,7 +420,7 @@ privmx::crypto::PrivateKey GroupKeys::grantKeyForPubKey(
         if (entry.keyVersion >= 1 && privmx::crypto::PublicKey::fromBase58DER(entry.groupPubKey) == target) {
             const privmx::crypto::PrivateKey key = resolveGroupPrivKey(groupId, entry.keyVersion, nullptr, nullptr);
             if (key.getPublicKey() == target) {
-                deps.sessions.of(groupId)->envelopeGrantEpochs.set(groupPubKeyBase58, entry.keyVersion);
+                deps.sessions.getOrCreate(groupId)->envelopeGrantEpochs.set(groupPubKeyBase58, entry.keyVersion);
                 if (epochOut != nullptr) {
                     *epochOut = entry.keyVersion;
                 }
@@ -436,6 +431,8 @@ privmx::crypto::PrivateKey GroupKeys::grantKeyForPubKey(
     throw InvalidEnvelopeFormatException("envelope names a group key that is not in this group's history");
 }
 
+// The resolver answers "no key" for anything but a rollback: the caller then holds no leaf in this group's tree
+// at that epoch.
 core::KeyProvider::GroupPrivKeyResolver GroupKeys::resolverOver(
     const VerifiedGroup* seatedRead,
     const ClimbWith* with
@@ -446,9 +443,6 @@ core::KeyProvider::GroupPrivKeyResolver GroupKeys::resolverOver(
             return resolveGroupPrivKey(groupId, epoch, seatedRead, with);
         } catch (const GroupHistoryForkException&) {
             throw; // a rollback is not "no key": it must reach the caller as itself
-        } catch (...) {
-            // caller holds no leaf in this group's tree at this epoch — skip
-            return std::nullopt;
-        }
+        } catch (...) { return std::nullopt; }
     };
 }

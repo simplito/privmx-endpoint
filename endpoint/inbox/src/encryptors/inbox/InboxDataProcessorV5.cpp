@@ -96,7 +96,6 @@ InboxPublicDataV5AsResult InboxDataProcessorV5::unpackPublicOnly(const Poco::Dyn
     return unpackPublic(publicData);
 }
 
-/// PRIVATE METHODS
 InboxPublicDataV5AsResult InboxDataProcessorV5::unpackPublic(const Poco::Dynamic::Var& publicData) {
     InboxPublicDataV5AsResult result;
     result.dataStructureVersion = InboxDataSchema::Version::VERSION_5;

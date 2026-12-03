@@ -21,11 +21,8 @@ namespace privmx {
 namespace endpoint {
 namespace store {
 
-/**
- * Wraps a shared CacheInterface instance and prepends a fixed prefix to every key,
- * providing namespace isolation between different Bridge URLs and users
- * without requiring separate cache instances.
- */
+// Wraps a shared CacheInterface instance and prepends a fixed prefix to every key, providing namespace isolation
+// between different Bridge URLs and users without requiring separate cache instances.
 class CacheScopedNamespace : public CacheInterface {
 public:
     CacheScopedNamespace(std::string prefix, std::shared_ptr<CacheInterface> inner)

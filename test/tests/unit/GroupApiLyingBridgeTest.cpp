@@ -239,7 +239,7 @@ struct Bridge {
     Poco::Dynamic::Var answerSpace(const std::string& caller, const std::string& method, Poco::JSON::Object::Ptr params) {
         if (method == "spaceCreate") {
             const auto model = server::SpaceCreateModel::fromJSON(params);
-            const std::string id = TreeCommits::spaceId(model.contextId, model.resourceId);
+            const std::string id = TreeCommits::deriveSpaceId(model.contextId, model.resourceId);
             StoredSpace& space = spaces[id];
             space.info.id = id;
             space.info.contextId = model.contextId;
@@ -489,7 +489,7 @@ struct Bridge {
             tree.keyOf = [this](const std::string& id) { return users.at(id).getPublicKey(); };
             tree.resourceId = model.resourceId;
             tree.contextId = model.contextId;
-            tree.groupId = TreeCommits::groupId(model.contextId, model.resourceId);
+            tree.groupId = TreeCommits::deriveGroupId(model.contextId, model.resourceId);
             tree.create(
                 model.tree, PublicKey::fromBase58DER(model.groupPubKey), caller, model.commit,
                 std::set<std::string>(model.managers.begin(), model.managers.end())
@@ -1170,7 +1170,7 @@ protected:
         statement.committerSeat = seatOf(bridge.tree.state, committer).value();
         statement.path.clear();
         statement.policy = policy;
-        statement.policyHash = TreeCommits::rules(policy, bridge.tree.creator).hash;
+        statement.policyHash = TreeCommits::parseRules(policy, bridge.tree.creator).hash;
         bridge.tree.changePolicy(committer, TreeCommits::toWire(signedBy(committer, statement)));
     }
 
@@ -1256,7 +1256,7 @@ TEST_F(GroupApiLyingBridge, SECURITY_ADeletedGroupsKeysAreNotServedToAGroupRecre
     CommitStatement genesis = TreeCommits::statementFor(
         plan, CommitOp::Create, recreated.resourceId, privmx::utils::Utils::getNowTimestamp(), 1,
         plan.grantKey.getPublicKey().toBase58DER(), 1, {"alice", "bob"}, {}, "bob", {}, {}, {},
-        TreeCommits::rules(OPEN_POLICY, "bob").hash
+        TreeCommits::parseRules(OPEN_POLICY, "bob").hash
     );
     genesis.policy = OPEN_POLICY;
     TreeCommits::sign(genesis, bob);
@@ -2248,7 +2248,7 @@ TEST_F(GroupApiLyingBridge, AnAdditionLosingTheRaceToAPolicyChangeIsPlannedAgain
     const CommitStatement landed = TreeCommits::fromWire(bridge.tree.commits.back());
     EXPECT_EQ(landed.op, CommitOp::Add);
     EXPECT_EQ(landed.seq, 3u);
-    EXPECT_EQ(landed.policyHash, TreeCommits::rules(narrowed, "alice").hash) << "the new policy copied";
+    EXPECT_EQ(landed.policyHash, TreeCommits::parseRules(narrowed, "alice").hash) << "the new policy copied";
     EXPECT_NO_THROW(client("carol").getGroup(groupId));
 }
 
@@ -3229,7 +3229,7 @@ TEST_F(GroupApiLyingBridge, SECURITY_ARecreatedGroupIsAForkInTheNextSession) {
     CommitStatement genesis = TreeCommits::statementFor(
         plan, CommitOp::Create, recreated.resourceId, privmx::utils::Utils::getNowTimestamp(), 1,
         plan.grantKey.getPublicKey().toBase58DER(), 1, {"alice", "bob"}, {}, "bob", {}, {}, {},
-        TreeCommits::rules(OPEN_POLICY, "bob").hash
+        TreeCommits::parseRules(OPEN_POLICY, "bob").hash
     );
     genesis.policy = OPEN_POLICY;
     TreeCommits::sign(genesis, bob);
@@ -4904,7 +4904,7 @@ TEST(GroupApiPaths, AGroupIdFollowsFromItsContextAndItsSeed) {
     EXPECT_EQ(resourceId.size(), 64u);
     EXPECT_EQ(resourceId.find_first_not_of("0123456789abcdef"), std::string::npos);
     EXPECT_NE(resourceId, privmx::utils::Hex::from(privmx::crypto::Crypto::sha256(seed.stdString())));
-    EXPECT_EQ(id, privmx::endpoint::group::keytree::TreeCommits::groupId(CONTEXT, resourceId));
+    EXPECT_EQ(id, privmx::endpoint::group::keytree::TreeCommits::deriveGroupId(CONTEXT, resourceId));
     EXPECT_THROW(GroupApiImpl::deriveGroupId(CONTEXT, core::Buffer()), core::InvalidParamsException);
 }
 

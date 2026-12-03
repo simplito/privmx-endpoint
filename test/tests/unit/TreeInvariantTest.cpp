@@ -164,7 +164,7 @@ protected:
             }
         }
         const privmx::endpoint::group::keytree::GroupRules rules =
-            op == CommitOp::Create ? TreeCommits::rules(createPolicy, committer) : bridge.rules();
+            op == CommitOp::Create ? TreeCommits::parseRules(createPolicy, committer) : bridge.rules();
         CommitStatement statement = TreeCommits::statementFor(
             plan, op, op == CommitOp::Create ? std::string("res") : GROUP_ID, 1760000000000, keyVersion,
             grant.toBase58DER(), static_cast<std::uint64_t>(rosterVersion), users, {managers.begin(), managers.end()},
@@ -628,7 +628,7 @@ protected:
         statement.rosterHash = TreeCommits::rosterHash(bridge.usersOf(next, managers), {managers.begin(), managers.end()});
         statement.treeHash = TreeCommits::treeHash(next);
         statement.policyHash = options.policyHash.has_value() ? options.policyHash.value() :
-            options.policy.has_value()                         ? TreeCommits::rules(options.policy.value(), bridge.creator).hash :
+            options.policy.has_value()                         ? TreeCommits::parseRules(options.policy.value(), bridge.creator).hash :
                                                                  bridge.rules().hash;
         statement.policy = options.policy;
         statement.committer = signer;
@@ -1172,9 +1172,9 @@ TEST_F(TreeVerification, SECURITY_AGenesisStatementIsRefusedUnderAnotherGroupsId
     create(40, 0);
     server::GroupInfo info = bridge.serve(id(9), false);
     EXPECT_NO_THROW(TreeVerifier().verify(info, TreeVerifier::Scope::Path, environment()));
-    info.id = TreeCommits::groupId("ctx", "another-resource");
+    info.id = TreeCommits::deriveGroupId("ctx", "another-resource");
     EXPECT_THROW(TreeVerifier().verify(info, TreeVerifier::Scope::Path, environment()), GroupDataIntegrityException);
-    info.id = TreeCommits::groupId("another-context", "res");
+    info.id = TreeCommits::deriveGroupId("another-context", "res");
     EXPECT_THROW(TreeVerifier().verify(info, TreeVerifier::Scope::Path, environment()), GroupDataIntegrityException);
 }
 
@@ -1932,7 +1932,7 @@ TEST_F(TreeVerification, SECURITY_APolicyStatementWhoseWirePolicyDoesNotHashToIt
     verify(id(9), false);
     const Poco::Dynamic::Var all = policyOf({});
     forge(id(35), [](TreeGroupState&) {},
-          {.op = CommitOp::Policy, .policyHash = TreeCommits::rules(all, id(0)).hash, .policy = wirePolicy(OPEN_POLICY)});
+          {.op = CommitOp::Policy, .policyHash = TreeCommits::parseRules(all, id(0)).hash, .policy = wirePolicy(OPEN_POLICY)});
     bridge.policy = all; // what the statement signs, served
     EXPECT_EQ(replay(), "a policy that does not hash to the policyHash signed");
     EXPECT_THROW(verify(id(9), false), GroupDataIntegrityException);
@@ -1999,7 +1999,7 @@ TEST_F(TreeVerification, AFirstContactTakesThePolicyTheLatestStatementSigns) {
     create(40, 0);
     verify(id(9), false);
     const Poco::Dynamic::Var forged = OPEN_POLICY;
-    forge(id(35), [](TreeGroupState&) {}, {.op = CommitOp::SelfUpdate, .policyHash = TreeCommits::rules(forged, id(0)).hash});
+    forge(id(35), [](TreeGroupState&) {}, {.op = CommitOp::SelfUpdate, .policyHash = TreeCommits::parseRules(forged, id(0)).hash});
     bridge.policy = forged;
     EXPECT_NO_THROW(TreeVerifier().verify(bridge.serve(id(10), false), TreeVerifier::Scope::Path, environment()));
     EXPECT_NO_THROW(TreeVerifier().verifyListed(bridge.serve(id(10), false), environment()));
@@ -2055,7 +2055,7 @@ TEST_F(TreeVerification, SECURITY_TheVerifiersCachesStayBoundedHoweverManyGroups
     };
     for (int i = 0; i < 2100; ++i) {
         const std::string resource = "r" + std::to_string(i);
-        const std::string groupId = TreeCommits::groupId("ctx", resource);
+        const std::string groupId = TreeCommits::deriveGroupId("ctx", resource);
         CommitStatement first = genesis;
         first.groupId = resource;
         TreeCommits::sign(first, member(id(0)).priv);

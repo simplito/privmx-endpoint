@@ -187,8 +187,8 @@ std::optional<std::string> GroupKeyResolver::ownUserId(const server::GroupInfo& 
     return userId;
 }
 
+// A node's left subtree is complete, so its lowest leaf is `2^level - 1` indices to the left of it.
 bool GroupKeyResolver::healsFirst(const server::GroupInfo& group, std::uint32_t node) {
-    // A node's left subtree is complete, so its lowest leaf is `2^level - 1` indices to the left of it.
     const std::uint32_t lowest = TreeMath::leafPosition(node - ((1u << TreeMath::level(node)) - 1));
     const auto& seats = group.leafAssignment.value();
     const auto own = static_cast<std::size_t>(group.ownLeafPosition.value());
@@ -281,8 +281,7 @@ ResolveResult GroupKeyResolver::resolveWith(
     }
 
     // 0 asks for the current epoch. Anything else is checked before it is narrowed: a negative or oversized value
-    // must not wrap round into some real epoch, and an epoch past the current one has no key yet — answering it
-    // with the current key would hand out a key under a name it does not have.
+    // must not wrap round into some real epoch, and an epoch past the current one has no key yet.
     if (epoch < 0 || epoch > static_cast<std::int64_t>(std::numeric_limits<std::uint32_t>::max())) {
         result.failure = ResolveFailure::InvalidEpoch;
         return result;

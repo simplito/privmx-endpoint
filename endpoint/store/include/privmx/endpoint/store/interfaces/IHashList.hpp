@@ -31,7 +31,6 @@ public:
     virtual bool verifyHash(const uint64_t& chunkIndex, const std::string& hash) = 0;
     virtual bool verifyTopHash(const std::string& topHash) = 0;
     virtual uint64_t getHashSize() = 0;
-    // virtual int64_t getAllSize() = 0;
 };
 
 } // namespace store

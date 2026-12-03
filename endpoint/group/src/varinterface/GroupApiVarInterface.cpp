@@ -142,9 +142,9 @@ Poco::Dynamic::Var GroupApiVarInterface::renewLeaf(const Poco::Dynamic::Var& arg
     return _serializer.serialize(_groupApi.renewLeaf(groupId, previousUserPrivKey));
 }
 
+// One plane per call, and no roster: seating a member re-keys their path, so membership goes through
+// addGroupMembers / removeGroupMembers, and each metadata plane has an RPC and a permission of its own.
 Poco::Dynamic::Var GroupApiVarInterface::updateGroupPublicMeta(const Poco::Dynamic::Var& args) {
-    // One plane per call, and no roster: seating a member re-keys their path, so membership goes through
-    // addGroupMembers / removeGroupMembers, and each metadata plane has an RPC and a permission of its own.
     auto argsArr = core::VarInterfaceUtil::validateAndExtractArray(args, 3);
     auto groupId = _deserializer.deserialize<std::string>(argsArr->get(0), "groupId");
     auto publicMeta = _deserializer.deserialize<core::Buffer>(argsArr->get(1), "publicMeta");

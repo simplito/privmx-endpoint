@@ -32,7 +32,7 @@ void GroupDataSchemaMapper::assertWrittenByMember(
     const bool asRead = prior.has_value() && readBefore != nullptr && sameEntry(entry, *readBefore);
     keytree::GroupRules rules;
     try {
-        rules = asRead ? prior->rules : keytree::TreeCommits::rules(groupInfo.policy, groupInfo.creator);
+        rules = asRead ? prior->rules : keytree::TreeCommits::parseRules(groupInfo.policy, groupInfo.creator);
     } catch (const std::invalid_argument&) { throw GroupMembershipMismatchException(); }
     const std::vector<std::string>& users = asRead ? prior->users : groupInfo.users;
     const std::vector<std::string>& managers = asRead ? prior->managers : groupInfo.managers;
@@ -215,8 +215,7 @@ void GroupDataSchemaMapper::assertPublicMetaIsAttested(
         throw GroupMembershipMismatchException();
     }
     // A member removed since may have written this, and still holds its key: nothing inside epoch N orders
-    // "written during N" against "written after N ended". `carryMetadataForward` carries the plane up
-    // to the new epoch under the remover's name; until it has, the plane reads as unattested.
+    // "written during N" against "written after N ended". Until `carryMetadataForward` runs it reads as unattested.
 }
 
 // The private plane's counterpart, against its own entry, its own tag domain and its own counter. The epoch
@@ -290,7 +289,7 @@ dynamic::MembershipBlock GroupDataSchemaMapper::buildMembershipBlock(
 
 GroupRules GroupDataSchemaMapper::toLibRules(const Poco::Dynamic::Var& policy, const std::string& creator) {
     try {
-        const keytree::GroupRules rules = keytree::TreeCommits::rules(policy, creator);
+        const keytree::GroupRules rules = keytree::TreeCommits::parseRules(policy, creator);
         return GroupRules{
             .addMembers = rules.addMembers,
             .removeMembers = rules.removeMembers,
@@ -306,7 +305,7 @@ GroupRules GroupDataSchemaMapper::toLibRules(const Poco::Dynamic::Var& policy, c
 
 keytree::GroupRules GroupDataSchemaMapper::rulesOf(const server::GroupInfo& group) {
     try {
-        return keytree::TreeCommits::rules(group.policy, group.creator);
+        return keytree::TreeCommits::parseRules(group.policy, group.creator);
     } catch (const std::invalid_argument&) { throw GroupDataIntegrityException("the group's policy does not parse"); }
 }
 
@@ -341,14 +340,14 @@ std::string GroupDataSchemaMapper::rosterTag(
     return privmx::utils::Hex::from(privmx::crypto::Crypto::hmacSha256(tagSubkey(key, "roster-tag"), payload));
 }
 
+// Each plane gets its own subkey, so separation does not rest on the preimages happening to be disjoint.
+// The domain prefix is redundant, and kept anyway: it makes the preimage say what it is.
 std::string GroupDataSchemaMapper::metaPlaneTag(
     const char* domain,
     const std::string& key,
     int64_t keyVersion,
     int64_t metaVersion
 ) {
-    // Each plane gets its own subkey, so separation does not rest on the preimages happening to be disjoint.
-    // The domain prefix is redundant, and kept anyway: it makes the preimage say what it is.
     const std::string payload = std::string(domain) +
         "\n" +
         std::to_string(keyVersion) +
@@ -373,9 +372,7 @@ std::string GroupDataSchemaMapper::privateMetaTag(const std::string& key, int64_
 }
 
 // Head-entry integrity only: the DIO signature and field checksums, plus a comparison against the monotone version
-// pins that a per-entry tag cannot provide. Three pins, because the three counters move independently. Compares,
-// never stores: a response that passes here may still fail its tags or its author check, and a pin moved by such a
-// response would turn the next honest one into a fork (`storeVersionPins` runs once everything has passed).
+// pins. Compares, never stores: `storeVersionPins` runs once everything has passed.
 core::DataIntegrityObject GroupDataSchemaMapper::assertDataIntegrity(const server::GroupInfo& groupInfo) {
     // `history` is the same set of entries `data` is projected from, so the head of one is the head of the
     // other — and the roster plane's author comes out of `history`.
@@ -392,7 +389,7 @@ core::DataIntegrityObject GroupDataSchemaMapper::assertDataIntegrity(const serve
     // The served context and resourceId only count as what the id was derived from.
     if (dio.contextId != groupInfo.contextId ||
         dio.resourceId != groupInfo.resourceId.value_or("") ||
-        keytree::TreeCommits::groupId(dio.contextId, dio.resourceId) != groupInfo.id) {
+        keytree::TreeCommits::deriveGroupId(dio.contextId, dio.resourceId) != groupInfo.id) {
         throw GroupDataIntegrityException();
     }
     std::lock_guard lock(_pinMutex);
@@ -400,6 +397,8 @@ core::DataIntegrityObject GroupDataSchemaMapper::assertDataIntegrity(const serve
     return dio;
 }
 
+// A shorter answer than one already seen is a validly tagged past state — a rollback, not an error the tag itself
+// can catch, because that older tag was genuine when it was made.
 void GroupDataSchemaMapper::assertNotBelowPins(const server::GroupInfo& groupInfo) {
     const auto it = _versionPins.find(groupInfo.id);
     if (it == _versionPins.end()) {
@@ -409,8 +408,6 @@ void GroupDataSchemaMapper::assertNotBelowPins(const server::GroupInfo& groupInf
     if (groupInfo.rosterVersion < pinned[0] ||
         groupInfo.publicMetaVersion < pinned[1] ||
         groupInfo.privateMetaVersion < pinned[2]) {
-        // A shorter answer than one already seen is a validly tagged *past* state — a rollback, not an error the
-        // tag itself can catch, because that older tag was genuine when it was made.
         throw GroupHistoryForkException();
     }
 }

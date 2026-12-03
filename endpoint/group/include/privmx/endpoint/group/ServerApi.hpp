@@ -3,8 +3,7 @@
 
 #include "privmx/endpoint/group/ServerTypes.hpp"
 #include <Poco/Dynamic/Var.h>
-#include <map>
-#include <mutex>
+#include <cstddef>
 #include <privmx/endpoint/core/ServerTypes.hpp>
 #include <privmx/privfs/gateway/RpcGateway.hpp>
 #include <string>
@@ -13,8 +12,13 @@ namespace privmx {
 namespace endpoint {
 namespace group {
 
+// Transport only: a model goes out, an answer comes back, and nothing here looks at it. Binding an answer to what
+// was asked for belongs to its reader (GroupReader, GroupApiImpl::spaceInfo).
 class ServerApi {
 public:
+    // The bridge's cap on one `groupGetMany`.
+    static constexpr std::size_t MAX_GROUPS_PER_GET_MANY = 128;
+
     ServerApi(privmx::privfs::RpcGateway::Ptr gateway);
 
     server::GroupCreateResult groupCreate(server::GroupCreateModel model);
@@ -25,12 +29,8 @@ public:
     void groupDelete(server::GroupDeleteModel model);
     server::GroupGetResult groupGet(server::GroupGetModel model);
     server::GroupListResult groupList(server::GroupListModel model);
-    // Reads `groupIds` in one request per 128 (`groupGetMany`) and keeps each group served: the next plain `groupGet`
-    // of that id returns it instead of asking again, once. An id the bridge answered with an error keeps nothing, so
-    // its `groupGet` asks, and throws what the bridge says. What is kept is what `groupGet` would have answered, and
-    // goes through the same verification.
-    void prefetchGroups(const std::vector<std::string>& groupIds);
-    void dropPrefetched();
+    // At most MAX_GROUPS_PER_GET_MANY ids, answered one entry per id in the order asked.
+    server::GroupGetManyResult groupGetMany(server::GroupGetManyModel model);
     // The identity key with what vouches for it, for a caller who may hold no seat in the group.
     server::GroupGetPublicKeyResult groupGetPublicKey(server::GroupGetPublicKeyModel model);
     void groupSetVisibility(server::GroupSetVisibilityModel model);
@@ -71,8 +71,6 @@ private:
     Poco::Dynamic::Var request(const std::string& method, Poco::JSON::Object::Ptr params);
 
     privfs::RpcGateway::Ptr _gateway;
-    std::mutex _prefetchedMutex;
-    std::map<std::string, server::GroupInfo> _prefetched;
 };
 
 } // namespace group

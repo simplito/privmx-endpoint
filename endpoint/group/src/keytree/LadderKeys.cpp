@@ -42,11 +42,11 @@ std::string LadderKeys::sealRung(
     return TreeKeys::wrapKey(key, to, signer, rungLabel(span));
 }
 
+// A rung sealed for another span does not open: relabelled, so not this rung's sealer's doing.
 std::optional<privmx::crypto::PrivateKey> LadderKeys::openRung(
     const ArchiveRung& rung,
     const privmx::crypto::PrivateKey& with
 ) {
-    // A rung sealed for another span does not open: relabelled, so not this rung's sealer's doing.
     return TreeKeys::unwrapKey(rung.blob, with, rungLabel(rung.span));
 }
 
@@ -62,6 +62,8 @@ std::optional<privmx::crypto::PublicKey> LadderKeys::publicKeyOfEpoch(
     return std::nullopt;
 }
 
+// No anchor for this epoch means we cannot vouch for the key. Refusing is the safe answer: accepting an
+// unverifiable key is exactly how a substituted rung would slip through.
 bool LadderKeys::verifyAgainstRegistry(
     const privmx::crypto::PrivateKey& recovered,
     std::uint32_t epoch,
@@ -69,8 +71,6 @@ bool LadderKeys::verifyAgainstRegistry(
 ) {
     const auto published = publicKeyOfEpoch(epoch, registry);
     if (!published.has_value()) {
-        // No anchor for this epoch means we cannot vouch for the key. Refusing is the safe answer: accepting an
-        // unverifiable key is exactly how a substituted rung would slip through.
         return false;
     }
     return published.value() == recovered.getPublicKey();
@@ -270,9 +270,7 @@ DescentResult LadderKeys::descend(
     }
 
     // The walk itself is LadderMath::walkDown; what is the group's own: a rung opens with an epoch's grant key, the
-    // key it gives must be the registry's, and a failed rung is blamed on its author and reported for repair. The
-    // span is sealed inside the blob, but the sealer is not authenticated (any holder of the epoch key can seal one),
-    // so one that does not open to its target's registered key is skipped for the next; blame only when none does.
+    // key it gives must be the registry's. A rung that does not open to it is skipped; blame only when none does.
     std::set<std::uint32_t> failedTargets; // at the current hop
     DescentFailure hopFailure = DescentFailure::None;
     std::optional<std::string> hopBlame;

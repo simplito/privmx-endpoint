@@ -326,9 +326,8 @@ SpaceLogState SpaceLog::apply(const std::optional<SpaceLogState>& prior, const S
         break;
     }
 
-    // The signer's own signature, then their standing: among the recipients BEFORE this statement (a creation has
-    // only its own list). Through a group, standing is shown by signing with that group's key - which every member
-    // of it holds and nobody else - so a reader needs no sight of the group's roster.
+    // The signer's own signature, then their standing: among the recipients BEFORE this statement. Through a group,
+    // standing is shown by signing with that group's key, so a reader needs no sight of the group's roster.
     if (!verifies(statement.signerPubKey, signedBytes(statement), statement.signature)) {
         throw GroupUnauthorizedSignerException("space statement: the signature is not the signer's");
     }
@@ -381,10 +380,7 @@ SpaceLogState SpaceLog::apply(const std::optional<SpaceLogState>& prior, const S
         users.erase(found);
     }
     // A group's pinned epoch and key are what "through that group" is checked against from here on, and what the
-    // next key is wrapped to. So they move only forward, to another key. Any recipient may move them, as the Bridge
-    // lets any recipient rotate (a stale key must not wait for a manager): whether the new key is the group's is
-    // not something the statement can show, so the reader checks it against the group's verified keys
-    // (GroupApiImpl::requireGroupKeyRefreshesHold), as far as it can verify them.
+    // next key is wrapped to, so they move only forward. Whether the new key is the group's is the reader's to check.
     for (const SpaceLogGroup& refresh : statement.refreshedGroups) {
         const auto found = std::find_if(groups.begin(), groups.end(), [&](const auto& g) {
             return g.groupId == refresh.groupId;

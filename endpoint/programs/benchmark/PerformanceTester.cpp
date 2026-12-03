@@ -56,7 +56,6 @@ struct Times {
 int main() {
     // the values below should be replaced by the ones corresponding to your Brigde Server instance.
     
-    //form INI
     auto iniFile = std::getenv("INI_FILE_PATH");
     Poco::Util::IniFileConfiguration::Ptr reader = new Poco::Util::IniFileConfiguration(iniFile);
     const std::string userPrivKey = reader->getString("Login.user_1_privKey");
@@ -142,6 +141,3 @@ int main() {
 
     return 0;
 }
-
-//start: 16:35 - 17:15
-//start: 10:10 - 12:00

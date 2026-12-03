@@ -29,8 +29,8 @@ namespace endpoint {
 namespace group {
 namespace keytree {
 
-// The body of the `group-pins` slot (sealed by core `LocalSeal`), and the rule two instances of one device merge
-// their pins by (`higher`). Integers big-endian, lp = u32 length || bytes:
+// The body of the `group-pins` slot (sealed by core `LocalSeal`), written by `encode` and read by `decode`, and
+// the rule two instances of one device merge their pins by (`higher`). Integers big-endian, lp = u32 length || bytes:
 //
 //   body   = u32 count || record*count                                   (sorted by groupId, no duplicates)
 //   record = lp(groupId) || lp(contextId) || u64 seq || lp(digest) || u64 date
@@ -58,9 +58,7 @@ public:
     // duplicate group ids.
     static std::optional<TreeVerifier::PinSet> decode(const std::string& body);
     // Two records of one group, both verified on this device: the higher seq wins; at one seq `mine` stays (with
-    // `other`'s roster and generations folded in at the same digest). A seq-0 side or a hint (`TreeVerifier::isHint`)
-    // counts as absent. `refusedSeq` and `seenAt` by max; generations by max when `other` wins. Two branches at one
-    // seq are not reconciled: the device keeps whichever it holds, as a bridge able to fork could as well withhold.
+    // `other`'s folded in). A seq-0 side or a hint counts as absent. Two branches at one seq are not reconciled.
     static TreeVerifier::Pin higher(const TreeVerifier::Pin* mine, const TreeVerifier::Pin* other);
     // `higher` for every group, planes by max: what a save writes.
     static TreeVerifier::PinSet mergeForSave(const TreeVerifier::PinSet& mine, const TreeVerifier::PinSet& stored);
@@ -74,24 +72,23 @@ private:
     static constexpr std::uint8_t NODES = 2;
     // 4 (`forked`) and 8 (roster rules) were flags of earlier layouts: not reused.
 
-    // A counter below zero (no pin yet) written as 0.
-    static std::uint64_t counter(std::int64_t value);
+    // A counter below zero (no pin yet) goes out as 0.
+    static std::uint64_t toWireCounter(std::int64_t value);
     // Throws std::out_of_range on a counter the wire holds but an std::int64_t cannot.
-    static std::int64_t signedCounter(std::uint64_t value);
+    static std::int64_t fromWireCounter(std::uint64_t value);
 
     static void putSet(std::string& out, const std::set<std::string>& values);
     static std::set<std::string> readSet(core::bigendian::Reader& in);
 
-    // One `record` of the format above. `full` sets both flag bits and appends the roster and the generations.
-    static std::string record(
+    // `full` sets both flag bits and appends the roster and the generations.
+    static std::string encodeRecord(
         const std::string& groupId,
         const TreeVerifier::Pin& pin,
         const Planes& planes,
         bool full
     );
 
-    // The group's pin, or null when the map holds none.
-    static const TreeVerifier::Pin* find(
+    static const TreeVerifier::Pin* findPin(
         const std::map<std::string, TreeVerifier::Pin>& pins,
         const std::string& groupId
     );

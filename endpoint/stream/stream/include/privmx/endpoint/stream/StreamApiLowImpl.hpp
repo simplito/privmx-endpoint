@@ -91,19 +91,16 @@ public:
     StreamRoom getStreamRoom(const std::string& streamRoomId, const std::string& type = STREAM_TYPE_FILTER_FLAG);
 
     void deleteStreamRoom(const std::string& streamRoomId);
-    // Stream
     std::vector<StreamInfo> listStreams(const std::string& streamRoomId);
     void joinStreamRoom(
         const std::string& streamRoomId,
         std::shared_ptr<WebRTCInterface> webRtc
     ); // required before createStream and openStream
     void leaveStreamRoom(const std::string& streamRoomId);
-    // Publisher stream part
     StreamHandle createStream(const std::string& streamRoomId);
     StreamPublishResult publishStream(const StreamHandle& streamHandle);
     StreamPublishResult updateStream(const StreamHandle& streamHandle);
     void removeStream(const StreamHandle& streamHandle);
-    // Subscriber stream part
     SubscriberStreamHandle createSubscriberStream(
         const std::string& streamRoomId,
         const std::vector<StreamSubscription>& subscriptions
@@ -171,10 +168,8 @@ private:
         // Set by `leaveStreamRoom`: an update still pending for this room object neither re-keys nor stops anything,
         // so it cannot touch a room joined again under the same id.
         bool left = false;
-        // Guards `publisherStream`, `localKeyId` and `left`, which the API thread (create/publish/update/remove/leave)
-        // and the notification thread (applyRoomUpdate) both read and reset. Recursive: an update stops a publication
-        // under it. Limit: held across the Bridge calls of a publish, an update and a re-key, so a slow Bridge holds
-        // this room's updates back meanwhile; releasing it would mean re-checking the handle and key after each call.
+        // Guards `publisherStream`, `localKeyId` and `left`, which the API and notification threads both read and
+        // reset. Recursive: an update stops a publication under it. Held across Bridge calls, so updates wait.
         std::recursive_mutex mutex;
     };
     // if streamMap is empty after leave, unpublish StreamRoomData should, be removed.
@@ -193,34 +188,25 @@ private:
         std::shared_ptr<WebRTCInterface> webRtc
     );
 
-    /**
-     * Re-keys the room if its key has gone stale, then refuses to go on if it somehow still is. The sender then
-     * follows the room's current key, also when the update announcing it was lost.
-     */
+    // Re-keys the room if its key has gone stale, then refuses to go on if it somehow still is. The sender then
+    // follows the room's current key, also when the update announcing it was lost.
     void ensureRoomKeyIsFresh(StreamRoomData& room);
     // Unpublishes, closes the outgoing peer connection and drops the handle, each step whatever the others do (a
     // failure is logged); the publisher state is cleared afterwards.
     void stopPublication(StreamRoomData& room);
 
-    /**
-     * Re-keys a StreamRoom whose key has gone stale, without being asked to.
-     *
-     * The roster is the room's own — a re-key changes nothing but the key — so unlike `rotateStreamRoomKeys`
-     * this takes no arguments beyond the id and looks the members' public keys up itself.
-     */
+    // Re-keys a StreamRoom whose key has gone stale, without being asked to. The roster is the room's own, so
+    // unlike `rotateStreamRoomKeys` this takes no arguments beyond the id and looks the public keys up itself.
     void autoRotateStreamRoomKeys(const std::string& streamRoomId);
 
     std::shared_ptr<StreamRoomData> getStreamRoomData(const std::string& streamRoomId);
     std::shared_ptr<StreamRoomData> getStreamRoomData(const StreamHandle& streamHandle);
     server::StreamRoomInfo getRawStreamRoom(const std::string& streamRoomId);
-    // `streamRoomUpdated` for a joined room: the LOCAL key follows the room's current key; a live publication
-    // in a room gone stale re-keys it, and stops when the re-key fails or the current key is unusable.
-    // A snapshot naming another key than the one in use, or a stale one, is not applied: the keys come from a fresh
-    // read, so a delayed or replayed pre-rotation update cannot bring the old key back (M2).
+    // `streamRoomUpdated` for a joined room: the LOCAL key follows the room's current key, and a publication in a
+    // room gone stale re-keys it. A snapshot naming another or stale key is not applied, so no replay wins (M2).
     void applyRoomUpdate(StreamRoomData& room, const server::StreamRoomInfo& raw);
     // Hands the room's key set to the media layer and the data channel encryptor; refuses a state of another room.
-    // One whose current key needs a re-key gets its REMOTE keys only (receiving goes on, sending has no key), then is
-    // refused.
+    // One needing a re-key gets its REMOTE keys only — receiving goes on, sending has no key — then is refused.
     void applyRoomKeys(StreamRoomData& room, const server::StreamRoomInfo& streamRoomInfo);
     // LOCAL (with `withLocal`): the room's current key (`keyId`), what this client encrypts under. REMOTE: every key
     // that opens.
@@ -247,11 +233,9 @@ private:
     stream::SubscriberImpl _subscriber;
     std::shared_ptr<StreamRoomDataSchemaMapper> _streamRoomDataSchemaMapper;
 
-    // v3 webrtc
     privmx::utils::ThreadSaveMap<std::string, std::shared_ptr<StreamRoomData>> _streamRoomMap;
-    // Held across a join, from the "already joined" check to the room's insertion: two joins of one room otherwise both
-    // subscribed, and the one stored second dropped the other's subscriptions with no way to remove them.
-    // Limit: one join at a time per API, Bridge calls included; a per-room reservation would lift it if joins get hot.
+    // Held across a join, from the "already joined" check to the room's insertion: two joins of one room would both
+    // subscribe, and the one stored second would drop the other's subscriptions with no way to remove them.
     std::mutex _joinMutex;
     privmx::utils::ThreadSaveMap<Handle, std::string> _handleToRoomId;
     int _notificationListenerId, _connectedListenerId, _disconnectedListenerId;

@@ -25,11 +25,9 @@ SubscriptionQueryObj::SubscriptionQueryObj(const std::string& subscriptionQueryS
     if (splittedQuery.size() > QUERY_MAIN_MAX_SIZE) {
         throw core::InvalidSubscriptionQueryException("Only one separator '|' allowed in the query");
     }
-    // extracting query path
     if (splittedQuery.size() > QUERY_PATH_POS) {
         _channelPath = privmx::utils::Utils::split(splittedQuery[QUERY_PATH_POS], QUERY_PATH_SEPARATOR);
     }
-    // extracting selectors
     if (splittedQuery.size() > SELECTOR_POS) {
         auto selectors = privmx::utils::Utils::split(splittedQuery[SELECTOR_POS], SELECTORS_SEPARATOR);
         for (const auto& selector : selectors) {

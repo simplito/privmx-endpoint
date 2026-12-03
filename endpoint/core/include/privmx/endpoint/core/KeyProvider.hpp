@@ -29,7 +29,7 @@ namespace privmx {
 namespace endpoint {
 namespace core {
 
-/** One group-addressed route to a container key: the entry, its group, and the grant epoch it was wrapped at. */
+// One group-addressed route to a container key: the entry, its group, and the grant epoch it was wrapped at.
 struct GroupKeyCandidate {
     server::KeyEntry keyEntry;
     std::string groupId;
@@ -68,12 +68,8 @@ private:
 
 class KeyProvider {
 public:
-    /**
-     * Resolves a group's grant private key for a given epoch, on demand, for a single decrypt call.
-     *
-     * `KeyProvider` does not cache group keys itself — the resolver is supplied fresh by the caller each time,
-     * so any caching belongs to whoever owns the resolution logic (e.g. `GroupApiImpl`).
-     */
+    // Resolves a group's grant private key for a given epoch, on demand, for a single decrypt call. `KeyProvider`
+    // caches no group key itself: the resolver is supplied fresh each time, so caching is its owner's business.
     using GroupPrivKeyResolver = std::function<
         std::optional<privmx::crypto::PrivateKey>(const std::string& groupId, int64_t epoch)>;
 
@@ -128,7 +124,7 @@ private:
         const std::string& containerSecret
     );
     void verifyForDuplication(std::unordered_map<std::string, DecryptedEncKeyV2>& keys);
-    /** The per-key half of `verifyData`, so candidate selection applies the same test it is later judged by. */
+    // The per-key half of `verifyData`, so candidate selection applies the same test it is later judged by.
     static void verifyKeyLocation(DecryptedEncKeyV2& key, const EncKeyLocation& location);
     void verifyData(std::unordered_map<std::string, DecryptedEncKeyV2>& decryptedKeys, const EncKeyLocation& location);
     void verifyUserData(

@@ -53,6 +53,7 @@ void GroupEnvelopeFiles::clear() {
     }
 }
 
+// `release` takes only the map and HandleManager locks; nothing takes those and then a file lock.
 Envelope GroupEnvelopeFiles::finishWrite(
     FileHandle fileHandle,
     const std::function<Envelope(const EnvelopeFileState&)>& seal
@@ -61,7 +62,6 @@ Envelope GroupEnvelopeFiles::finishWrite(
     std::lock_guard lock(file->mutex);
     Envelope envelope = seal(openState(*file));
     file->state.closed = true;
-    // `release` takes only the map and HandleManager locks; nothing takes those and then a file lock.
     release(fileHandle);
     return envelope;
 }
@@ -93,10 +93,10 @@ std::shared_ptr<EnvelopeFile> GroupEnvelopeFiles::get(FileHandle fileHandle, boo
     return file.value();
 }
 
+// Both maps, always: dropping only the local entry leaks the id in HandleManager's map for the process lifetime
+// — the pair Store's FileHandleManager keeps together for the same reason.
 void GroupEnvelopeFiles::release(FileHandle fileHandle) {
     _files.erase(fileHandle);
-    // Both, always. Dropping only the local entry leaks the id in HandleManager's map for the process
-    // lifetime — the pair Store's FileHandleManager keeps together for the same reason.
     _connection.getImpl()->getHandleManager()->removeHandle(fileHandle);
 }
 
@@ -108,9 +108,9 @@ ByteCount GroupEnvelopeFiles::plainSizeOf(const EnvelopeFileState& state) {
     return size;
 }
 
+// ponytail: a linear walk over the chunk list per call; keep prefix sums when files have millions of chunks.
 GroupEnvelopeFiles::Located GroupEnvelopeFiles::locate(const EnvelopeFileState& state, ByteCount position) {
     Located at{.index = 0, .plainStart = 0, .cipherStart = 0};
-    // ponytail: a linear walk over the chunk list per call; keep prefix sums when files have millions of chunks.
     while (at.index < state.chunks.size() && at.plainStart + state.chunks[at.index].plainSize <= position) {
         at.plainStart += state.chunks[at.index].plainSize;
         at.cipherStart += encryptedChunkSizeFor(state.chunks[at.index].plainSize);
