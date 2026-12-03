@@ -66,7 +66,7 @@ std::string TreeCommits::childHash(
         return seatHash(state, TreeMath::leafPosition(nodeIndex));
     }
     std::string hash = nodeHash(
-        nodeIndex, state.numLeaves, state.record(nodeIndex),
+        nodeIndex, state.numLeaves, state.findRecord(nodeIndex),
         childHash(state, TreeMath::left(nodeIndex, state.numLeaves), memo),
         childHash(state, TreeMath::right(nodeIndex, state.numLeaves), memo)
     );
@@ -180,7 +180,7 @@ std::string TreeCommits::treeHashAlongPath(
         const std::string sibling = fromHex32(copathHashes[i]);
         const bool currentIsLeft = current < path[i];
         hash = nodeHash(
-            path[i], state.numLeaves, state.record(path[i]), currentIsLeft ? hash : sibling,
+            path[i], state.numLeaves, state.findRecord(path[i]), currentIsLeft ? hash : sibling,
             currentIsLeft ? sibling : hash
         );
         if (subtreeHashes != nullptr) {
@@ -198,14 +198,14 @@ std::string TreeCommits::rosterHash(std::vector<std::string> users, std::vector<
     return privmx::crypto::Crypto::sha256(preimage);
 }
 
-std::string TreeCommits::groupId(const std::string& contextId, const std::string& resourceId) {
+std::string TreeCommits::deriveGroupId(const std::string& contextId, const std::string& resourceId) {
     std::string preimage = tag("pmx-group-id");
     be::putLp(preimage, contextId);
     be::putLp(preimage, resourceId);
     return privmx::utils::Hex::from(privmx::crypto::Crypto::sha256(preimage));
 }
 
-std::string TreeCommits::spaceId(const std::string& contextId, const std::string& resourceId) {
+std::string TreeCommits::deriveSpaceId(const std::string& contextId, const std::string& resourceId) {
     std::string preimage = tag("pmx-space-id");
     be::putLp(preimage, contextId);
     be::putLp(preimage, resourceId);
@@ -415,7 +415,7 @@ const std::vector<std::string>& TreeCommits::ruleFields() {
     return fields;
 }
 
-GroupRules TreeCommits::rules(const Poco::Dynamic::Var& policy, const std::string& creator) {
+GroupRules TreeCommits::parseRules(const Poco::Dynamic::Var& policy, const std::string& creator) {
     if (policy.isEmpty() || policy.type() != typeid(Poco::JSON::Object::Ptr)) {
         throw std::invalid_argument("group rules are not an object");
     }

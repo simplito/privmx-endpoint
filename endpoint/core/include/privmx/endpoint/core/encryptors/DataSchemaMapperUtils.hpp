@@ -49,7 +49,7 @@ struct has_group_keys : std::false_type {};
 template<typename T>
 struct has_group_keys<T, std::void_t<decltype(std::declval<T>().groupKeys)>> : std::true_type {};
 
-/** Whether a served module struct carries per-member key entries at all. A group carries none. */
+// Whether a served module struct carries per-member key entries at all. A group carries none.
 template<typename T, typename = void>
 struct has_keys : std::false_type {};
 template<typename T>

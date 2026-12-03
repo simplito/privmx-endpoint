@@ -98,7 +98,6 @@ std::vector<AudioDevice> StreamApiImpl::getAudioDevices() {
     std::string name, deviceId;
     name.resize(255);
     deviceId.resize(255);
-    // Audio
     libwebrtc::scoped_refptr<libwebrtc::RTCAudioDevice> audioDevice = _peerConnectionFactory->GetAudioDevice();
     uint32_t audio_num = audioDevice->RecordingDevices();
     for (uint32_t i = 0; i < audio_num; ++i) {
@@ -112,7 +111,6 @@ std::vector<VideoDevice> StreamApiImpl::getVideoDevices() {
     std::string name, deviceId;
     name.resize(255);
     deviceId.resize(255);
-    // Video
     libwebrtc::scoped_refptr<libwebrtc::RTCVideoDevice> videoDevice = _peerConnectionFactory->GetVideoDevice();
     uint32_t video_num = videoDevice->NumberOfDevices();
     for (uint32_t i = 0; i < video_num; ++i) {
@@ -126,7 +124,6 @@ std::vector<DesktopDevice> StreamApiImpl::getDesktopDevices(DesktopType desktopT
     std::string name, deviceId;
     name.resize(255);
     deviceId.resize(255);
-    // Desktop
     libwebrtc::scoped_refptr<libwebrtc::RTCDesktopDevice> desktopDevice = _peerConnectionFactory->GetDesktopDevice();
     libwebrtc::scoped_refptr<libwebrtc::RTCDesktopMediaList> desktopMediaList;
     if (desktopType == DesktopType::Screen) {
@@ -396,7 +393,6 @@ StreamPublishResult StreamApiImpl::publishStream(const StreamHandle& streamHandl
         throw StreamAlreadyPublishedException();
     }
     std::lock_guard<std::mutex> lock(streamData->streamMutex);
-    // Add tracks to the peer connection
     std::vector<std::pair<std::string, libwebrtc::scoped_refptr<libwebrtc::RTCAudioTrack>>> audioTracksToAdd;
     std::vector<std::pair<std::string, libwebrtc::scoped_refptr<libwebrtc::RTCVideoTrack>>> videoTracksToAdd;
     std::optional<std::pair<std::string, std::function<void(std::string)>*>> dataChannel = std::nullopt;
@@ -447,8 +443,6 @@ StreamPublishResult StreamApiImpl::updateStream(const StreamHandle& streamHandle
     }
     auto streamData = streamDataOpt.value();
 
-    // Add tracks to the peer connection
-    // UPDATE audio tracks
     std::vector<std::pair<std::string, libwebrtc::scoped_refptr<libwebrtc::RTCAudioTrack>>> audioTracksToAdd;
     std::vector<std::pair<std::string, libwebrtc::scoped_refptr<libwebrtc::RTCAudioTrack>>> audioTracksToRemove;
     streamData->audioTracks.forAll([&](const std::string& id, const std::shared_ptr<StreamAudioTrackInfo>& audio) {
@@ -462,7 +456,6 @@ StreamPublishResult StreamApiImpl::updateStream(const StreamHandle& streamHandle
     for (const auto& toRemove : audioTracksToRemove) {
         streamData->audioTracks.erase(toRemove.first);
     }
-    // UPDATE video tracks
     std::vector<std::pair<std::string, libwebrtc::scoped_refptr<libwebrtc::RTCVideoTrack>>> videoTracksToAdd;
     std::vector<std::pair<std::string, libwebrtc::scoped_refptr<libwebrtc::RTCVideoTrack>>> videoTracksToRemove;
     streamData->videoTracks.forAll([&](const std::string& id, const std::shared_ptr<StreamVideoTrackInfo>& video) {
@@ -498,7 +491,6 @@ StreamPublishResult StreamApiImpl::updateStream(const StreamHandle& streamHandle
         streamData->desktopTracks.erase(toRemove.first);
         videoTracksToRemove.push_back(toRemove);
     }
-    // UPDATE dataChannel
     std::optional<std::pair<std::string, std::function<void(std::string)>*>> dataChannel = std::nullopt;
     if (streamData->dataTrack) {
         auto track = streamData->dataTrack;

@@ -44,9 +44,7 @@ public:
 
 protected:
     // The two outcomes of a self-started re-key that are not failures: a lost race, and — where forward secrecy is
-    // enforced — a refusal, which becomes `StaleKeyRekeyRequiredException`. Anything else there stays a failure.
-    // Where it is not enforced nothing is: the write this re-key was clearing the way for is one the bridge takes
-    // on the old key anyway, so the caller hears about it only if the write itself fails.
+    // enforced — a refusal, which becomes `StaleKeyRekeyRequiredException`. Anything else stays a failure.
     void absorbAutoRekeyFailure(
         const std::string& moduleId,
         const privmx::utils::PrivmxException& e,
@@ -151,9 +149,8 @@ protected:
         const std::vector<core::GroupGrantWithKey>& knownGroupKeys
     );
 
-    // `knownGroupKeys` grants and revokes nothing — the grantee list is the container's own, and these only save
-    // a round trip. Contrast `fillContainerUpdateModel`, whose `groups` *is* the new grantee list.
-    // `completeModel` adds what a module derives from the new key itself (an Inbox: its entries public key).
+    // `knownGroupKeys` grants and revokes nothing — the grantee list is the container's own. `completeModel` adds
+    // what a module derives from the new key itself (an Inbox: its entries public key).
     template<typename TRotateModel, typename TContainer>
     void rotateContainerKeys(
         const std::string& id,

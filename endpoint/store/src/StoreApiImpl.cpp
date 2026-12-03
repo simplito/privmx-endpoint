@@ -416,9 +416,8 @@ void StoreApiImpl::syncFile(const int64_t handle) {
     std::shared_ptr<FileHandle> fileHandle = _fileHandleManager.getFileHandle(handle);
     server::StoreFileGetModel storeFileGetModel;
     storeFileGetModel.fileId = fileHandle->getFileId();
-    // The file the handle was opened on, in its store: never another store's key and metadata under its id. Decided
-    // by the handle's kind, never by its value: a read handle records no store (it only reads, and the file id is
-    // checked with every answer); every writing one does.
+    // The file the handle was opened on, in its store: never another store's key and metadata under its id.
+    // Decided by the handle's kind, never by its value: a read handle records no store, every writing one does.
     const auto read = [&] {
         auto raw = _serverApi->storeFileGet(storeFileGetModel);
         if (!fileHandle->isReadHandle()) {
@@ -473,14 +472,12 @@ void StoreApiImpl::flushFile(const int64_t handle) {
     }
 }
 
+// A random-write handle writes the file's metadata under the Store's current key, never the file's own when a
+// re-key replaced it. Equal keyIds mean `fileKey` already is that key: skip decrypting the entry again.
 core::DecryptedEncKey StoreApiImpl::currentWriteKey(
     const server::StoreFileGetResult& file_raw,
     const core::DecryptedEncKey& fileKey
 ) {
-    // A random-write handle writes the file's metadata, the chunk key with it, under this key: the Store's current
-    // one, never the file's own when a re-key has replaced it. Equal keyIds mean `fileKey` already *is* the current
-    // key - skip decrypting the same entry a second time (`syncFile` runs on every sqlite lock escalation). A Store
-    // still stale is refused either way.
     if (file_raw.file.keyId == file_raw.store.keyId) {
         assertRekeyNotNeeded(file_raw.store);
         assertWriteKey(fileKey);

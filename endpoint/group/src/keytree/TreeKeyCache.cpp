@@ -17,10 +17,10 @@ limitations under the License.
 
 using namespace privmx::endpoint::group::keytree;
 
+// `insert_or_assign`, not `operator[]`: subscripting default-constructs the value, and a default-constructed EC key
+// generates a fresh keypair (`ECC::ECC()` calls `genPair()`).
 void TreeKeyCache::putGrantKey(std::uint32_t epoch, const privmx::crypto::PrivateKey& key) {
     std::unique_lock lock(_mutex);
-    // `insert_or_assign`, not `operator[]`: subscripting default-constructs the value, and a default-constructed EC key
-    // generates a fresh keypair (`ECC::ECC()` calls `genPair()`).
     _grantKeys.insert_or_assign(epoch, key);
 }
 

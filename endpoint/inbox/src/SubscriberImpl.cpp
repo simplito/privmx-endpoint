@@ -152,7 +152,6 @@ void SubscriberImpl::updateSubscriptionQuerySelectors(core::SubscriptionQueryObj
         }
     }
     if (inboxSelectorPos < selectors.size()) {
-        //getInbox to get threadId
         auto inboxId = selectors[inboxSelectorPos].selectorValue;
         if (inboxIdToThreadId[inboxId] == "") {
             server::InboxGetModel model;

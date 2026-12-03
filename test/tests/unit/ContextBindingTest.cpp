@@ -38,6 +38,10 @@ limitations under the License.
 #include <privmx/endpoint/event/ServerTypes.hpp>
 #include <privmx/endpoint/event/encryptors/event/EventDataEncryptorV5.hpp>
 #include <privmx/endpoint/event/encryptors/event/EventDataSchemaMapper.hpp>
+#include <privmx/endpoint/group/GroupException.hpp>
+#include <privmx/endpoint/group/GroupReader.hpp>
+#include <privmx/endpoint/group/ServerApi.hpp>
+#include <privmx/endpoint/group/VerifiedGroup.hpp>
 #include <privmx/endpoint/inbox/InboxApiImpl.hpp>
 #include <privmx/endpoint/inbox/ServerApi.hpp>
 #include <privmx/endpoint/kvdb/KvdbApiImpl.hpp>
@@ -64,6 +68,7 @@ namespace store = privmx::endpoint::store;
 namespace kvdb = privmx::endpoint::kvdb;
 namespace inbox = privmx::endpoint::inbox;
 namespace stream = privmx::endpoint::stream;
+namespace group = privmx::endpoint::group;
 using privmx::crypto::PrivateKey;
 
 namespace privmx::endpoint::store {
@@ -420,6 +425,8 @@ TEST(ContextBinding, SECURITY_AContainerServedUnderAnotherIdThanAskedIsRefused) 
     kvdb::ServerApi kvdbs(gateway);
     inbox::ServerApi inboxes(gateway);
     stream::ServerApi streams(gateway);
+    group::ServerApi groups(gateway);
+    group::GroupReader groupReader(groups);
     struct Case {
         std::string method;
         std::function<Poco::Dynamic::Var(const std::string& servedId)> answer;
@@ -552,6 +559,20 @@ TEST(ContextBinding, SECURITY_AContainerServedUnderAnotherIdThanAskedIsRefused) 
              return Poco::Dynamic::Var(r.toJSON());
          },
          [&] { streams.streamRoomGet({.id = "a", .type = std::nullopt}); }},
+        {"context.groupGet",
+         [](const std::string& id) {
+             group::server::GroupGetResult r;
+             r.group.id = id;
+             return Poco::Dynamic::Var(r.toJSON());
+         },
+         [&] { groupReader.read(group::VerifiedGroup::pathRead("a")); }},
+        {"context.groupGetPublicKey",
+         [](const std::string& id) {
+             group::server::GroupGetPublicKeyResult r;
+             r.group.id = id;
+             return Poco::Dynamic::Var(r.toJSON());
+         },
+         [&] { groupReader.readPublicKey("a"); }},
     };
     for (const auto& c : cases) {
         bridge.answers[c.method] = c.answer("b");
@@ -559,6 +580,80 @@ TEST(ContextBinding, SECURITY_AContainerServedUnderAnotherIdThanAskedIsRefused) 
         bridge.answers[c.method] = c.answer("a");
         EXPECT_NO_THROW(c.ask()) << c.method << " refused the container it asked for";
     }
+}
+
+// A `groupGetMany` answer holding, in turn, the group each of `served` names; an empty name is an entry the Bridge
+// answered with an error, carrying no group at all.
+Poco::Dynamic::Var manyServing(const std::vector<std::string>& served) {
+    group::server::GroupGetManyResult result;
+    for (const auto& id : served) {
+        group::server::GroupGetManyEntry entry;
+        if (!id.empty()) {
+            group::server::GroupInfo group;
+            group.id = id;
+            entry.group = group;
+        }
+        result.results.push_back(entry);
+    }
+    return Poco::Dynamic::Var(result.toJSON());
+}
+
+TEST(ContextBinding, SECURITY_APrefetchedGroupIsBoundToTheIdItWasAskedFor) {
+    // One answer per id asked, in the order asked: an entry holding another group than its position's id would be
+    // read under the id the caller believes it asked for, and its keys used for that one.
+    auto* answering = new Answering();
+    const privmx::privfs::RpcGateway::Ptr gateway = answering;
+    auto& bridge = *answering;
+    group::ServerApi groups(gateway);
+    group::GroupReader reader(groups);
+    group::server::GroupGetResult served;
+    served.group.id = "a";
+    bridge.answers["context.groupGet"] = served.toJSON();
+
+    bridge.answers["context.groupGetMany"] = manyServing({"a", "c"});
+    EXPECT_THROW(reader.prefetch({"a", "b"}), core::ContainerMismatchException);
+    bridge.answers["context.groupGetMany"] = manyServing({"a"});
+    EXPECT_THROW(reader.prefetch({"a", "b"}), group::GroupDataIntegrityException) << "fewer answers than ids asked";
+
+    // An id the Bridge answered with an error keeps nothing, and does not stop the others being kept.
+    reader.dropPrefetched();
+    bridge.answers["context.groupGetMany"] = manyServing({"", "b"});
+    EXPECT_NO_THROW(reader.prefetch({"a", "b"}));
+    bridge.asked.clear();
+    EXPECT_EQ(reader.read(group::VerifiedGroup::pathRead("b")).id, "b");
+    EXPECT_TRUE(bridge.asked.empty()) << "a kept group was read again";
+    EXPECT_EQ(reader.read(group::VerifiedGroup::pathRead("a")).id, "a");
+    EXPECT_EQ(bridge.asked.size(), 1u) << "the id answered with an error was taken from the cache";
+}
+
+TEST(ContextBinding, APrefetchedGroupIsReadOnceAndOnlyForAPlainRead) {
+    // What `prefetch` kept stands for one plain read of that group: the next read asks again (a read after a failed
+    // verification has to reach the Bridge), and a read in another scope never takes it.
+    auto* answering = new Answering();
+    const privmx::privfs::RpcGateway::Ptr gateway = answering;
+    auto& bridge = *answering;
+    group::ServerApi groups(gateway);
+    group::GroupReader reader(groups);
+    group::server::GroupGetResult served;
+    served.group.id = "a";
+    bridge.answers["context.groupGet"] = served.toJSON();
+    bridge.answers["context.groupGetMany"] = manyServing({"a"});
+
+    reader.prefetch({"a"});
+    bridge.asked.clear();
+    EXPECT_EQ(reader.read(group::VerifiedGroup::pathRead("a")).id, "a");
+    EXPECT_TRUE(bridge.asked.empty()) << "the kept answer was not used";
+    EXPECT_EQ(reader.read(group::VerifiedGroup::pathRead("a")).id, "a");
+    EXPECT_EQ(bridge.asked.size(), 1u) << "the same kept answer was served twice";
+
+    reader.prefetch({"a"});
+    bridge.asked.clear();
+    reader.read(group::VerifiedGroup::planRead("a"));
+    EXPECT_EQ(bridge.asked.size(), 1u) << "a plan read took the answer of a plain one";
+    reader.dropPrefetched();
+    bridge.asked.clear();
+    EXPECT_EQ(reader.read(group::VerifiedGroup::pathRead("a")).id, "a");
+    EXPECT_EQ(bridge.asked.size(), 1u) << "a dropped answer was still served";
 }
 
 TEST(ContextBinding, SECURITY_ASyncedFileServedInAnotherStoreIsRefused) {

@@ -40,32 +40,33 @@ void DeferredWork::scheduleSelfUpdateIfNeeded(const std::string& groupId, const 
     scheduleSelfUpdate(groupId, backgroundWindowMs(group), keytree::GroupKeyResolver::healsFirst(group, node.value()));
 }
 
+// Limit: 8 ms per seat, 1-120 s. One window holds the first healers of a fresh 16k group (~n/32 commits) at
+// the bridge's ~5-10 commits/s only with retries; a per-group rate limit on the bridge is the upgrade path.
 std::int64_t DeferredWork::backgroundWindowMs(const server::GroupInfo& group) {
-    // Limit: 8 ms per seat, 1-120 s. One window holds the first healers of a fresh 16k group (~n/32 commits) at
-    // the bridge's ~5-10 commits/s only with retries; a per-group rate limit on the bridge is the upgrade path.
     return std::clamp<std::int64_t>(
         group.numLeaves.value_or(1) * BACKGROUND_MS_PER_SEAT, BACKGROUND_WINDOW_MIN_MS, BACKGROUND_WINDOW_MAX_MS
     );
 }
 
+// The healer of a node commits within the window; everybody else under it waits the window out first and then
+// finds the node already refilled, unless that healer is gone. Jitter keeps them from colliding.
 void DeferredWork::scheduleSelfUpdate(
     const std::string& groupId,
     std::int64_t windowMs,
     bool healsFirst,
     int attempts
 ) {
-    const auto session = _deps.sessions.of(groupId);
+    const auto session = _deps.sessions.getOrCreate(groupId);
     std::lock_guard<std::mutex> lock(session->mutex);
     if (session->selfUpdate.has_value()) {
         return;
     }
-    // The healer of a node commits within the window; everybody else under it waits the window out first and then
-    // finds (on a path read) the node already refilled, unless that healer is gone. Jitter keeps the healers of
-    // different nodes, and the stand-ins, from colliding on the generations they all refresh.
     const auto delay = std::chrono::milliseconds(healsFirst ? 0 : windowMs) + jitter(windowMs);
     session->selfUpdate = PendingSelfUpdate{std::chrono::steady_clock::now() + delay, windowMs, attempts};
 }
 
+// Jittered so a group's online members do not all check at once; the bridge's serialisation of repairs, and the
+// re-check right before each one, are what keep concurrent repairs within the per-span cap.
 void DeferredWork::scheduleLadderCheck(
     const std::string& groupId,
     const std::string& contextId,
@@ -77,11 +78,10 @@ void DeferredWork::scheduleLadderCheck(
     if (_ladderChecks.count(key) > 0) {
         return;
     }
-    // Jittered so a group's online members do not all check at once; the bridge's serialisation of repairs, and the
-    // re-check right before each one, are what keep concurrent repairs within the per-span cap.
     _ladderChecks[key] = {groupId, contextId, at, std::chrono::steady_clock::now() + jitter(windowMs)};
 }
 
+// Several threads resolve keys at once: only the one that moves the mark queues the check.
 void DeferredWork::scheduleObservedRotation(
     const std::string& groupId,
     const std::string& contextId,
@@ -89,7 +89,6 @@ void DeferredWork::scheduleObservedRotation(
     std::int64_t windowMs
 ) {
     {
-        // Several threads resolve keys at once: only the one that moves the mark queues the check.
         std::unique_lock<std::mutex> lock(_mutex);
         std::uint32_t& checked = _ladderCheckedAt[groupId];
         if (checked >= cur) {
@@ -124,7 +123,7 @@ void DeferredWork::dropAll() {
 }
 
 void DeferredWork::checkLadderAt(const std::string& groupId, const std::string& contextId, std::uint32_t at) {
-    const auto cache = _deps.sessions.of(groupId)->treeKeys();
+    const auto cache = _deps.sessions.getOrCreate(groupId)->treeKeys();
     server::GroupGetKeyArchiveResult raw;
     // The rungs at `at` as served, and the floor (never lower than one seen before) nothing is repaired below.
     const auto unopened = [&]() {
@@ -202,7 +201,7 @@ void DeferredWork::checkLadderAt(const std::string& groupId, const std::string& 
     }
 }
 
-void DeferredWork::run(const std::string& groupId, const std::function<void()>& selfUpdate) {
+void DeferredWork::runDue(const std::string& groupId, const std::function<void()>& selfUpdate) {
     const auto now = std::chrono::steady_clock::now();
     std::vector<PendingLadderCheck> checks;
     std::optional<PendingSelfUpdate> update;

@@ -9,18 +9,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Spaces: one symmetric key, in versions. The current version is wrapped for each recipient; every later version
-// seals the earlier ones it skips to (the key ladder, `spaceRungsFor`), so an earlier version is read by descending
-// from the current key. The Bridge stores the wraps and the rungs and nothing else; everything a reader relies on is
-// checked here.
-//
-// What is and is not established:
-// - A version of the key is taken only if it is the one the Space's signed statements commit to (keyCommit), and the
-//   current one only from a wrap signed by a user the UserVerifier vouches for, for this Space, this version and
-//   this recipient. The Bridge cannot plant a key of its own, and a rung it forges does not pass the commit.
-// - The list of recipients is the Bridge's word, as a container's list of users is. Before a key is wrapped to a
-//   recipient, a group's key is read off its latest verified statement and a user's key goes to the UserVerifier.
-// - Whether an author still had access is not something the key shows: see `SpaceOrigin::authorAccess`.
+// Spaces: one symmetric key, in versions, each later one sealing the earlier ones it skips to (the key ladder,
+// `spaceRungsFor`). Everything a reader relies on is checked here, not taken from the Bridge.
 
 #include <algorithm>
 #include <cctype>
@@ -48,11 +38,8 @@ using namespace privmx::endpoint::group;
 
 namespace {
 
-// A Space's private metadata is an envelope of the Space with a content kind of its own, bound to its version
-// (`privateMetaVersion`) as a value is to its location: the pair (metadata, version) is served together or not at
-// all, never one metadata under another's version. It does not stop the Bridge serving an older pair whole
-// (freshness, which the Bridge is trusted for). `bindingOf` makes that kind for nobody, so no value the application
-// writes can be put in its place.
+// A Space's private metadata is an envelope of the Space with a content kind of its own, bound to its version: the
+// pair (metadata, version) is served together or not at all, never one metadata under another's version.
 EnvelopeBinding metaBinding(std::int64_t privateMetaVersion) {
     return EnvelopeBinding{
         .hasLocation = true,
@@ -83,7 +70,7 @@ void requireRole(const std::string& role) {
 } // namespace
 
 std::string GroupApiImpl::deriveSpaceId(const std::string& contextId, const core::Buffer& idSeed) {
-    return keytree::TreeCommits::spaceId(contextId, resourceIdOfSeed(idSeed));
+    return keytree::TreeCommits::deriveSpaceId(contextId, resourceIdOfSeed(idSeed));
 }
 
 // -- reading the Space and its key -----------------------------------------------------------------------
@@ -120,10 +107,9 @@ group::server::SpaceInfo GroupApiImpl::spaceInfo(const std::string& spaceId, boo
 }
 
 // -- the Space's signed history --------------------------------------------------------------------------
-//
-// What the Bridge serves about a Space - its recipients, its key version, who made it - is not taken from the
-// Bridge. It is what the Space's signed statements add up to, replayed from the first one (or from where this
-// process stopped), each checked by `SpaceLog::apply` and its signer by the UserVerifier.
+
+// What the Bridge serves about a Space is not taken from the Bridge: it is what the Space's signed statements add
+// up to, each checked by `SpaceLog::apply` and its signer by the UserVerifier.
 
 std::vector<keytree::SpaceStatement> GroupApiImpl::spaceStatements(
     const std::string& spaceId,
@@ -148,13 +134,11 @@ std::vector<keytree::SpaceStatement> GroupApiImpl::spaceStatements(
     return statements;
 }
 
-// The device's memory of each Space: the whole state it last verified, so a new session verifies only the statements
-// since. A Space served behind that, or with a statement after it that does not follow it, is a history that was
-// rolled back or rewritten. Blob version 3 (`SpaceLog::encodeStates`, statements as deltas); a blob of an earlier
-// version (a position and digest only, or states of the full-roster statements a migration recreated) opens as
-// nothing: first contact again.
-// ponytail: one blob for every Space, rewritten whole on each save, ~250 B + 160 B a recipient + 32 B a key version
-// per Space. Thousands of Spaces with long histories make each save megabytes; a slot per Space if that bites.
+// The device's memory of each Space: the whole state it last verified, so a new session verifies only the
+// statements since. Blob version 3; a blob of an earlier version opens as nothing: first contact again.
+
+// ponytail: one blob for every Space, rewritten whole on each save. Thousands of Spaces with long histories make
+// each save megabytes; a slot per Space if that bites.
 static constexpr std::uint8_t SPACE_PINS_VERSION = 3;
 
 std::map<std::string, keytree::SpaceLogState> GroupApiImpl::storedSpacePins() {
@@ -184,9 +168,7 @@ void GroupApiImpl::storeSpacePin(const keytree::SpaceLogState& state) {
     const core::LocalSeal seal(_userPrivKey, "privmx/space/pins", SPACE_PINS_VERSION, slot);
     const bool saved = seal.update(*_pinStore, [&](const std::optional<std::string>& body) {
         // Every Space this process verified is merged into every save, so a save that failed earlier is made up by
-        // the next one; the higher position stays. The states loaded at first use are not: the store may have moved
-        // on since (another process sharing it). They only rebuild a stored blob that does not open (nothing
-        // stored, of an earlier version, or corrupted).
+        // the next one. The states loaded at first use are not: the store may have moved on since.
         std::map<std::string, keytree::SpaceLogState> states;
         if (body.has_value()) {
             states = keytree::SpaceLog::decodeStates(body.value()).value_or(states);
@@ -228,9 +210,9 @@ std::optional<keytree::SpaceLogState> GroupApiImpl::spaceLogOf(const std::string
     return found == _spaceLogs.end() ? std::nullopt : std::optional<keytree::SpaceLogState>(found->second);
 }
 
+// Only forward, under one lock: two reads racing must not leave the earlier state as the mark.
 void GroupApiImpl::rememberSpaceLog(const keytree::SpaceLogState& state) {
     {
-        // Only forward, under one lock: two reads racing must not leave the earlier state as the mark.
         std::lock_guard lock(_spaceLogsMutex);
         const auto found = _spaceLogs.find(state.spaceId);
         if (found != _spaceLogs.end() && found->second.seq >= state.seq) {
@@ -352,11 +334,7 @@ keytree::SpaceLogState GroupApiImpl::verifySpace(group::server::SpaceInfo& space
 }
 
 // SECURITY: a group's pinned key in a Space's log is what "signed via that group" is checked against from then on,
-// so a refresh of it is held to the group's own verified history, whoever signed it (any recipient may: the Bridge
-// lets any recipient rotate). Whatever this client can verify, it does: one of the group's epoch keys for a member,
-// its verified current key, or the key its verified chain of statements opened a past epoch with (the Bridge serves
-// the chain to whoever may read the group's public info). A key shown wrong is refused; one nothing here can verify
-// (a group hidden from this reader) is taken as signed - see `refusedRefresh` for what that leaves open.
+// so a refresh of it is held to the group's own verified history. One nothing here can verify is taken as signed.
 void GroupApiImpl::requireGroupKeyRefreshesHold(
     const std::string& contextId,
     const std::vector<GroupKeyRefresh>& refreshes
@@ -373,9 +351,8 @@ void GroupApiImpl::requireGroupKeyRefreshesHold(
     // Verified and pinned here, chain caught up included; a group refused for a fork or a pin it is behind gets no
     // key, and every refresh of it is then refused.
     const auto epochs = fetchGroupEpochs(contextId, groupIds);
-    // Each group's grant key per past epoch, off its verified chain (`epochOpeners`: fetched once a group, only the
-    // statements since on a later replay). A chain that fails to read throws: a failed read is never "nothing to
-    // verify", which would take the refresh as signed.
+    // Each group's grant key per past epoch, off its verified chain (`epochOpeners`). A chain that fails to read
+    // throws: a failed read is never "nothing to verify", which would take the refresh as signed.
     std::map<std::string, std::map<std::uint64_t, std::string>> chainKeys;
     const auto chainKeyAt = [&](const std::string& groupId, std::uint64_t epoch) -> std::optional<std::string> {
         auto chain = chainKeys.find(groupId);
@@ -395,9 +372,7 @@ void GroupApiImpl::requireGroupKeyRefreshesHold(
     // group it is not in) or that there is none. Any other failure is thrown, for the same reason as above.
     const auto hiddenFromCaller = [&](const std::string& groupId) {
         try {
-            server::GroupGetPublicKeyModel model;
-            model.groupId = groupId;
-            _serverApi.groupGetPublicKey(model);
+            _reader.readPublicKey(groupId);
         } catch (const core::Exception& e) {
             if (e.getCode() == privmx::endpoint::server::GroupDoesNotExistException().getCode() ||
                 e.getCode() == privmx::endpoint::server::AccessDeniedException().getCode()) {
@@ -424,9 +399,8 @@ void GroupApiImpl::requireGroupKeyRefreshesHold(
             std::nullopt :
             std::optional<core::GroupEpochInfo>(epoch->second);
         const bool member = memberEpoch.has_value() && memberEpoch.value() > 0;
-        // No verified epoch of a group the caller can see: its history did not verify (a fork, a pin it is behind),
-        // so the key cannot be checked although it should be. Only a group that shows the caller nothing at all is
-        // "cannot verify".
+        // No verified epoch of a group the caller can see: its history did not verify, so the key cannot be checked
+        // although it should be. Only a group that shows the caller nothing at all is "cannot verify".
         if (!member && !current.has_value() && !hiddenFromCaller(refresh.groupId)) {
             throw GroupUnauthorizedSignerException(
                 "space statement " +
@@ -484,16 +458,13 @@ std::optional<std::string> GroupApiImpl::refusedRefresh(
             std::nullopt :
             std::optional<std::string>("had another key at that epoch");
     }
-    // Nothing to hold it to (a group that shows this reader nothing, or an epoch its verified chain does not have): taken
-    // from whichever recipient signed it. Owner decision 2026-11-27, a known gap: a lying Bridge and a current member
-    // of the Space can so give this reader a made-up key for the group, then sign "via" it as that group, and show a
-    // reader who cannot see the group a made-up roster (about CVSS 4.2). Readers who can see the group refuse it.
+    // Nothing to hold it to: taken from whichever recipient signed it. Owner decision 2026-11-27, a known gap: a
+    // lying Bridge and a member can give a reader who cannot see the group a made-up key (about CVSS 4.2).
     return std::nullopt;
 }
 
 // A statement by the caller, in whichever standing they have: as a recipient themselves, or through a recipient
-// group they are in - shown by signing with that group's key. A manager's standing first, when the caller has one:
-// only a manager's rotation may prune (`replaceSpaceKey`), and a change of the recipients needs one.
+// group they are in. A manager's standing first, when the caller has one.
 keytree::SpaceStatement GroupApiImpl::signSpaceStatement(
     keytree::SpaceStatement statement,
     const std::optional<keytree::SpaceLogState>& prior
@@ -612,10 +583,10 @@ std::uint64_t GroupApiImpl::spaceGeneration(const std::string& spaceId) {
     return generation == _spaceGenerations.end() ? 0 : generation->second;
 }
 
+// A new generation: an answer to a request sent before the delete is not kept. The verified history stays:
+// the Bridge never serves another Space under this id, so anything served under it is held to that history.
 void GroupApiImpl::dropSpace(const std::string& spaceId) {
     {
-        // A new generation: an answer to a request sent before the delete is not kept. The verified history stays:
-        // the Bridge never serves another Space under this id, so anything served under it is held to that history.
         std::lock_guard lock(_spaceLogsMutex);
         ++_spaceGenerations[spaceId];
     }
@@ -659,9 +630,8 @@ GroupApiImpl::SpaceKeyUse GroupApiImpl::spaceKeyAt(const group::server::SpaceInf
         if (const auto cached = _spaceKeys.get(cacheKey); cached.has_value()) {
             return cached.value(); // an earlier version, opened once already
         }
-        // Down the ladder from the current key (LadderMath::walkDown, as a group's epochs), starting from the deepest
-        // version already held on the canonical path. What is the Space's own: a rung is a symmetric seal
-        // (`SpaceLog::openRung`), unsigned, so each key it gives is held to the version's keyCommit.
+        // Down the ladder from the current key, starting from the deepest version already held on the canonical
+        // path. A rung is a symmetric seal, unsigned, so each key it gives is held to the version's keyCommit.
         const auto path = keytree::LadderMath::canonicalDescent(
             static_cast<std::uint32_t>(space.keyVersion), static_cast<std::uint32_t>(keyVersion), 1
         );
@@ -760,10 +730,8 @@ GroupApiImpl::SpaceKeyUse GroupApiImpl::spaceKeyAt(const group::server::SpaceInf
         if (walk.end == keytree::LadderWalkEnd::Reached) {
             return SpaceKeyUse{.key = walk.key, .via = {}, .wrap = {}};
         }
-        // A rung that does not lead on: any recipient may rotate, and the Bridge cannot check a symmetric rung, so a
-        // rotation keeps the older wraps unless a manager asks for a prune after checking every rung since the last one.
-        // The caller's own wrap of `keyVersion`, or of a version between it and where the walk stopped from which the
-        // ladder works, is the way round.
+        // A rung that does not lead on: any recipient may rotate, and the Bridge cannot check a symmetric rung. The
+        // caller's own wrap of `keyVersion`, or of a version on the way, is the way round.
         fetch(goal, walk.reached - 1);
         for (std::uint32_t version = goal; version < walk.reached; ++version) {
             const auto atVersion = [&](const group::server::SpaceKeyEntry& entry) {
@@ -884,9 +852,8 @@ std::pair<std::vector<group::server::SpaceRung>, bool> GroupApiImpl::spaceLadder
     static constexpr std::size_t MAX_RUNGS_PER_SPAN = 4; // the Bridge refuses a fifth
     const std::int64_t high = space.keyVersion;          // the new version's own rungs are written with it
     const std::int64_t low = std::clamp<std::int64_t>(space.keysPrunedBelow.value_or(0), 0, high) + 1;
-    // Every rung served for the versions in range, by span: one that opens to the committed key is enough. The check
-    // is optional: if the archive cannot be read (an ACL without spaceGetKeyArchive, a network error), the rotation
-    // goes ahead with no repairs and no prune.
+    // Every rung served for the versions in range, by span: one that opens to the committed key is enough. The
+    // check is optional: if the archive cannot be read, the rotation goes ahead with no repairs and no prune.
     std::map<std::pair<std::int64_t, std::int64_t>, std::vector<std::string>> served;
     try {
         for (std::int64_t from = low; from <= high;) {
@@ -1149,7 +1116,7 @@ std::string GroupApiImpl::createSpace(
     const std::string resourceId = idSeed.has_value() ? resourceIdOfSeed(idSeed.value()) :
                                                         core::EndpointUtils::generateId();
     // Known before the request: every wrap is signed for this Space and no other.
-    const std::string spaceId = keytree::TreeCommits::spaceId(contextId, resourceId);
+    const std::string spaceId = keytree::TreeCommits::deriveSpaceId(contextId, resourceId);
     const std::string spaceKey = privmx::crypto::Crypto::randomBytes(32);
 
     model.contextId = contextId;
@@ -1578,8 +1545,7 @@ bool GroupApiImpl::spaceKeyIsStale(const group::server::SpaceInfo& space) {
         return false;
     }
     // The Bridge's "fresh" is only its word: each recipient group's epoch, as this client verifies it now, is held
-    // against the one the group's entry was wrapped to - as a client that sees a member removed rotates by itself.
-    // Checked once per cached read of the Space.
+    // against the one the group's entry was wrapped to. Checked once per cached read of the Space.
     if (const auto cached = _spaces.get(space.id);
         cached.has_value() && cached->groupsFresh && cached->info.keyVersion == space.keyVersion) {
         return false;
@@ -1703,9 +1669,9 @@ std::vector<SpaceDecryptResult> GroupApiImpl::decryptManyInSpace(
 
 // -- files and sequences ---------------------------------------------------------------------------------
 
+// The Space is read up front, so a caller who is no recipient learns it before the upload and not after.
 FileHandle GroupApiImpl::beginFileEncryptionInSpace(const std::string& spaceId, const Path& location) {
     const EnvelopeBinding binding = bindingOf(location, EnvelopeContent::File);
-    // Now, so that a caller who is no recipient learns it before the upload and not after.
     const group::server::SpaceInfo space = spaceInfo(spaceId);
     spaceKeyAt(space, space.keyVersion);
     return beginFileWrite([this, spaceId, binding](const core::Buffer& manifest) {

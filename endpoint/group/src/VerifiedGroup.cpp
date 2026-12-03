@@ -63,14 +63,14 @@ keytree::TreeVerifier::Environment VerifiedGroup::treeEnvironment(
 }
 
 GroupRead VerifiedGroup::read(
-    ServerApi& serverApi,
+    GroupReader& reader,
     keytree::TreeVerifier& treeVerifier,
     const core::Connection& connection,
     const server::GroupGetModel& model,
     keytree::TreeVerifier::Scope scope,
     const std::function<void()>& afterVerify
 ) {
-    server::GroupInfo group = serverApi.groupGet(model).group;
+    server::GroupInfo group = reader.read(model);
     // Whatever this verification moved, refusals included.
     struct AfterVerify {
         const std::function<void()>& run;
@@ -82,21 +82,20 @@ GroupRead VerifiedGroup::read(
         return GroupRead{.verified = std::nullopt, .unseated = std::move(group)};
     }
     // The hash binds the seat to a user id, not to this caller: every climb starts there and every commit signs as it.
-    // Checked before `verify` stores anything, so a served group with somebody else's seat (an envelope may name any
-    // group id) is never pinned; `verify` still proves the binding.
+    // Checked before `verify` stores anything, so a served group with somebody else's seat is never pinned.
     const auto assertOwnSeat = [&] {
         if (keytree::GroupKeyResolver::ownUserId(group) != connection.getImpl()->getMyUserId(group.contextId)) {
             throw GroupDataIntegrityException("the caller was served somebody else's seat");
         }
     };
     assertOwnSeat();
-    const keytree::TreeVerifier::Environment environment = treeEnvironment(serverApi, connection, group.id);
+    const keytree::TreeVerifier::Environment environment = treeEnvironment(reader.serverApi(), connection, group.id);
     try {
         treeVerifier.verify(group, scope, environment);
     } catch (const EndpointGroupException&) {
         // A torn read, or a concurrent read that pinned a newer state while this answer was in flight: a fresh read
         // settles both, and a real attack fails the second check too.
-        group = serverApi.groupGet(model).group;
+        group = reader.read(model);
         if (!keytree::GroupKeyResolver::ownUserId(group).has_value()) {
             throw GroupDataIntegrityException("the caller was served no seat");
         }

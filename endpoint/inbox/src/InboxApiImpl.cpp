@@ -255,12 +255,8 @@ void InboxApiImpl::rotateInboxKeys(
         }
     );
 
-    // The entries and their files live in the inner Thread and Store, so re-keying only the Inbox would leave every
-    // entry unreadable to a group that has rotated past the epoch those containers were wrapped to. Each carries its
-    // own version, so the caller's `version` guard applies to the Inbox alone.
-    //
-    // Read the versions off the served structs rather than through getStore/getThread: those decrypt the whole
-    // container, and a re-key needs nothing but the version.
+    // The entries and their files live in the inner Thread and Store, so re-keying only the Inbox would leave them
+    // unreadable. Versions come off the served structs: getStore/getThread would decrypt the whole container.
     store::server::StoreGetModel storeGetModel{.storeId = currentInboxData.storeId, .type = INBOX_TYPE_FILTER_FLAG};
     auto storeVersion = _serverApi->storeGet(storeGetModel).store.version;
     _storeApi.getImpl()->rotateStoreKeys(

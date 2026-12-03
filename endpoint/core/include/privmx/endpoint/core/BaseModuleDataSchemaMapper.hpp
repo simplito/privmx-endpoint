@@ -34,12 +34,12 @@ public:
         : _userPrivKey(userPrivKey), _connection(connection) {}
     virtual ~BaseModuleDataSchemaMapper() = default;
 
+    // An Inbox is the special case: its version sits under `data.meta`, not directly in `data`.
     template<typename TEntry>
     core::ModuleDataSchema::Version getDataStructureVersion(const TEntry& entry) const {
         if constexpr (std::is_same_v<std::decay_t<decltype(entry.data)>, Poco::Dynamic::Var>) {
             return getVersionFromVar(entry.data);
         } else {
-            // Inbox special Case
             return getVersionFromVar(entry.data.meta);
         }
     }

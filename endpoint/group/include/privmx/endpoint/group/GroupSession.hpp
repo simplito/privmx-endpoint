@@ -42,9 +42,8 @@ struct UnresolvedCommit {
     std::uint64_t seq = 0;  // its seq (set by `submit`)
     std::uint64_t date = 0; // its signed date (set by `submit`)
     std::string op;         // keytree::TreeCommits::opKey of what the caller asked for
-    // The op key names the state the call asks for (these members added, those removed): found landed, it is
-    // Done whenever. Otherwise it names an event (a rotation), and a later call with the same key is its retry
-    // only inside RELEASE_WINDOW_MS from `date`; past it, a new request.
+    // The op key names the state the call asks for: found landed, it is Done whenever. Otherwise it names an event,
+    // and a later call with the same key is its retry only inside RELEASE_WINDOW_MS from `date`.
     bool namesEndState = false;
     std::string kind; // "add", "remove", ... for messages
     std::string contextId;
@@ -78,13 +77,11 @@ struct GroupSession {
     // The epoch each of `envelopeKeys` was opened at, by key id; dropped with them.
     privmx::utils::ThreadSaveMap<std::string, int64_t> envelopeKeyEpochs;
     // Grant private keys by epoch, each checked against the epoch's published public key. Kept for the whole
-    // connection (dropped on disconnect, not on connect): a removal ends a member's access to later epochs, and a hot
-    // session keeps the ones it already held — as it would by keeping the keys themselves.
+    // connection (dropped on disconnect, not on connect).
     privmx::utils::ThreadSaveMap<int64_t, privmx::crypto::PrivateKey> epochKeys;
 
     // The group's tree key cache: created on first use, never null. Bind the result to a named local before taking
-    // a reference into it — `TreeKeys tree(*session->treeKeys())` references a cache whose last owner may die at the
-    // end of the expression.
+    // a reference into it — the cache's last owner may otherwise die at the end of the expression.
     std::shared_ptr<keytree::TreeKeyCache> treeKeys();
 
     // The tree cache is detached, not emptied, so a climb already in flight keeps writing into a private orphan
@@ -116,9 +113,8 @@ private:
 // only once nothing is left in it and no call holds it: commit state and pending work outlive the keys and the group.
 class GroupSessions {
 public:
-    // Created on first use, never null. Only where something is stored: a lookup on an id off the wire uses `find`.
-    std::shared_ptr<GroupSession> of(const std::string& groupId);
-    // The group's session, or null; never creates one.
+    // Only where something is stored: a lookup on an id off the wire uses `find`.
+    std::shared_ptr<GroupSession> getOrCreate(const std::string& groupId);
     std::shared_ptr<GroupSession> find(const std::string& groupId);
 
     // A deleted id may come back as another group, whose epochs share the numbers but not the keys: every key of

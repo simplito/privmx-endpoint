@@ -87,7 +87,6 @@ public:
 
     void deleteStreamRoom(const std::string& streamRoomId);
 
-    // Subscribing
     std::vector<std::string> subscribeFor(const std::vector<std::string>& subscriptionQueries);
     void unsubscribeFrom(const std::vector<std::string>& subscriptionIds);
     std::string buildSubscriptionQuery(
@@ -96,7 +95,6 @@ public:
         const std::string& selectorId
     );
 
-    // Stream
     std::vector<StreamInfo> listStreams(const std::string& streamRoomId);
     std::vector<StreamSubscriber> listStreamRoomParticipants(const std::string& streamRoomId);
     void joinStreamRoom(const std::string& streamRoomId); // required before createStream and openStream
@@ -236,7 +234,6 @@ private:
         return s;
     }
 
-    // v3 webrtc
     libwebrtc::scoped_refptr<libwebrtc::RTCPeerConnectionFactory> _peerConnectionFactory;
     privmx::utils::ThreadSaveMap<StreamHandle, std::shared_ptr<StreamData>> _streamDataMap;
     libwebrtc::scoped_refptr<libwebrtc::RTCMediaConstraints> _constraints;

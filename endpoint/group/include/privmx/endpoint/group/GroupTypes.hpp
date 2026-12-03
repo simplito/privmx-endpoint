@@ -35,7 +35,6 @@ namespace group {
 
 // Deliberately 32-bit: the wire writes it as `u32be` into the chunk key, so the width is a format constraint.
 using ChunkIndex = std::uint32_t;
-// A count of bytes, or of chunks.
 using ByteCount = std::uint64_t;
 
 // What an envelope carries. Part of the signed (or sealed) header, so one kind is never opened as another: a
@@ -102,9 +101,7 @@ struct OpenedEnvelope {
     std::vector<WireRecipient> recipients;
     EnvelopeType type;
     // true when it was opened as a further recipient (`openSharedEnvelope`). The reader then never held the home
-    // group's key, so `groupId`, `keyId`, `keyVersion` and `type` are what the writer signed and nothing more:
-    // anyone in the context can write "from a member of group G" to a recipient. Whether the writer is a member
-    // of `groupId` is for the caller to establish against that group's roster, or to report as unknown.
+    // group's key, so `groupId`, `keyId`, `keyVersion` and `type` are the writer's signed claims and nothing more.
     bool homeGroupUnverified = false;
 };
 
@@ -164,9 +161,8 @@ struct StalePlan : std::exception {
     const char* what() const noexcept override { return "group commit planned behind the pinned state"; }
 };
 
-// Proceed: plan on the read. Done: the caller's own op landed (now or before). Reread: another op of this
-// client, or an earlier call of an event op past its window, was completed first; read again. Deferred: a
-// self-update yields to another op's commit.
+// Proceed: plan on the read. Done: the caller's own op landed. Reread: another op of this client was completed
+// first, so read again. Deferred: a self-update yields to another op's commit.
 enum class Settled {
     Proceed,
     Done,
@@ -174,9 +170,8 @@ enum class Settled {
     Deferred
 };
 
-// Which planes a carry-forward moves: after a removal or rotation, the planes behind the new epoch (or, with
-// history abandoned, starts them over empty); after a narrowing rules or roles commit, the planes whose author lost
-// that plane's rule (`PendingCarry`).
+// Which planes a carry-forward moves: NewEpoch the planes behind the new epoch (empty ones with history
+// abandoned), Policy those whose author lost that plane's rule under a narrowing (`PendingCarry`).
 enum class CarryScope {
     NewEpoch,
     Policy

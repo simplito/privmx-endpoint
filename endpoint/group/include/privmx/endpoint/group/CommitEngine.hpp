@@ -60,14 +60,11 @@ public:
     static bool isRetryableCommitRejection(const privmx::endpoint::core::Exception& e);
 
     // Right after a read that verified, before planning on it: completes this client's unresolved commit to the
-    // group, if any (resend, or noticing it landed: the pin is exactly it). Past its window, behind the pin, or
-    // failing again for another op, it is dropped and the caller plans afresh. `mayCompleteOther`: whether a different
-    // op may resend it (every app op; not the deferred self-update).
+    // group, if any. `mayCompleteOther`: whether a different op may resend it.
     Settled settle(const std::string& groupId, const std::string& op, bool mayCompleteOther) const;
 
     // A read to plan a commit for `op` on: verified, with this client's unresolved commit to the group settled first.
-    // nullopt: `op` itself landed (Settled::Done). An unseated read is returned to be refused by the plan, unless
-    // `refuseUnverified` (which throws) is given.
+    // nullopt: `op` itself landed (Settled::Done). `refuseUnverified` throws on an unseated read.
     std::optional<GroupRead> readForCommit(
         const server::GroupGetModel& model,
         keytree::TreeVerifier::Scope scope,
@@ -80,8 +77,7 @@ public:
     VerifiedGroup rereadVerified(const server::GroupGetModel& model, keytree::TreeVerifier::Scope scope) const;
 
     // Chains an unsigned statement to `group`'s latest (verified) one: its digest as `prevDigest`, and a date no
-    // earlier than its, which readers require of the chain. Refused at a seq a statement of ours was refused at as a
-    // lost race: that one may have been applied, and a second one there would be a fork.
+    // earlier than its. Refused at a seq a statement of ours was refused at as a lost race.
     void chainTo(keytree::CommitStatement& statement, const VerifiedGroup& group) const;
 
     // Sends a signed statement and keeps `commit` until its outcome is known. Throws StalePlan for a plan

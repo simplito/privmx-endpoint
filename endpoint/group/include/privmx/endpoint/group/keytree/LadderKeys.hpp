@@ -88,8 +88,7 @@ public:
     // ── Repairing ───────────────────────────────────────────────────────────
 
     // Canonical spans at `at` (LadderMath::rungSpansFor(at, floor)) whose target key `cache` holds and that no rung in
-    // `served` opens, with the cached key of `at`, to that cached target key. Empty when the cache lacks `sk_at`. Only
-    // decides whether to look closer: the cache is not the chain, so nothing may be sealed on this answer alone.
+    // `served` opens to that cached target key. Only decides whether to look closer: the cache is not the chain.
     static std::vector<RungSpan> unopenedSpans(
         std::uint32_t at,
         const std::vector<ArchiveRung>& served,

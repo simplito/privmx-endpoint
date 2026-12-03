@@ -66,8 +66,7 @@ public:
     void storeVersionPins(const server::GroupInfo& groupInfo);
 
     // The version pins per group (rosterVersion, publicMetaVersion, privateMetaVersion) for the pin blob, and
-    // stored ones merged back per counter by max. `onPinsMoved` runs (outside the lock) when a counter rose: major
-    // unless the group had no version pin yet.
+    // stored ones merged back per counter by max. `onPinsMoved` runs when a counter rose.
     std::map<std::string, std::array<std::int64_t, 3>> exportVersionPins();
     void importVersionPins(const std::map<std::string, std::array<std::int64_t, 3>>& stored);
     void onPinsMoved(std::function<void(bool major)> callback) { _onPinsMoved = std::move(callback); }
@@ -75,9 +74,7 @@ public:
     void assertRosterIsAttested(const server::GroupInfo& groupInfo, const core::DecryptedEncKeyV2& rosterKey);
 
     // A plane's author and whoever wrapped its key must be on the attested roster, and the author must hold the
-    // plane's rule (`editPublicMeta` / `editPrivateMeta`) under the group's signed rules. With `prior` (a carry-forward only), an entry identical to the one the
-    // committer read before its own commit is judged by that read's rules and roster instead; any other by the
-    // current ones.
+    // plane's rule under the group's signed rules. With `prior`, an entry identical to that read is judged by it.
     void assertPublicMetaIsAttested(
         const server::GroupInfo& groupInfo,
         const core::DecryptedEncKeyV2& publicMetaKey,
@@ -144,8 +141,7 @@ public:
     );
 
     // The routes to the head, publicMeta and privateMeta keys only: every other epoch's key would cost a grant-key
-    // resolution (a read and a ladder descent) for nothing, so a read stays O(1) in the group's epochs. `g` has
-    // passed `validateDataIntegrity`, so it has a head.
+    // resolution for nothing, so a read stays O(1) in the group's epochs.
     static void addReadKeys(
         core::KeyDecryptionAndVerificationRequest& request,
         const server::GroupInfo& g,
@@ -202,10 +198,7 @@ public:
 
 private:
     // A plane's key opened, the plane and its key written by somebody on the roster, and the plane's author holding
-    // the plane's rule (`editPublicMeta` / `editPrivateMeta`) under the signed rules. Anybody in the context can wrap
-    // a key to the group's public grant key and tag a plane under it; the roster says who belongs to the group and its
-    // signed rules who writes its metadata. The key's wrapper needs no role: any member may rotate, and so author the
-    // epoch's key entry. With `prior` (carry-forward only), an entry identical to `readBefore` is judged by that read.
+    // the plane's rule under the signed rules. With `prior`, an entry identical to `readBefore` is judged by it.
     static void assertWrittenByMember(
         bool publicPlane,
         const server::GroupInfo& groupInfo,

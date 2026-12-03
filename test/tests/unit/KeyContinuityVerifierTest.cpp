@@ -16,6 +16,7 @@ limitations under the License.
 
 #include <stdexcept>
 
+#include <privmx/endpoint/core/CoreException.hpp>
 #include <privmx/endpoint/core/KeyContinuityVerifier.hpp>
 
 using namespace privmx::endpoint::core;

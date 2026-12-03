@@ -19,8 +19,6 @@ limitations under the License.
 
 using namespace privmx::endpoint::core;
 
-// primitives
-
 template<>
 Poco::Dynamic::Var VarSerializer::serialize<int64_t>(const int64_t& val) {
     return static_cast<int64_t>(val);
@@ -62,8 +60,6 @@ Poco::Dynamic::Var VarSerializer::serialize(const std::map<std::string, bool>& v
     }
     return obj;
 }
-
-// core
 
 template<>
 Poco::Dynamic::Var VarSerializer::serialize<Context>(const Context& val) {

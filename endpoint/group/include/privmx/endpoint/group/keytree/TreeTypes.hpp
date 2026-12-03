@@ -149,16 +149,15 @@ struct TreeGroupState {
     // needs to blank everything the leaver could know.
     std::map<std::uint64_t, std::string> setters;
 
-    // The record of `nodeIndex`, or null when the state holds none.
-    const TreeNodeState* record(std::uint32_t nodeIndex) const {
+    const TreeNodeState* findRecord(std::uint32_t nodeIndex) const {
         const auto it = std::find_if(nodes.begin(), nodes.end(), [&](const TreeNodeState& node) {
             return node.nodeIndex == nodeIndex;
         });
         return it == nodes.end() ? nullptr : &*it;
     }
 
-    TreeNodeState* record(std::uint32_t nodeIndex) {
-        return const_cast<TreeNodeState*>(std::as_const(*this).record(nodeIndex));
+    TreeNodeState* findRecord(std::uint32_t nodeIndex) {
+        return const_cast<TreeNodeState*>(std::as_const(*this).findRecord(nodeIndex));
     }
 };
 
@@ -270,7 +269,7 @@ struct CommitStatement {
     std::uint64_t rosterVersion = 0;
     std::string rosterHash;
     std::string treeHash;
-    // `TreeCommits::rules(policy, creator).hash` of the group's rules after the commit (the rulesHash), signed into
+    // `TreeCommits::parseRules(policy, creator).hash` of the group's rules after the commit (the rulesHash), signed into
     // every statement. Raw bytes.
     std::string policyHash;
     std::string committer;

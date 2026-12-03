@@ -55,12 +55,8 @@ public:
         RotateInboxKeys = 25,
     };
 
-    /**
-     * `groupApi` is optional: without it the InboxApi is group-unaware, exactly as when `InboxApi::create` is
-     * called with no GroupApi. Passed through the constructor rather than as a `create` argument because a
-     * GroupApi is an object, not something that survives Var serialization. An Inbox grants and re-keys its inner
-     * Thread and Store alongside itself, so `threadApi` and `storeApi` must carry the same GroupApi.
-     */
+    // `groupApi` is optional: without it the InboxApi is group-unaware. An Inbox grants and re-keys its inner
+    // Thread and Store alongside itself, so `threadApi` and `storeApi` must carry the same GroupApi.
     InboxApiVarInterface(
         core::Connection connection,
         thread::ThreadApi threadApi,

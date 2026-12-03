@@ -27,25 +27,15 @@ enum class Segment : uint8_t {
     Protected = 1
 };
 
-/**
- * In-memory Segmented LRU (SLRU) eviction policy tracker.
- *
- * Entries live in one of two segments:
- *   - Probationary: newly inserted or demoted entries; eviction target.
- *   - Protected:    entries promoted after a second access; shielded from eviction.
- *
- * On touch:
- *   - New entry           → head of Probationary
- *   - Probationary hit    → promoted to head of Protected;
- *                           if Protected overflows its budget, its LRU tail
- *                           is demoted to head of Probationary
- *   - Protected hit       → moved to head of Protected
- *
- * evictOne() always targets the tail of Probationary; if Probationary is
- * empty it falls back to the tail of Protected.
- *
- * All operations are O(1).
- */
+// In-memory Segmented LRU (SLRU) eviction policy tracker. Entries live in one of two segments:
+//   - Probationary: newly inserted or demoted entries; eviction target.
+//   - Protected:    entries promoted after a second access; shielded from eviction.
+// On touch:
+//   - New entry        → head of Probationary
+//   - Probationary hit → head of Protected; if Protected overflows its budget, its LRU tail is demoted back
+//   - Protected hit    → moved to head of Protected
+// evictOne() always targets the tail of Probationary; if Probationary is empty it falls back to the tail of
+// Protected. All operations are O(1).
 class SlruPolicy {
 public:
     struct Entry {
@@ -53,29 +43,16 @@ public:
         size_t size;
     };
 
-    /**
-     * @param maxBytes       Total byte budget for both segments combined.
-     * @param protectedRatio Fraction of maxBytes reserved for the Protected segment [0, 1].
-     */
+    // `maxBytes`: total byte budget for both segments combined.
+    // `protectedRatio`: fraction of maxBytes reserved for the Protected segment [0, 1].
     explicit SlruPolicy(size_t maxBytes, double protectedRatio = 0.8);
 
-    /**
-     * Marks @p key as most-recently-used, applying promotion logic.
-     * Returns the segment the key ended up in.
-     */
     Segment touch(const std::string& key, size_t size);
 
-    /**
-     * Inserts @p key directly into @p segment without triggering promotion.
-     * Used when restoring persisted state on startup.
-     */
+    // Inserts `key` directly into `segment` without triggering promotion.
+    // Used when restoring persisted state on startup.
     void restore(const std::string& key, size_t size, Segment segment);
 
-    /**
-     * Removes and returns the eviction candidate (tail of Probationary,
-     * or tail of Protected if Probationary is empty).
-     * Returns std::nullopt if both segments are empty.
-     */
     std::optional<Entry> evictOne();
 
     void remove(const std::string& key);

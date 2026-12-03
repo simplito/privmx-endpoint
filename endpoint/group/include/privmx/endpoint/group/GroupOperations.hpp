@@ -75,11 +75,8 @@ public:
     ) const;
 
     void add(const std::string& groupId, const std::vector<GroupMemberToAdd>& newMembers) const;
-    // Returns whether the removal abandoned history (the caller held no current grant key); nullopt when an
-    // earlier attempt of the same removal turned out to have landed (`settle` ran its metadata refresh then).
-    // `prior` is what the attempt read, for `carryMetadataForward`.
-    // `reseat`: the same commit with its subjects left seated and on the roster (op `reseat`); the caller's path then
-    // wraps to the long-term keys they have now.
+    // Returns whether the removal abandoned history (the caller held no current grant key); nullopt when an earlier
+    // attempt of the same removal turned out to have landed. `reseat`: the subjects stay seated and on the roster.
     std::optional<bool> remove(
         const std::string& groupId,
         const std::vector<std::string>& userIds,
@@ -96,9 +93,8 @@ public:
     // `prior` is what the attempt read, for `carryMetadataForward`. False when an earlier attempt of a rotation turned
     // out to have landed (`settle` ran its metadata refresh then).
     bool rotate(const std::string& groupId, PriorRole& prior) const;
-    // A self-update; with `previousKey`, the leaf renewal: no need gates, a climb with the previous key over a
-    // call-local cache, signed with the session's (new) key. False when there was nothing to commit (no need, the
-    // leaf already opens with the session's key, or deferred behind another commit).
+    // A self-update; with `previousKey`, the leaf renewal: a climb with the previous key over a call-local cache,
+    // signed with the session's (new) key. False when there was nothing to commit.
     bool selfUpdate(
         const std::string& groupId,
         const privmx::crypto::PrivateKey* previousKey,
@@ -129,12 +125,8 @@ public:
     // `changeVisibility` on a verified read of `groupId`. Throws InvalidParamsException for a non-member.
     void assertMayChangeVisibility(const std::string& groupId) const;
 
-    // `group` comes from a verified read at plan scope. `removing` (a removal of these users): a climb that fails on
-    // the served edges (not on membership) is logged and the state returned anyway — a removal plans from public state
-    // alone; but a leaf that does not open with the session's key and climbs with a previous identity key this
-    // client was given (`climbsWithPreviousIdentity`) is refused, pointing at renewLeaf, unless history stays
-    // reachable: renewLeaf fixes exactly that case, and nothing else.
-    // `climbKey`: climb with it instead of the session's key, and schedule no self-update off the climb.
+    // `group` comes from a verified read at plan scope. `removing`: a climb that fails on the served edges is logged
+    // and the state returned anyway. `climbKey`: climb with it instead of the session's key.
     keytree::TreeGroupState climbForPlanning(
         const VerifiedGroup& group,
         const std::shared_ptr<keytree::TreeKeyCache>& cache,
@@ -146,8 +138,7 @@ public:
     bool climbsWithPreviousIdentity(const keytree::TreeGroupState& state, const std::string& memberId) const;
 
     // The new epoch's rungs, each checked to open with `newGrantKey` to the key the chain (never the cache) names for
-    // its target before anything is submitted. On failure the offending target is forgotten, so the next attempt
-    // re-gathers it by a verified descent, and GroupDataIntegrityException is thrown.
+    // its target before anything is submitted. On failure GroupDataIntegrityException is thrown.
     std::vector<keytree::ArchiveRung> buildRotationRungs(
         const VerifiedGroup& group,
         std::uint32_t newEpoch,
@@ -158,8 +149,7 @@ public:
     ) const;
 
     // The `UnresolvedCommit::landed` of a commit that opened `statement.keyVersion`: pins it before anything reads the
-    // group again (the state it replaced is refused from then on) and keeps the new grant key, the epoch's published
-    // one. `roster` is the one the statement signed. Captures copies and the units it uses.
+    // group again and keeps the new grant key. `roster` is the one the statement signed.
     std::function<void()> landedEpoch(
         const std::string& contextId,
         const keytree::CommitStatement& statement,
@@ -179,8 +169,7 @@ public:
 
 private:
     // A rotation's floor off an archive read after the group's. Past the group's epoch, an era cut and rotation came
-    // in between: planned again on a fresh read, never signed with no rung at all, and not
-    // remembered. Throws StalePlan.
+    // in between: planned again on a fresh read. Throws StalePlan.
     static std::uint32_t rotationFloorOf(
         const server::GroupInfo& group,
         const server::GroupGetKeyArchiveResult& archive
@@ -189,9 +178,8 @@ private:
     // The rules the caller asks to sign: an unknown value is the caller's error.
     static keytree::GroupRules requestedRules(const Poco::Dynamic::Var& policy, const std::string& creator);
 
-    // The planes of `group` (read as `mapped`, under `prior`) whose author loses the plane's rule under `rules` with
-    // `managers` the managers after the commit: nullopt when none. Throws InvalidParamsException when the caller
-    // (`self`) would lose the rule of a plane it has to carry.
+    // The planes of `group` whose author loses the plane's rule under `rules`: nullopt when none. Throws
+    // InvalidParamsException when the caller (`self`) would lose the rule of a plane it has to carry.
     static std::optional<PendingCarry> narrowing(
         const server::GroupInfo& group,
         const Group& mapped,
@@ -201,9 +189,9 @@ private:
         const std::string& self
     );
 
-    // The verified read a plan climbs. An unseated one is refused, at the point of the plan where the climb would be:
-    // a group without a key tree, one with a tree this client does not support, or a caller without a seat.
-    static const VerifiedGroup& planOn(const GroupRead& read);
+    // An unseated read is refused here, at the point of the plan where the climb would be: a group without a key
+    // tree, one with a tree this client does not support, or a caller without a seat.
+    static const VerifiedGroup& requireVerified(const GroupRead& read);
 
     // One leaf per user id, sorted by it; a manager listed as a user too gets one leaf, not two. Throws
     // InvalidParamsException when one id is listed with two different keys.
@@ -212,9 +200,8 @@ private:
         const std::vector<core::UserWithPubKey>& managers
     );
 
-    // The keytree module reports impossible requests as `std::invalid_argument`, having no dependency on the
-    // endpoint's exception hierarchy. Letting one escape the SDK boundary would `std::terminate` a caller catching
-    // core::Exception.
+    // The keytree module reports impossible requests as `std::invalid_argument`. Letting one escape the SDK boundary
+    // would `std::terminate` a caller catching core::Exception.
     template<typename TPlan>
     static TPlan planOrThrow(const std::function<TPlan()>& build) {
         try {

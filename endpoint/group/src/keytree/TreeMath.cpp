@@ -100,16 +100,16 @@ std::uint32_t TreeMath::rightStep(std::uint32_t nodeIndex) {
     return nodeIndex + pow2(k - 1);
 }
 
+// A node of level k has exactly k trailing 1-bits: set bit k, clear bit k+1.
 std::uint32_t TreeMath::parentStep(std::uint32_t nodeIndex) {
-    // A node of level k has exactly k trailing 1-bits: set bit k, clear bit k+1.
     const std::uint32_t bit = pow2(level(nodeIndex));
     return (nodeIndex | bit) & ~(bit << 1);
 }
 
+// The out-of-tree throw is unreachable for a left child: leftStep only decreases the index.
 std::uint32_t TreeMath::left(std::uint32_t nodeIndex, std::uint32_t numLeaves) {
     const std::uint32_t l = leftStep(nodeIndex);
     if (!exists(l, numLeaves)) {
-        // Unreachable for a left child: leftStep only decreases the index.
         throw std::logic_error("left child " + std::to_string(l) + " outside tree");
     }
     return l;

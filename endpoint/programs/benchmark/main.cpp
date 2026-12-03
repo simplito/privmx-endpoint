@@ -65,7 +65,6 @@ int main(int argc, char** argv) {
         return -1;
     }
 
-    //form INI
     auto iniFile = std::getenv("INI_FILE_PATH");
     Poco::Util::IniFileConfiguration::Ptr reader = new Poco::Util::IniFileConfiguration(iniFile);
     const std::string userPrivKey = reader->getString("Login.user_1_privKey");
@@ -90,9 +89,7 @@ int main(int argc, char** argv) {
     auto contexts = contextsList.readItems;
     const auto context = contextsList.readItems[0];
     const std::string contextId = contexts[0].contextId;
-    // get function
     auto exec = GetTestFunction(benchmark_module, benchmark_grup);
-    // prepare init data
     auto initLoopData = PrepareInitData(connection, threadApi, storeApi, inboxApi, kvdbApi, eventApi, userId, userPubKey, benchmark_module, benchmark_grup);
     LOG_TRACE("Benchmark - init PrepareInitData")
     // Main
@@ -109,7 +106,6 @@ int main(int argc, char** argv) {
             if(!stop) {
                 N++;
                 run_timestamps.push_back(std::chrono::system_clock::now());
-                // std::cout << N << ": time - " << std::chrono::duration<double>{(run_timestamps[run_timestamps.size()-1] - run_timestamps[run_timestamps.size()-2])}.count()*1000 << "ms" << std::endl;
             }
         }
         cv.notify_all();

@@ -252,9 +252,9 @@ void Validator::validatePubKeyBase58DER(const string& value, const string& stack
     } catch (...) { throw InvalidParamsException(stack_trace + " | " + ("Invalid PubKeyBase58DER")); }
 }
 
+// A DER-encoded point is 33 bytes compressed or 65 uncompressed; the decode itself enforces the base58 alphabet
+// and checksum, so corrupted keys fail here instead of at decryption time.
 void Validator::validatePubKeyFormat(const string& value, const string& stack_trace) {
-    // A DER-encoded point is 33 bytes compressed or 65 uncompressed; the decode itself enforces
-    // the base58 alphabet and checksum, so corrupted keys fail here instead of at decryption time.
     std::string der;
     try {
         der = privmx::utils::Base58::decodeWithChecksum(value);

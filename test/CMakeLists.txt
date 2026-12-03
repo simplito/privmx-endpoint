@@ -122,6 +122,9 @@ endif()
 add_executable(test_unit_CryptoTest ${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CryptoTest.cpp)
 target_link_libraries(test_unit_CryptoTest privmx privmxendpointcore privmxendpointcrypto Poco::Foundation GTest::GTest GTest::Main)
 
+add_executable(test_unit_ChunkCacheTest ${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/ChunkCacheTest.cpp)
+target_link_libraries(test_unit_ChunkCacheTest privmx privmxendpointcore privmxendpointstore Poco::Foundation GTest::GTest GTest::Main)
+
 add_executable(test_unit_UtilsTest ${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/UtilsTest.cpp)
 target_link_libraries(test_unit_UtilsTest privmx privmxendpointcore Poco::Foundation GTest::GTest GTest::Main)
 

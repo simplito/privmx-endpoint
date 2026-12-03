@@ -113,7 +113,6 @@ void ThreadApiImpl::updateThread(
     const std::optional<core::ContainerPolicy>& policies,
     const std::vector<core::GroupGrantWithKey>& groups
 ) {
-    // get current thread
     server::ThreadGetModel getModel;
     getModel.threadId = threadId;
     auto currentThread = _serverApi.threadGet(getModel).thread;
@@ -439,7 +438,6 @@ void ThreadApiImpl::assertThreadExist(const std::string& threadId) {
 std::pair<core::ModuleKeys, int64_t> ThreadApiImpl::getModuleKeysAndVersionFromServer(std::string moduleId) {
     thread::server::ThreadGetModel params{.threadId = moduleId, .type = std::nullopt};
     auto thread = _serverApi.threadGet(params).thread;
-    // validate thread Data before returning data
     _threadDataSchemaMapper->assertDataIntegrity(thread);
     return std::make_pair(containerToModuleKeys(thread), thread.version);
 }

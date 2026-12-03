@@ -40,7 +40,8 @@ bool GroupApiImpl::isForgedHistory(const core::Exception& e) {
         code == GroupChainBrokenException::FULL_CODE ||
         code == GroupUnauthorizedSignerException::FULL_CODE ||
         code == GroupMembershipMismatchException::FULL_CODE ||
-        code == GroupPublicDataMismatchException::FULL_CODE;
+        code == GroupPublicDataMismatchException::FULL_CODE ||
+        code == core::ContainerMismatchException::FULL_CODE;
 }
 
 GroupApiImpl::GroupApiImpl(
@@ -94,12 +95,12 @@ GroupApiImpl::GroupApiImpl(
     );
 }
 
+// The pins are saved only after the executor is gone: notification tasks may move them until then.
 GroupApiImpl::~GroupApiImpl() {
     _eventMiddleware->removeNotificationEventListener(_notificationListenerId);
     _eventMiddleware->removeConnectedEventListener(_connectedListenerId);
     _eventMiddleware->removeDisconnectedEventListener(_disconnectedListenerId);
     _guardedExecutor.reset();
-    // Last: notification tasks may move pins until the executor is gone.
     if (_pinStore) {
         savePins();
     }
@@ -150,20 +151,19 @@ std::string GroupApiImpl::resourceIdOfSeed(const core::Buffer& idSeed) {
 }
 
 std::string GroupApiImpl::deriveGroupId(const std::string& contextId, const core::Buffer& idSeed) {
-    return keytree::TreeCommits::groupId(contextId, resourceIdOfSeed(idSeed));
+    return keytree::TreeCommits::deriveGroupId(contextId, resourceIdOfSeed(idSeed));
 }
 
 std::vector<GroupResult> GroupApiImpl::getGroups(const std::vector<std::string>& groupIds) {
     // One request for all of them (`groupGetMany`), then each answer through everything `getGroup` checks: the
-    // answers are what `groupGet` would have served, so nothing is verified any less. A Bridge without the call, or
-    // one that fails it, costs a request per group instead.
+    // answers are what `groupGet` would have served, so nothing is verified any less.
     try {
-        _serverApi.prefetchGroups(groupIds);
+        _reader.prefetch(groupIds);
     } catch (const std::exception& e) { LOG_WARN("[groups] reading several at once failed: ", e.what()) }
     struct DropPrefetched {
-        ServerApi& serverApi;
-        ~DropPrefetched() { serverApi.dropPrefetched(); }
-    } drop{_serverApi};
+        GroupReader& reader;
+        ~DropPrefetched() { reader.dropPrefetched(); }
+    } drop{_reader};
     std::vector<GroupResult> results;
     results.reserve(groupIds.size());
     for (const std::string& groupId : groupIds) {
@@ -185,10 +185,8 @@ GroupPublicKey GroupApiImpl::getGroupPublicKey(const std::string& contextId, con
     if (epoch == epochs.end()) {
         throw GroupDataIntegrityException("group " + groupId + " has no verifiable key");
     }
-    // The creator, from a read held to the latest signed statement (the policy it signs names the creator): the
-    // caller's own read when it verified (no error: getGroup reports an unattested answer instead of throwing,
-    // creator still copied from the Bridge), the public one otherwise. A history that does not verify is the
-    // answer, never a reason to try the other read.
+    // The creator, from a read held to the latest signed statement: the caller's own read when it verified, the
+    // public one otherwise. A history that does not verify is the answer, never a reason to try the other read.
     std::optional<std::string> creator;
     try {
         const Group group = getGroup(groupId);
@@ -201,9 +199,7 @@ GroupPublicKey GroupApiImpl::getGroupPublicKey(const std::string& contextId, con
         }
     }
     if (!creator.has_value()) {
-        server::GroupGetPublicKeyModel model;
-        model.groupId = groupId;
-        const server::GroupInfo group = listedFrom(_serverApi.groupGetPublicKey(model).group);
+        const server::GroupInfo group = listedFrom(_reader.readPublicKey(groupId));
         _treeVerifier.preverifyListed({group}, VerifiedGroup::treeEnvironment(_serverApi, _connection, std::string()));
         _treeVerifier.verifyListed(group, VerifiedGroup::treeEnvironment(_serverApi, _connection, group.id));
         if (group.contextId != contextId) {
@@ -219,11 +215,11 @@ GroupPublicKey GroupApiImpl::getGroupPublicKey(const std::string& contextId, con
     };
 }
 
+// ROTATED_ALREADY: a commit landed between the read and the call; checked and sent again, as any group write.
 void GroupApiImpl::setGroupVisibility(const std::string& groupId, const std::string& visibleTo) {
     if (visibleTo != "members" && visibleTo != "context") {
         throw core::InvalidParamsException("visibleTo is \"members\" or \"context\"");
     }
-    // ROTATED_ALREADY: a commit landed between the read and the call; checked and sent again, as any group write.
     CommitEngine::commitWithRetry([&] {
         _ops.assertMayChangeVisibility(groupId);
         server::GroupSetVisibilityModel model;
@@ -233,8 +229,8 @@ void GroupApiImpl::setGroupVisibility(const std::string& groupId, const std::str
     });
 }
 
+// The op-effect table's add row names each newcomer once: refused here, before anything is read or signed.
 void GroupApiImpl::addGroupMembers(const std::string& groupId, const std::vector<GroupMemberToAdd>& newMembers) {
-    // The op-effect table's add row names each newcomer once: refused here, before anything is read or signed.
     std::set<std::string> named;
     for (const GroupMemberToAdd& newMember : newMembers) {
         if (!named.insert(newMember.user.userId).second) {
@@ -245,31 +241,27 @@ void GroupApiImpl::addGroupMembers(const std::string& groupId, const std::vector
     runDueWork(groupId);
 }
 
+// A pending carry runs first: after the removal its plane would be judged under the new rules. The metadata entry
+// then sits one epoch behind, under the departed member's key, and is carried up — outside the write, see header.
 int64_t GroupApiImpl::removeGroupMembers(const std::string& groupId, const std::vector<std::string>& userIds) {
-    // A narrowing's carry still to do runs first: after the removal its plane would be judged under the new rules.
     _metadata.retryPendingCarry(groupId);
     std::optional<bool> historyAbandoned;
     PriorRole prior;
     CommitEngine::commitWithRetry([&] { historyAbandoned = _ops.remove(groupId, userIds, prior); });
-    // The removal is committed; the metadata entry is now one epoch behind, under a key the departed member
-    // still holds. Move it up. Outside the write above on purpose — see the header. Already done when an earlier
-    // call's removal turned out to have landed (`settle`).
     if (historyAbandoned.has_value()) {
         _metadata.carryMetadataForward(groupId, CarryScope::NewEpoch, historyAbandoned.value(), prior);
     }
     runDueWork(groupId);
-    // The epoch this client committed, or verified when an earlier call's removal turned out to have landed.
     return static_cast<int64_t>(pinnedKeyVersion(groupId));
 }
 
+// As after a removal: the metadata planes sit one epoch behind, under the key the rotation replaces. Nobody left,
+// so nobody is accepted as an author beyond the members.
 int64_t GroupApiImpl::rotateGroupKey(const std::string& groupId) {
     _metadata.retryPendingCarry(groupId);
     bool committedHere = true;
     PriorRole prior;
     CommitEngine::commitWithRetry([&] { committedHere = _ops.rotate(groupId, prior); });
-    // As after a removal: the metadata planes sit one epoch behind, under the key the rotation replaces. Nobody left,
-    // so nobody is accepted as an author beyond the members. Already done when an earlier call's rotation turned out
-    // to have landed (`settle`).
     if (committedHere) {
         _metadata.carryMetadataForward(groupId, CarryScope::NewEpoch, false, prior);
     }
@@ -277,13 +269,13 @@ int64_t GroupApiImpl::rotateGroupKey(const std::string& groupId) {
     return static_cast<int64_t>(pinnedKeyVersion(groupId));
 }
 
+// As after a rotation: the planes sit one epoch behind, and nobody left, so nobody beyond the members is accepted
+// as an author.
 int64_t GroupApiImpl::replaceGroupMemberKeys(const std::string& groupId, const std::vector<std::string>& userIds) {
     _metadata.retryPendingCarry(groupId);
     std::optional<bool> historyAbandoned;
     PriorRole prior;
     CommitEngine::commitWithRetry([&] { historyAbandoned = _ops.remove(groupId, userIds, prior, true); });
-    // As after a rotation: the planes sit one epoch behind, and nobody left, so nobody beyond the members is accepted
-    // as an author.
     if (historyAbandoned.has_value()) {
         _metadata.carryMetadataForward(groupId, CarryScope::NewEpoch, historyAbandoned.value(), prior);
     }
@@ -314,6 +306,7 @@ void GroupApiImpl::setGroupRoles(const std::string& groupId, const std::vector<G
     runDueWork(groupId);
 }
 
+// A plane whose author lost its rule is refused from now on; carry it under the caller's name.
 void GroupApiImpl::updateGroupRules(const std::string& groupId, const GroupRulesUpdate& rules) {
     _metadata.retryPendingCarry(groupId);
     std::optional<PendingCarry> carry;
@@ -321,7 +314,6 @@ void GroupApiImpl::updateGroupRules(const std::string& groupId, const GroupRules
         carry.reset();
         _ops.updateRules(groupId, rules, carry);
     });
-    // A plane whose author lost its rule is refused from now on; carry it under the caller's name.
     if (carry.has_value()) {
         _metadata.runPolicyCarry(groupId, carry.value());
     }
@@ -376,7 +368,7 @@ void GroupApiImpl::runDueWork(const std::string& groupId) {
     if (_dueWorkOff) {
         return;
     }
-    _deferred.run(groupId, [&] { selfUpdate(groupId); });
+    _deferred.runDue(groupId, [&] { selfUpdate(groupId); });
     savePinsIfDue();
 }
 
@@ -439,15 +431,14 @@ void GroupApiImpl::renewOwnLeafOnce(const std::string& groupId) {
     }
 }
 
+// The default path view is enough: this submits no tree and does not touch the roster at all. The pending carry
+// runs after the write, not before: before, it would move the counter this write is checked against.
 void GroupApiImpl::updateGroupPublicMeta(
     const std::string& groupId,
     const core::Buffer& publicMeta,
     const int64_t version
 ) {
-    // The default path view is enough: this submits no tree and does not touch the roster at all.
     _metadata.writeMeta(readGroupForKeys(groupId), true, publicMeta, version);
-    // After, not before: the carry would move the counter this write is checked against. It skips a plane this
-    // write replaced (no longer the entry it read).
     _metadata.retryPendingCarry(groupId);
     runDueWork(groupId);
 }
@@ -473,16 +464,13 @@ Group GroupApiImpl::getGroup(const std::string& groupId) {
     renewOwnLeafOnce(groupId);
     _metadata.retryPendingCarry(groupId);
     const server::GroupGetModel params = VerifiedGroup::pathRead(groupId);
-    // The head roster entry and the current metadata entry — two entries, whatever the group's age. The cache is
-    // keyed on the roster version, because that is the plane key material moves with.
-    // The tree first, on this same answer: only the verified latest statement says which epoch is current. A caller
-    // without a seat gets the group as before, with nothing cached.
+    // The head roster entry and the current metadata entry — two entries, whatever the group's age. The tree first,
+    // on this same answer: only the verified latest statement says which epoch is current.
     const GroupRead read = _hooks.read(params, keytree::TreeVerifier::Scope::Path);
     const server::GroupInfo& group = read.group();
     const bool seated = read.verified.has_value();
-    // An unseated answer is bound to the chain (`verifyListed`: describes() binds policy, creator and roster; replay
-    // from the pin when this process has one) before the mapper reads any of it; a rollback below the pin counts as
-    // not attested.
+    // An unseated answer is bound to the chain (`verifyListed`) before the mapper reads any of it; a rollback below
+    // the pin counts as not attested.
     const bool attested = seated || hasVerifiedGrantKey(group);
     // An answer refused below as not attested must not move the version pins either, or the next honest answer
     // would look like a rollback.
@@ -524,9 +512,8 @@ core::PagingList<GroupSummary> GroupApiImpl::listGroups(
     groups.reserve(groupsList.groups.size());
     for (const auto& group : groupsList.groups) {
         groups.push_back(GroupDataSchemaMapper::toLibGroupSummary(group));
-        // What an outsider would seal anonymous envelopes to. A listing carries no statement to vouch for it, so only
-        // the key of a state this process has verified is handed out; `getGroup` verifies the rest.
-        // The point the pin holds, in its one spelling: the bridge's may be another string for it.
+        // What an outsider would seal anonymous envelopes to. A listing carries no statement to vouch for it, so
+        // only the key of a state this process has verified is handed out, in the one spelling the pin holds.
         groups.back().groupPubKey = _treeVerifier.pinnedAt(group.id, contextId, group.keyVersion, group.groupPubKey) ?
             keytree::TreeVerifier::canonicalKey(group.groupPubKey) :
             std::string();
@@ -569,9 +556,7 @@ std::optional<GroupApiImpl::RosterView> GroupApiImpl::publicRosterOf(
     const std::string& groupId
 ) {
     try {
-        server::GroupGetPublicKeyModel model;
-        model.groupId = groupId;
-        const server::GroupInfo group = listedFrom(_serverApi.groupGetPublicKey(model).group);
+        const server::GroupInfo group = listedFrom(_reader.readPublicKey(groupId));
         if (group.contextId != contextId) {
             return std::nullopt;
         }
@@ -600,14 +585,11 @@ std::unordered_map<std::string, core::GroupEpochInfo> GroupApiImpl::fetchGroupEp
     const SaveDuePins saveAfter{*this};
     std::unordered_map<std::string, core::GroupEpochInfo> epochs;
     // A container key is about to be wrapped to these grant keys, so each comes off the group's latest statement.
-    // A writer outside the group trusts that the signer, vouched by the UserVerifier, is a member (TOFU on membership).
-    // The listing (constant size) says which epoch is current; one this process has pinned is taken from the pin,
-    // anything else is read with `groupGet` (roster and statement, which grow) and verified. Returns the ids served
-    // behind the state this process has verified for them.
+    // Returns the ids served behind the state this process has verified for them.
     const auto take = [&](const std::vector<std::string>& ids) {
         server::GroupListModel model;
         model.contextId = contextId;
-        core::ListQueryMapper::map(model, pageOfIds("#id", ids));
+        core::ListQueryMapper::map(model, core::ListQueryMapper::pageOfIds("#id", ids));
         std::vector<std::string> behind;
         std::vector<server::GroupSummary> listed;
         try {
@@ -630,24 +612,20 @@ std::unordered_map<std::string, core::GroupEpochInfo> GroupApiImpl::fetchGroupEp
             // Limit: one `groupGet` per unpinned group, the whole tree for a caller without a seat; a statement-and-
             // roster read would do if non-member writes to new or rotated groups get hot.
             try {
-                read.push_back(_serverApi.groupGet(VerifiedGroup::pathRead(summary.id)).group);
+                read.push_back(_reader.read(VerifiedGroup::pathRead(summary.id)));
                 listedIds.insert(summary.id);
             } catch (const std::exception& e) {
                 LOG_WARN("[fetchGroupEpochs] group ", summary.id, " unreadable: ", e.what())
             }
         }
         // What neither the listing nor `groupGet` serves this caller: a group it is not in. The Bridge hands the
-        // identity key, the roster and the latest statement of a group visible to the context to anybody in it,
-        // and that is all `verifyListed` reads.
+        // identity key, the roster and the latest statement to anybody in the context, and that is all it reads.
         for (const std::string& id : ids) {
             if (listedIds.count(id) != 0 || epochs.count(id) != 0) {
                 continue;
             }
             try {
-                server::GroupGetPublicKeyModel publicKeyModel;
-                publicKeyModel.groupId = id;
-                const server::GroupPublicInfo info = _serverApi.groupGetPublicKey(publicKeyModel).group;
-                server::GroupInfo asListed = listedFrom(info);
+                server::GroupInfo asListed = listedFrom(_reader.readPublicKey(id));
                 read.push_back(std::move(asListed));
             } catch (const std::exception& e) {
                 LOG_WARN("[fetchGroupEpochs] group ", id, " serves no key to this caller: ", e.what())
@@ -675,10 +653,11 @@ std::unordered_map<std::string, core::GroupEpochInfo> GroupApiImpl::fetchGroupEp
         }
         return behind;
     };
-    for (size_t offset = 0; offset < groupIds.size(); offset += BRIDGE_MAX_BATCH_SIZE) {
+    for (size_t offset = 0; offset < groupIds.size(); offset += core::ListQueryMapper::BRIDGE_MAX_BATCH_SIZE) {
         const std::vector<std::string> behind = take(
             std::vector<std::string>(
-                groupIds.begin() + offset, groupIds.begin() + std::min(offset + BRIDGE_MAX_BATCH_SIZE, groupIds.size())
+                groupIds.begin() + offset,
+                groupIds.begin() + std::min(offset + core::ListQueryMapper::BRIDGE_MAX_BATCH_SIZE, groupIds.size())
             )
         );
         // Behind may be a read that lagged a concurrent one; read once more, and still behind gets no key.
@@ -791,13 +770,11 @@ void GroupApiImpl::processNotificationEvent(const std::string& type, const core:
     });
 }
 
-// The tree and version pins stay across reconnects: they only ever move forward, and a new session is no reason
-// to accept a state older than one this process has already verified.
+// The tree and version pins stay across reconnects: they only ever move forward. Open file handles do not: one
+// used after this reports "not an open encrypted-file handle", which a reconnect made true.
 void GroupApiImpl::processConnectedEvent() {
     _deferred.forgetChecked();
     _sessions.dropKeys(true); // the epoch keys stay for the connection
-    // Open file handles too. A handle used after this reports "not an open encrypted-file handle", which a reconnect
-    // made true.
     _envelopeFiles.clear();
     dropSequences();
     _spaces.clear();
@@ -805,10 +782,8 @@ void GroupApiImpl::processConnectedEvent() {
     dropCachedGroup();
 }
 
-// The sessions' unresolved commits are kept on purpose: a dropped connection is the commonest unknown outcome of a
-// commit, and the same call retried on the next connection must resend that statement, not be held back by it. So
-// are the pending carries: the next mutating call retries them, and dropping them would leave the planes refused to
-// readers.
+// The sessions' unresolved commits and pending carries are kept on purpose: a dropped connection is the commonest
+// unknown outcome of a commit, and the same call retried next connection must resend, not be held back.
 void GroupApiImpl::processDisconnectedEvent() {
     _deferred.dropAll();
     savePins();
@@ -820,20 +795,19 @@ void GroupApiImpl::processDisconnectedEvent() {
     dropCachedGroup();
 }
 
+// The roster kept is the one of the same read the keys come from: who an envelope's author is checked against.
+// The version returned is the roster's, because that is the plane key material moves with.
 std::pair<core::ModuleKeys, int64_t> GroupApiImpl::getModuleKeysAndVersionFromServer(std::string moduleId) {
     const VerifiedGroup group = readGroupForKeys(moduleId);
-    // The attested roster of the same read the keys come from: who an envelope's author is checked against.
     rememberRoster(group);
-    // Roster version: key material moves with that plane, so a metadata-only write must not stale the cache.
     return std::make_pair(groupToModuleKeys(group), group->rosterVersion);
 }
 
+// The tree pins `keyVersion` (never below what this client verified or committed itself); the head entry's grant
+// must be at exactly that epoch; the roster attestation binds the head to it and moves the version pins on return.
 VerifiedGroup GroupApiImpl::readGroupForKeys(const std::string& groupId) {
     renewOwnLeafOnce(groupId);
-    // On return, after the roster attestation below has moved the version pins too, not only the tree's.
     const SaveDuePins saveAfter{*this};
-    // The tree pins `keyVersion` (never below what this client verified or committed itself); the head entry's
-    // grant must be at exactly that epoch; the roster attestation binds the head to it and moves the version pins.
     GroupRead read = _hooks.read(VerifiedGroup::pathRead(groupId), keytree::TreeVerifier::Scope::Path);
     if (!read.verified.has_value()) {
         throw core::EncryptionKeyValidationException("caller holds no verifiable seat in this group's key tree");
@@ -930,7 +904,7 @@ GroupApiHooks GroupApiImpl::bindHooks() {
     return GroupApiHooks{
         .read =
             [this](const server::GroupGetModel& model, keytree::TreeVerifier::Scope scope) {
-                return VerifiedGroup::read(_serverApi, _treeVerifier, _connection, model, scope, [this] {
+                return VerifiedGroup::read(_reader, _treeVerifier, _connection, model, scope, [this] {
                     savePinsIfDue();
                 });
             },
@@ -976,10 +950,10 @@ core::DecryptedEncKeyV2 GroupApiImpl::encKeyById(
     );
 }
 
+// A cached head behind the epoch verified since (a read for a key, a commit of our own, a sibling instance's
+// save) is re-read, not refused.
 core::DecryptedEncKeyV2 GroupApiImpl::currentEncKey(const std::string& groupId) {
     core::ModuleKeys keys = getModuleKeys(groupId);
-    // A cached head behind the epoch verified since (a read for a key, a commit of our own, a sibling instance's
-    // save) is re-read, not refused.
     if (isRekeyNeeded(keys)) {
         keys = getNewModuleKeysAndUpdateCache(groupId);
     }
@@ -996,9 +970,8 @@ core::Buffer GroupApiImpl::idFromString(const std::string& identifier) {
     if (identifier.empty()) {
         throw core::InvalidParamsException("an identifier cannot be empty");
     }
-    // A UUID is the one identifier that commonly travels in several spellings (case, dashes, braces): two clients
-    // that spelled it differently would bind to different paths. Only its exact forms count - 32 hex digits,
-    // 8-4-4-4-12, or that in one pair of braces - so nothing else is ever reinterpreted.
+    // A UUID is the one identifier that commonly travels in several spellings: two clients that spelled it
+    // differently would bind to different paths. Only its exact forms count, so nothing else is reinterpreted.
     std::string body = identifier;
     if (body.size() == 38 && body.front() == '{' && body.back() == '}') {
         body = body.substr(1, 36);
@@ -1117,14 +1090,14 @@ void GroupApiImpl::rememberRoster(const server::GroupInfo& group) {
     );
 }
 
+// The rosters go before the keys: a reader between the two finds no roster and re-reads, rather than a roster
+// without keys. A change in a group can also make a Space's key stale; the next write reads the Space again.
 void GroupApiImpl::dropCachedGroup(const std::optional<std::string>& groupId) {
-    // Before the keys: a reader between the two finds no roster and re-reads, rather than a roster without keys.
     if (groupId.has_value()) {
         _rosters.erase(groupId.value());
     } else {
         _rosters.clear();
     }
-    // A change in a group can make a Space's key stale; the next write reads the Space again.
     _spaces.clear();
     invalidateModuleKeysInCache(groupId);
 }
@@ -1156,16 +1129,18 @@ void GroupApiImpl::requireAuthorStated(const DecryptOptions& options) {
     }
 }
 
+// An envelope of a Space parses as a member's; it is read with the Space, never with a group.
 void GroupApiImpl::requireFor(const EnvelopeRouting& routing, const std::string& groupId, EnvelopeType kind) {
     if (routing.groupId != groupId) {
         throw EnvelopeWrongGroupException();
     }
-    // An envelope of a Space parses as a member's; it is read with the Space, never with a group.
     if (routing.type != kind || !routing.spaceId.empty()) {
         throw EnvelopeWrongKindException(kindOf(routing));
     }
 }
 
+// The id is the writer's own claim, like the key: the application's UserVerifier says whether that user holds
+// that key. Without this anyone could sign as anyone.
 void GroupApiImpl::requireVerifiedWriter(
     const std::string& contextId,
     const OpenedEnvelope& opened,
@@ -1174,8 +1149,6 @@ void GroupApiImpl::requireVerifiedWriter(
     if (!options.anyAuthor && opened.authorUserId != options.expectedAuthor) {
         throw EnvelopeWrongAuthorException("signed by " + opened.authorUserId);
     }
-    // The id is the writer's own claim, like the key: the application's UserVerifier says whether that user
-    // holds that key. Without this anyone could sign as anyone.
     try {
         assertUserKeysVerified(
             contextId, {core::UserWithPubKey{.userId = opened.authorUserId, .pubKey = opened.authorPubKey}}
@@ -1185,8 +1158,8 @@ void GroupApiImpl::requireVerifiedWriter(
     }
 }
 
+// A cached head behind the pinned epoch is no current key (as in `currentEncKey`).
 void GroupApiImpl::requireCurrentKey(const std::string& groupId, const std::string& keyId) {
-    // A cached head behind the pinned epoch is no current key (as in `currentEncKey`).
     core::ModuleKeys keys = getModuleKeys(groupId);
     if (keyId != keys.currentKeyId || isRekeyNeeded(keys)) {
         keys = getNewModuleKeysAndUpdateCache(groupId);
@@ -1569,27 +1542,27 @@ DecryptedSharedEnvelope GroupApiImpl::decryptShared(
     };
 }
 
+// Public information only: no membership, no server call. That is the whole point: the sender is outside the
+// group and must stay able to write into it knowing nothing but its id and its identity key.
 Envelope GroupApiImpl::encryptAnonymously(
     const std::string& groupId,
     const std::string& groupPubKey,
     const Path& location,
     const core::Buffer& content
 ) {
-    // Public information only: no membership, no server call. That is the whole point: the sender is outside
-    // the group and must stay able to write into it knowing nothing but its id and its identity key.
     return _envelopeEncryptor.packAnonymousEnvelope(
         groupId, privmx::crypto::PublicKey::fromBase58DER(groupPubKey), content, bindingOf(location)
     );
 }
 
 // -- envelope files --------------------------------------------------------------------------------------
-//
+
 // A file's envelope is an ordinary envelope whose content is the file's manifest. So a file is written and read
 // through the same four doors as a message, with the same checks, and only the bytes go another way.
 
+// Per file, so a chunk lifted from one file is useless in any other.
 FileHandle GroupApiImpl::beginFileWrite(std::function<core::Buffer(const core::Buffer&)> seal) {
     EnvelopeFileState state{};
-    // Per file, so a chunk lifted from one file is useless in any other.
     state.fileKey = privmx::crypto::Crypto::randomBytes(32);
     state.seal = std::move(seal);
     return _envelopeFiles.open("GroupEnvelope:Encrypt", std::move(state));
@@ -1604,14 +1577,14 @@ FileHandle GroupApiImpl::beginFileRead(const core::Buffer& manifest, DecryptedFi
     return _envelopeFiles.open("GroupEnvelope:Decrypt", std::move(state));
 }
 
+// The key is resolved up front, so a caller who cannot write to the group learns it before the upload and not
+// after. The envelope itself is sealed at the finish, under the key that is current then.
 FileHandle GroupApiImpl::beginFileEncryption(
     const std::string& groupId,
     const Path& location,
     const EncryptOptions& options
 ) {
     const EnvelopeBinding binding = bindingOf(location, EnvelopeContent::File);
-    // Now, so that a caller who cannot write to the group learns it before the upload and not after. The
-    // envelope is sealed at the finish, under the key that is current then.
     currentEncKey(groupId);
     return beginFileWrite([this, groupId, binding, alsoFor = options.alsoFor](const core::Buffer& manifest) {
         return sealAsMember(groupId, binding, manifest, alsoFor);
@@ -1633,13 +1606,13 @@ FileHandle GroupApiImpl::beginFileEncryptionAsOutsider(
     });
 }
 
+// No server call and no membership, exactly like `encryptAnonymously`.
 FileHandle GroupApiImpl::beginFileEncryptionAnonymously(
     const std::string& groupId,
     const std::string& groupPubKey,
     const Path& location
 ) {
     const EnvelopeBinding binding = bindingOf(location, EnvelopeContent::File);
-    // No server call and no membership, exactly like `encryptAnonymously`.
     const privmx::crypto::PublicKey pubKey = privmx::crypto::PublicKey::fromBase58DER(groupPubKey);
     return beginFileWrite([this, groupId, pubKey, binding](const core::Buffer& manifest) {
         return _envelopeEncryptor.packAnonymousEnvelope(groupId, pubKey, manifest, binding);
@@ -1833,12 +1806,12 @@ SequenceHandle GroupApiImpl::beginSequenceOver(
     return openSequenceHandle("GroupSequence:Write", std::move(sequence));
 }
 
+// The header is a member's envelope like any other: signed, bound to the location, sealed to the epoch. Whoever
+// was removed since still knows this sequence's key, so it must not go on.
 SequenceHandle GroupApiImpl::beginSequence(const std::string& groupId, const Path& location, int64_t checkpointEvery) {
     const EnvelopeBinding binding = bindingOf(location, EnvelopeContent::Sequence);
     return beginSequenceOver(
-        // The header is a member's envelope like any other: signed, bound to the location, sealed to the epoch.
         [&](const core::Buffer& key) { return sealAsMember(groupId, binding, key, {}); },
-        // Whoever was removed since still knows this sequence's key: it must not go on.
         [&](const core::Buffer& header) -> std::function<void()> {
             return [this, groupId, keyId = GroupEnvelopeEncryptor::peekAny(header).keyId]() {
                 requireCurrentKey(groupId, keyId);
@@ -1999,9 +1972,8 @@ SequenceMarkInfo GroupApiImpl::verifySequenceMark(SequenceHandle handle, const c
         throw InvalidEnvelopeFormatException("mark of another sequence");
     }
     const auto mark = _envelopeEncryptor.openSequenceMark(wire, sequence->key, sequence->authorPubKey);
-    // After a gap the position is only what an unsigned item claimed - any member can seal one far ahead and
-    // have the real items refused as "earlier". The author's mark is signed: it puts the reader back, also behind
-    // that claim - but never behind an item that was read in order, or that item could be replayed.
+    // After a gap the position is only what an unsigned item claimed. The author's mark is signed: it puts the
+    // reader back, but never behind an item that was read in order, or that item could be replayed.
     if (mark.count < sequence->attested || mark.count < (sequence->gap ? sequence->inOrder : sequence->next)) {
         throw EnvelopeSequenceOrderException("mark covers fewer items than were read");
     }
@@ -2162,9 +2134,8 @@ void GroupApiImpl::adoptPreviousIdentity(const privmx::crypto::PrivateKey& previ
     _adoptedIdentities.insert(previousPub);
 }
 
+// Only for groups with no pin under the current key, and only as hints: whoever holds the previous key can write
+// its slot. Its version pins are not taken at all, or they would refuse honest answers as rollbacks.
 void GroupApiImpl::adoptBody(const keytree::TreeVerifier::PinSet& adopted) {
-    // Only for groups with no pin under the current key, and only as hints: whoever holds the previous key can write
-    // its slot, so its records never replace or raise a pin, and are saved only once a read has verified them. Its
-    // version pins are not taken at all: raised by such a record, they would refuse honest answers as rollbacks.
     _treeVerifier.mergeStored(adopted.tree, true);
 }

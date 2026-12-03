@@ -35,7 +35,6 @@ struct DecryptedModuleDataV4 : public core::DecryptedVersionedData {
     std::string authorPubKey;
 };
 
-// Version 5
 struct ModuleInternalMetaV5 {
     std::string secret;
     std::string resourceId;
