@@ -1079,7 +1079,7 @@ TEST_F(ThreadTest, messageUpdatedByAnotherManager_bindsTheEditorToTheirOwnKey) {
 
     thread::Message sent;
     EXPECT_NO_THROW({ sent = threadApi->getMessage(messageId); });
-    EXPECT_EQ(sent.statusCode, 0);
+    EXPECT_FALSE(sent.error.has_value());
     EXPECT_EQ(sent.info.author, user(1).userId);
     EXPECT_EQ(sent.lastModifierPubKey, user(1).pubKey);
 
@@ -1092,12 +1092,12 @@ TEST_F(ThreadTest, messageUpdatedByAnotherManager_bindsTheEditorToTheirOwnKey) {
     // The message keeps naming user_1 as its author, while the signature over it is now user_2's.
     EXPECT_EQ(updated.info.author, user(1).userId);
     EXPECT_EQ(updated.lastModifierPubKey, user(2).pubKey);
-    EXPECT_EQ(updated.statusCode, 0);
+    EXPECT_FALSE(updated.error.has_value());
 
     core::PagingList<thread::Message> listed;
     EXPECT_NO_THROW({ listed = threadApi->listMessages(threadId, {.skip=0, .limit=1, .sortOrder="desc"}); });
     ASSERT_EQ(listed.readItems.size(), 1);
-    EXPECT_EQ(listed.readItems[0].statusCode, 0);
+    EXPECT_FALSE(listed.readItems[0].error.has_value());
 
     for(const auto& one : verifier->refused) {
         ADD_FAILURE() << "verifier was asked to accept " << one.senderId << " paired with a key that is not theirs";

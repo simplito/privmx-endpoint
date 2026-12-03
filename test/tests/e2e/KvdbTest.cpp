@@ -873,7 +873,7 @@ TEST_F(KvdbTest, entryUpdatedByAnotherManager_bindsTheEditorToTheirOwnKey) {
 
     kvdb::KvdbEntry created;
     EXPECT_NO_THROW({ created = kvdbApi->getEntry(kvdbId, entryKey); });
-    EXPECT_EQ(created.statusCode, 0);
+    EXPECT_FALSE(created.error.has_value());
     EXPECT_EQ(created.info.author, user(1).userId);
     EXPECT_EQ(created.lastModifierPubKey, user(1).pubKey);
 
@@ -886,12 +886,12 @@ TEST_F(KvdbTest, entryUpdatedByAnotherManager_bindsTheEditorToTheirOwnKey) {
     // The entry keeps naming user_1 as its creator, while the signature over it is now user_2's.
     EXPECT_EQ(updated.info.author, user(1).userId);
     EXPECT_EQ(updated.lastModifierPubKey, user(2).pubKey);
-    EXPECT_EQ(updated.statusCode, 0);
+    EXPECT_FALSE(updated.error.has_value());
 
     core::PagingList<kvdb::KvdbEntry> listed;
     EXPECT_NO_THROW({ listed = kvdbApi->listEntries(kvdbId, {.skip=0, .limit=1, .sortOrder="desc"}); });
     ASSERT_EQ(listed.readItems.size(), 1);
-    EXPECT_EQ(listed.readItems[0].statusCode, 0);
+    EXPECT_FALSE(listed.readItems[0].error.has_value());
 
     for(const auto& one : verifier->refused) {
         ADD_FAILURE() << "verifier was asked to accept " << one.senderId << " paired with a key that is not theirs";
