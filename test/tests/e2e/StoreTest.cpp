@@ -12,8 +12,10 @@
  * caller class (non-member, public connection, failing user verifier), which is one subject, not ten.
  */
 #include <gtest/gtest.h>
+#include <map>
 #include "BaseTest.hpp"
 #include "FalseUserVerifierInterface.hpp"
+#include "PairBindingUserVerifierInterface.hpp"
 #include <privmx/endpoint/core/Exception.hpp>
 #include <privmx/crypto/Crypto.hpp>
 #include <Poco/Util/IniFileConfiguration.h>
@@ -1465,4 +1467,45 @@ TEST_F(StoreTest, SECURITY_a_key_the_verifier_refuses_is_never_wrapped_to) {
     EXPECT_EQ(storeApi->getStore(withOne).version, 1);
     // Without user_2 nothing is refused.
     EXPECT_NO_THROW({ storeApi->updateStore(withBoth, users({1}), users({1}), core::Buffer::from("public"), core::Buffer::from("private"), 1, false, true); });
+}
+
+TEST_F(StoreTest, fileUpdatedByAnotherManager_bindsTheEditorToTheirOwnKey) {
+    const std::string content = "from user_1";
+    const std::string storeId = storeApi->createStore(contextId(), users({1, 2}), users({1, 2}), core::Buffer::from("public"), core::Buffer::from("private"));
+    const int64_t handle = storeApi->createFile(storeId, core::Buffer::from("public"), core::Buffer::from("private"), content.length());
+    storeApi->writeToFile(handle, core::Buffer::from(content));
+    const std::string fileId = storeApi->closeFile(handle);
+
+    disconnect();
+    connectAs(ConnectionType::User2);
+    auto verifier = std::make_shared<core::PairBindingUserVerifierInterface>(
+        std::map<std::string, std::string>{{user(1).userId, user(1).pubKey}, {user(2).userId, user(2).pubKey}}
+    );
+    connection->setUserVerifier(verifier);
+
+    store::File created;
+    EXPECT_NO_THROW({ created = storeApi->getFile(fileId); });
+    EXPECT_EQ(created.statusCode, 0);
+    EXPECT_EQ(created.info.author, user(1).userId);
+    EXPECT_EQ(created.lastModifierPubKey, user(1).pubKey);
+
+    EXPECT_NO_THROW({
+        storeApi->updateFileMeta(fileId, core::Buffer::from("public updated by user_2"), core::Buffer::from("private updated by user_2"));
+    });
+
+    store::File updated;
+    EXPECT_NO_THROW({ updated = storeApi->getFile(fileId); });
+    // The file keeps naming user_1 as its author, while the signature over its meta is now user_2's.
+    EXPECT_EQ(updated.info.author, user(1).userId);
+    EXPECT_EQ(updated.lastModifierPubKey, user(2).pubKey);
+    EXPECT_EQ(updated.statusCode, 0);
+
+    core::PagingList<store::File> listed;
+    EXPECT_NO_THROW({ listed = storeApi->listFiles(storeId, {.skip=0, .limit=1, .sortOrder="desc"}); });
+    ASSERT_EQ(listed.readItems.size(), 1);
+    EXPECT_EQ(listed.readItems[0].statusCode, 0);
+
+    for(const auto& one : verifier->refused) {
+        ADD_FAILURE() << "verifier was asked to accept " << one.senderId << " paired with a key that is not theirs";
+    }
 }

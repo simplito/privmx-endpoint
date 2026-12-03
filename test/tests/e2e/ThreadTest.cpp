@@ -11,8 +11,10 @@
  * caller class (non-member, public connection, failing user verifier), which is one subject, not ten.
  */
 #include <gtest/gtest.h>
+#include <map>
 #include "BaseTest.hpp"
 #include "FalseUserVerifierInterface.hpp"
+#include "PairBindingUserVerifierInterface.hpp"
 #include <privmx/endpoint/core/Exception.hpp>
 #include <Poco/Util/IniFileConfiguration.h>
 #include <privmx/endpoint/core/EventQueueImpl.hpp>
@@ -1062,4 +1064,42 @@ TEST_F(ThreadTest, SECURITY_a_key_the_verifier_refuses_is_never_wrapped_to) {
     EXPECT_EQ(threadApi->getThread(withOne).version, 1);
     // Without user_2 nothing is refused.
     EXPECT_NO_THROW({ threadApi->updateThread(withBoth, users({1}), users({1}), core::Buffer::from("public"), core::Buffer::from("private"), 1, false, true); });
+}
+
+TEST_F(ThreadTest, messageUpdatedByAnotherManager_bindsTheEditorToTheirOwnKey) {
+    const std::string threadId = threadApi->createThread(contextId(), users({1, 2}), users({1, 2}), core::Buffer::from("public"), core::Buffer::from("private"));
+    const std::string messageId = threadApi->sendMessage(threadId, core::Buffer::from("public"), core::Buffer::from("private"), core::Buffer::from("from user_1"));
+
+    disconnect();
+    connectAs(ConnectionType::User2);
+    auto verifier = std::make_shared<core::PairBindingUserVerifierInterface>(
+        std::map<std::string, std::string>{{user(1).userId, user(1).pubKey}, {user(2).userId, user(2).pubKey}}
+    );
+    connection->setUserVerifier(verifier);
+
+    thread::Message sent;
+    EXPECT_NO_THROW({ sent = threadApi->getMessage(messageId); });
+    EXPECT_EQ(sent.statusCode, 0);
+    EXPECT_EQ(sent.info.author, user(1).userId);
+    EXPECT_EQ(sent.lastModifierPubKey, user(1).pubKey);
+
+    EXPECT_NO_THROW({
+        threadApi->updateMessage(messageId, core::Buffer::from("public"), core::Buffer::from("private"), core::Buffer::from("updated by user_2"));
+    });
+
+    thread::Message updated;
+    EXPECT_NO_THROW({ updated = threadApi->getMessage(messageId); });
+    // The message keeps naming user_1 as its author, while the signature over it is now user_2's.
+    EXPECT_EQ(updated.info.author, user(1).userId);
+    EXPECT_EQ(updated.lastModifierPubKey, user(2).pubKey);
+    EXPECT_EQ(updated.statusCode, 0);
+
+    core::PagingList<thread::Message> listed;
+    EXPECT_NO_THROW({ listed = threadApi->listMessages(threadId, {.skip=0, .limit=1, .sortOrder="desc"}); });
+    ASSERT_EQ(listed.readItems.size(), 1);
+    EXPECT_EQ(listed.readItems[0].statusCode, 0);
+
+    for(const auto& one : verifier->refused) {
+        ADD_FAILURE() << "verifier was asked to accept " << one.senderId << " paired with a key that is not theirs";
+    }
 }

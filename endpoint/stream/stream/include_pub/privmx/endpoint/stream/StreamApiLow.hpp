@@ -259,12 +259,50 @@ public:
      * Sends a new offer to the media server to reconfigure an existing Stream.
      *
      * This method can be used to start the renegotiation process when the WebRTC layer signals that renegotiation
-     * is needed on the PeerConnection observer.
+     * is needed on the PeerConnection observer. The answer which the media server returns is applied to the
+     * PeerConnection the session belongs to before this method returns, so the renegotiation completes without
+     * any further call.
      *
      * @param sessionId ID of the media server session to reconfigure
      * @param sdp offer created by the WebRTC layer
      */
     void setNewOfferOnReconfigure(const int64_t sessionId, const SdpWithTypeModel& sdp);
+
+    /**
+     * Asks the media server to restart ICE on the Subscriber Stream of the given Stream Room.
+     *
+     * A subscriber cannot renegotiate by itself, because the media server is the one which offers. This
+     * method asks it to restart ICE and completes the renegotiation which follows, so the WebRTC layer only
+     * has to answer the offer it is given. It is meant to be used after the subscriber connection lost its
+     * transport, which commonly happens when the device changes network.
+     *
+     * A Publisher Stream is restarted the other way round: create an offer which restarts ICE and send it
+     * with 'setNewOfferOnReconfigure'.
+     *
+     * @param streamRoomId ID of the Stream Room whose Subscriber Stream is restarted
+     */
+    void restartSubscriberIce(const std::string& streamRoomId);
+
+    /**
+     * Fetches the Stream Room's encryption keys again and hands them to the WebRTC layer.
+     *
+     * Keys are normally kept current by the Stream Room update notification, so this is a recovery path
+     * rather than something to call routinely. It is meant for the case where that notification was
+     * missed - most commonly across a connection outage - which leaves the WebRTC layer unable to decrypt
+     * frames and data channel messages encrypted with a key added in the meantime.
+     *
+     * Call it only when decryption actually fails for want of a key: a frame cryptor reporting a missing
+     * key, or a data channel message whose status code is 'NoStreamDecryptionKeyException'. Any other
+     * decryption failure means the key was found and something else went wrong, which new keys will not
+     * mend. Rate-limit the calls, because a key the user will never be granted would otherwise make this
+     * repeat for as long as the Stream Room is open.
+     *
+     * The key this client encrypts with follows the Stream Room's current key, as it does on a Stream Room
+     * update: a room whose key has gone stale is left able to decrypt only, until it is re-keyed.
+     *
+     * @param streamRoomId ID of the Stream Room whose keys are refreshed
+     */
+    void refreshStreamRoomKeys(const std::string& streamRoomId);
 
     /**
      * Joins a Stream Room using the given WebRTC layer implementation.

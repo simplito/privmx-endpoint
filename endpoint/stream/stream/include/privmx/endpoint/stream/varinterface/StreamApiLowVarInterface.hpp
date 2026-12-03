@@ -58,8 +58,11 @@ public:
         ListStreamRoomParticipants = 22,
         EncryptDataChannelMessage = 23,
         DecryptDataChannelMessage = 24,
+
         SetNewOfferOnReconfigure = 25,
-        RotateStreamRoomKeys = 26,
+        RestartSubscriberIce = 26,
+        RefreshStreamRoomKeys = 27,
+        RotateStreamRoomKeys = 28
     };
 
     /**
@@ -104,6 +107,8 @@ public:
 
     Poco::Dynamic::Var trickle(const Poco::Dynamic::Var& args);
     Poco::Dynamic::Var setNewOfferOnReconfigure(const Poco::Dynamic::Var& args);
+    Poco::Dynamic::Var restartSubscriberIce(const Poco::Dynamic::Var& args);
+    Poco::Dynamic::Var refreshStreamRoomKeys(const Poco::Dynamic::Var& args);
 
     Poco::Dynamic::Var encryptDataChannelMessage(const Poco::Dynamic::Var& args);
     Poco::Dynamic::Var decryptDataChannelMessage(const Poco::Dynamic::Var& args);

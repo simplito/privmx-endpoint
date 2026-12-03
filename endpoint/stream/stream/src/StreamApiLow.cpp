@@ -213,6 +213,18 @@ void StreamApiLow::setNewOfferOnReconfigure(const int64_t sessionId, const SdpWi
     return impl->setNewOfferOnReconfigure(sessionId, sdp);
 }
 
+void StreamApiLow::restartSubscriberIce(const std::string& streamRoomId) {
+    auto impl = getImpl();
+    core::Validator::validateId(streamRoomId, "field:streamRoomId ");
+    return impl->restartSubscriberIce(streamRoomId);
+}
+
+void StreamApiLow::refreshStreamRoomKeys(const std::string& streamRoomId) {
+    auto impl = getImpl();
+    core::Validator::validateId(streamRoomId, "field:streamRoomId ");
+    return impl->refreshStreamRoomKeys(streamRoomId);
+}
+
 core::Buffer StreamApiLow::encryptDataChannelMessage(
     const std::string& streamRoomId,
     const DataChannelMessage& plainMessage
