@@ -38,7 +38,7 @@ namespace group {
 // (no second statement, no wasted epoch); any other operation drops it after one resend and plans afresh (a fork
 // that leaves open is one a bridge can reach by withholding anyway).
 struct UnresolvedCommit {
-    std::string digest;     // of the released statement (set by `submit`)
+    std::string digest = {}; // of the released statement (set by `submit`)
     std::uint64_t seq = 0;  // its seq (set by `submit`)
     std::uint64_t date = 0; // its signed date (set by `submit`)
     std::string op;         // keytree::TreeCommits::opKey of what the caller asked for
@@ -47,10 +47,10 @@ struct UnresolvedCommit {
     bool namesEndState = false;
     std::string kind; // "add", "remove", ... for messages
     std::string contextId;
-    std::vector<core::UserWithPubKey> newcomers; // add only: re-checked before every resend
+    std::vector<core::UserWithPubKey> newcomers = {}; // add only: re-checked before every resend
     std::function<void()> send;                  // the request as first sent; never re-planned
     std::function<void()> landed;                // pin + caches once accepted; looks the TreeKeyCache up itself
-    std::function<void()> after;                 // best-effort follow-up (a removal's metadata refresh) or empty
+    std::function<void()> after = {};            // best-effort follow-up (a removal's metadata refresh) or empty
 };
 
 // A narrowing's carry-forward still to do: which planes' authors lost that plane's rule, and the read before it.

@@ -233,7 +233,7 @@ inline Poco::Dynamic::Var JsonHelper::serialize<bool>(const bool& element) {
 
 // Internal helpers — not for direct use
 // F(NAME, TYPE) — name first, type last (variadic to support template types with commas, e.g. std::map<K,V>)
-#define _JSON_DECL(NAME, ...) __VA_ARGS__ NAME;
+#define _JSON_DECL(NAME, ...) __VA_ARGS__ NAME{};
 #define _JSON_FROM(NAME, ...) NAME = privmx::utils::JsonHelper::deserialize<__VA_ARGS__>(JSON->has(#NAME) ? JSON->get(#NAME) : Poco::Dynamic::Var());
 #define _JSON_TO(NAME, ...)   {\
     if constexpr (privmx::utils::is_optional<__VA_ARGS__>::value) {\

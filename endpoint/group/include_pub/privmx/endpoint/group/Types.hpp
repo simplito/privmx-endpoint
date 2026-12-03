@@ -88,14 +88,14 @@ struct GroupRules {
 
 /** Rules for GroupApi::createGroup and GroupApi::updateGroupRules; an unset one keeps its default or current value. */
 struct GroupRulesUpdate {
-    std::optional<std::string> addMembers;
-    std::optional<std::string> removeMembers;
-    std::optional<std::string> replaceMemberKeys;
-    std::optional<std::string> changeRoles;
-    std::optional<std::string> changeRules;
-    std::optional<std::string> changeVisibility;
-    std::optional<std::string> editPublicMeta;
-    std::optional<std::string> editPrivateMeta;
+    std::optional<std::string> addMembers = {};
+    std::optional<std::string> removeMembers = {};
+    std::optional<std::string> replaceMemberKeys = {};
+    std::optional<std::string> changeRoles = {};
+    std::optional<std::string> changeRules = {};
+    std::optional<std::string> changeVisibility = {};
+    std::optional<std::string> editPublicMeta = {};
+    std::optional<std::string> editPrivateMeta = {};
 
     /**
      * The immutable preset, for GroupApi::createGroup: nobody adds or removes members, changes roles or changes the

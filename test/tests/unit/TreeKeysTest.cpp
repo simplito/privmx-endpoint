@@ -1340,7 +1340,9 @@ TEST_F(GroupSessionsTest, ForgetAndDropKeysKeepTheCommitStateAndEpochKeysStayOnC
     const PrivateKey key = PrivateKey::generateRandom();
     session->epochKeys.set(1, key);
     session->envelopeGrantEpochs.set("pub", 1);
-    session->unresolved = UnresolvedCommit{.digest = "d"};
+    UnresolvedCommit unresolved;
+    unresolved.digest = "d";
+    session->unresolved = unresolved;
     session->pendingCarry = PendingCarry{};
 
     sessions.dropKeys(true);

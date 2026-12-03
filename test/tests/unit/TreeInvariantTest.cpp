@@ -527,19 +527,19 @@ protected:
 
 // What a forged statement says besides the state `change` leaves. Fields are only ever added, never parameters.
 struct ForgeOptions {
-    std::vector<StatementNode> path;
-    std::vector<std::string> added; // addedUsers
-    std::vector<std::string> addedManagers;
-    std::vector<std::string> removed;
+    std::vector<StatementNode> path = {};
+    std::vector<std::string> added = {}; // addedUsers
+    std::vector<std::string> addedManagers = {};
+    std::vector<std::string> removed = {};
     std::int64_t rosterBump = 0;
     // An explicit op wins; else the one derivation rule: removed -> Remove, added -> Add, a new epoch -> Rotate,
     // anything else SelfUpdate.
-    std::optional<CommitOp> op;
-    std::optional<std::string> policyHash;    // default: the current one, or `policy`'s with the creator
-    std::optional<Poco::Dynamic::Var> policy; // the wire policy (create/policy ops); becomes the bridge's
+    std::optional<CommitOp> op = {};
+    std::optional<std::string> policyHash = {};    // default: the current one, or `policy`'s with the creator
+    std::optional<Poco::Dynamic::Var> policy = {}; // the wire policy (create/policy ops); becomes the bridge's
     // The post-state managers the rosterHash is computed over; default: the bridge's, less `removed`, plus
     // `addedManagers`.
-    std::optional<std::vector<std::string>> managers;
+    std::optional<std::vector<std::string>> managers = {};
 };
 
 // A client's verification against a bridge that lies, alone or with a member.

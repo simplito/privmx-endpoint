@@ -126,9 +126,9 @@ struct TreeNodeState {
     std::uint32_t nodeIndex = 0;
     std::uint32_t generation = 0;
     // Absent on a blank node.
-    std::optional<NodePublicKey> publicKey;
+    std::optional<NodePublicKey> publicKey = {};
     // On a filled node: `seq` of the commit statement that set this key, the one that vouches for it.
-    std::optional<std::uint64_t> setBy;
+    std::optional<std::uint64_t> setBy = {};
 };
 
 // The group state a client needs to work with the tree, as served. Topology is not stored — it follows from
@@ -292,9 +292,9 @@ struct CommitStatement {
 // holds no privilege of its own but stays a signed identity. Each is "managers", "members" or "nobody".
 struct GroupRules {
     std::string creator;
-    std::string addMembers, removeMembers, replaceMemberKeys, changeRoles, changeRules, changeVisibility,
-        editPublicMeta, editPrivateMeta;
-    std::string hash; // rulesHash (the statements' `policyHash`), raw
+    std::string addMembers = {}, removeMembers = {}, replaceMemberKeys = {}, changeRoles = {}, changeRules = {},
+        changeVisibility = {}, editPublicMeta = {}, editPrivateMeta = {};
+    std::string hash = {}; // rulesHash (the statements' `policyHash`), raw
 };
 
 } // namespace keytree

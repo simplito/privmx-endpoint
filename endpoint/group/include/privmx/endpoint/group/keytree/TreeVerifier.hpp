@@ -163,7 +163,7 @@ public:
     struct Roster {
         std::set<std::string> users;
         std::set<std::string> managers;
-        std::string hash;
+        std::string hash = {};
     };
 
     // Where a chain of statements has been followed to: the last statement's seq, digest, date, counters and tree hash,

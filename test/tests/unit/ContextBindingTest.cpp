@@ -127,9 +127,9 @@ struct Served {
 };
 struct Listed {
     std::string contextId;
-    std::string lastModifier;
+    std::string lastModifier = {};
     int64_t lastModificationDate = 0;
-    std::optional<core::Error> error;
+    std::optional<core::Error> error = {};
 };
 
 TEST(ContextBinding, SECURITY_AListedContainerFromAnotherContextIsRefused) {

@@ -48,17 +48,17 @@ struct PagingQuery {
     /**
      * ID of the element from which query results should start
      */
-    std::optional<std::string> lastId;
+    std::optional<std::string> lastId = {};
 
     /**
      * field name to sort elements by
      */
-    std::optional<std::string> sortBy;
+    std::optional<std::string> sortBy = {};
 
     /**
-     * extra query parameters in serialized JSON  
+     * extra query parameters in serialized JSON
      */
-    std::optional<std::string> queryAsJson;
+    std::optional<std::string> queryAsJson = {};
 };
 
 /**
@@ -133,35 +133,35 @@ struct ContainerPolicyWithoutItem {
     /** 
      * Determine who can get a container 
      */
-    std::optional<std::string> get;
-    /** 
-     * Determine who can update a container 
+    std::optional<std::string> get = {};
+    /**
+     * Determine who can update a container
      */
-    std::optional<std::string> update;
-    /** 
-     * Determine who can delete a container 
+    std::optional<std::string> update = {};
+    /**
+     * Determine who can delete a container
      */
-    std::optional<std::string> delete_;
-    /** 
-     * Determine who can update policy 
+    std::optional<std::string> delete_ = {};
+    /**
+     * Determine who can update policy
      */
-    std::optional<std::string> updatePolicy;
-    /** 
-     * Determine whether the updater can be removed from the list of managers 
+    std::optional<std::string> updatePolicy = {};
+    /**
+     * Determine whether the updater can be removed from the list of managers
      */
-    std::optional<std::string> updaterCanBeRemovedFromManagers;
+    std::optional<std::string> updaterCanBeRemovedFromManagers = {};
     /**
      * Determine whether the owner can be removed from the list of managers
      */
-    std::optional<std::string> ownerCanBeRemovedFromManagers;
+    std::optional<std::string> ownerCanBeRemovedFromManagers = {};
     /**
      * Determine who can rotate container keys (re-encrypt for current members without changing data or membership)
      */
-    std::optional<std::string> rotateKeys;
+    std::optional<std::string> rotateKeys = {};
     /**
      * Enforce forward secrecy: block writes when group grants are stale after a group key rotation
      */
-    std::optional<std::string> forwardSecrecy;
+    std::optional<std::string> forwardSecrecy = {};
 };
 
 /**
@@ -171,27 +171,27 @@ struct ItemPolicy {
     /** 
      * Determine who can get an item
      */
-    std::optional<std::string> get;
-    /** 
-     * Determine who can list items created by me 
+    std::optional<std::string> get = {};
+    /**
+     * Determine who can list items created by me
      */
-    std::optional<std::string> listMy;
-    /** 
+    std::optional<std::string> listMy = {};
+    /**
      * Determine who can list all items
      */
-    std::optional<std::string> listAll;
-    /** 
-     * Determine who can create an item 
+    std::optional<std::string> listAll = {};
+    /**
+     * Determine who can create an item
      */
-    std::optional<std::string> create;
+    std::optional<std::string> create = {};
     /**
      *  Determine who can update an item
      */
-    std::optional<std::string> update;
-    /** 
-     * Determine who can delete an item 
+    std::optional<std::string> update = {};
+    /**
+     * Determine who can delete an item
      */
-    std::optional<std::string> delete_;
+    std::optional<std::string> delete_ = {};
 };
 
 /**
@@ -201,7 +201,7 @@ struct ContainerPolicy : public ContainerPolicyWithoutItem {
     /** 
      * Policy for container's items
      */
-    std::optional<ItemPolicy> item;
+    std::optional<ItemPolicy> item = {};
 };
 
 /**
@@ -211,11 +211,11 @@ struct PKIVerificationOptions {
     /** 
      * Bridge public Key.
      */
-    std::optional<std::string> bridgePubKey;
-    /** 
+    std::optional<std::string> bridgePubKey = {};
+    /**
      * Bridge instance Id given by PKI.
      */
-    std::optional<std::string> bridgeInstanceId;
+    std::optional<std::string> bridgeInstanceId = {};
 };
 
 /**
@@ -229,11 +229,11 @@ struct BridgeIdentity {
     /** 
      * Bridge public Key.
      */
-    std::optional<std::string> pubKey;
-    /** 
+    std::optional<std::string> pubKey = {};
+    /**
      * Bridge instance Id given by PKI.
      */
-    std::optional<std::string> instanceId;
+    std::optional<std::string> instanceId = {};
 };
 
 enum EventType : int64_t {
