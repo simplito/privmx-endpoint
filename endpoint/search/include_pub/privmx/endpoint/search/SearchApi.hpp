@@ -33,6 +33,20 @@ class SearchApiImpl;
 
 /**
  * 'SearchApi' is a class representing Endpoint's API for Search Indexes and their Documents.
+ *
+ * A Search Index is not a container of one item per document: it is a single SQLite database living in one
+ * Store file, with a KVDB holding its metadata. Every document write - addDocument, updateDocument,
+ * deleteDocument - is therefore a write to that one shared file, and is governed by the item policy of the two
+ * containers rather than by anything per-document.
+ *
+ * Because of that, createSearchIndex sets `item.update` and `item.delete` to "user" on both containers unless
+ * the caller sets them itself. The Bridge's own default, "itemOwner&user,manager", names the creator of the
+ * item - here the one member who happened to open the Index first - and would leave every other member able to
+ * search the Index but not to write to it.
+ *
+ * The consequence to weigh: under that default any member of the Index can change or remove any document,
+ * whoever added it, and can in principle empty the Index. An Index that only its managers may write to needs
+ * `item.update` and `item.delete` passed explicitly - "manager", or the Bridge's "itemOwner&user,manager".
  */
 class SearchApi : public privmx::endpoint::core::BaseApiClass<SearchApiImpl> {
 public:
@@ -75,7 +89,9 @@ public:
      * @param publicMeta public (unencrypted) metadata
      * @param privateMeta private (encrypted) metadata
      * @param mode mode the operational mode of the Serach Index
-     * @param policies Index's policies
+     * @param policies Index's policies, applied to both containers backing it. `item.update` and `item.delete`
+     * default to "user" here rather than to the Bridge's "itemOwner&user,manager", so that every member can
+     * write to the Index and not only the one who opened it first; pass them to override that
      * @param groups groups granted access to the Index, with their verified epoch public keys; the same grants
      * are applied to both containers backing the Index
      * @return ID of the created Search Index
@@ -103,7 +119,9 @@ public:
      * @param version current version of the updated Index
      * @param force force update (without checking version)
      * @param forceGenerateNewKey force to regenerate a key for the Index
-     * @param policies Index's policies
+     * @param policies Index's policies; left unset the stored policies are kept untouched, and a policy passed
+     * here gets the same `item.update` and `item.delete` defaults createSearchIndex applies. Passing one at all
+     * needs the separate updatePolicy right, so a caller who may update the Index but not its policy must omit it
      * @param groups groups granted access to the Index, with their verified epoch public keys; the list is
      * authoritative — an empty list revokes every group grant the Index had
      */
@@ -214,6 +232,9 @@ public:
     /**
      * Adds a new document to the Search Index.
      *
+     * Writes to the one Store file backing the Index, so it is the Index's `item.update` policy that decides
+     * who may call it, not `item.create`. Throws `AccessDeniedException` when that policy is not met.
+     *
      * @param indexHandle Handle of the Index to add the document to
      * @param name name of the document
      * @param content content of the document
@@ -224,6 +245,9 @@ public:
     /**
      * Updates an existing document in the Search Index.
      *
+     * Governed by the Index's `item.update` policy, which covers the whole database and not the one document:
+     * a caller who may update any document may update them all. Throws `AccessDeniedException` if not met.
+     *
      * @param indexHandle Handle of the Index containing the document
      * @param document Document struct with data for update
      */
@@ -231,6 +255,9 @@ public:
 
     /**
      * Deletes a document by given document ID from the Search Index.
+     *
+     * Removing a row rewrites the database file, so this is governed by the Index's `item.update` policy;
+     * `item.delete` covers the files the Index drops wholesale. Throws `AccessDeniedException` if not met.
      *
      * @param indexHandle Handle of the Index to delete the document from
      * @param documentId ID of the document to delete

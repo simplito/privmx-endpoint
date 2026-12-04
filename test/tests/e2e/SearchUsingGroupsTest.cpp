@@ -65,7 +65,7 @@ protected:
         BaseGroupTest::customTearDown();
     }
     // An Index whose direct member is user_1 alone, granted to `groups` at `role` and at whatever epoch the
-    // Bridge resolves. A "user" grant opens and searches an Index; writing to one needs "manager".
+    // Bridge resolves. A "user" grant opens, searches and writes; "manager" additionally re-keys and updates it.
     std::string createIndexWithGroups(
         const std::string& contextId,
         const std::vector<group::Group>& groups,
@@ -624,9 +624,9 @@ TEST_F(SearchUsingGroupsTest, a_user_grant_is_enough_to_open_and_search_the_inde
     EXPECT_EQ(countMatches(indexId, "delta"), 0);
 }
 
-TEST_F(SearchUsingGroupsTest, a_user_grant_opens_the_index_without_the_right_to_write_to_it) {
-    // The other half of that boundary: writing needs the write lock, which "itemOwner&user,manager" keeps for
-    // the file's author and the Index's managers, so a group meant to index still has to be granted "manager".
+TEST_F(SearchUsingGroupsTest, a_user_grant_opens_the_index_and_writes_to_it) {
+    // The other half of that boundary: the write goes to the one Store file behind the Index, and the Index's
+    // own item.update of "user" covers a grantee group's member as readily as a direct one.
     group::Group group_2;
     ASSERT_NO_THROW({ group_2 = groupApi->getGroup(reader->getString("Group_2.groupId")); });
     ASSERT_EQ(errCode(group_2), 0);
@@ -640,15 +640,14 @@ TEST_F(SearchUsingGroupsTest, a_user_grant_opens_the_index_without_the_right_to_
     connectAs(2);
     int64_t handle = -1;
     ASSERT_NO_THROW({ handle = searchApi->openSearchIndex(indexId); });
-    EXPECT_THROW({ searchApi->addDocument(handle, "doc-member", "member wrote this"); }, core::Exception);
-    // A refused write can leave the handle unusable, and closing it is not what is under test.
+    EXPECT_NO_THROW({ searchApi->addDocument(handle, "doc-member", "member wrote this"); });
     tryCall([&] { searchApi->closeSearchIndex(handle); });
 
-    // The refusal stayed a refusal: nothing of it reached the Index.
+    // And the owner sees it: one Index, not a copy per writer.
     disconnect();
     connectAs(1);
     EXPECT_EQ(countMatches(indexId, "alpha"), 1);
-    EXPECT_EQ(countMatches(indexId, "wrote"), 0);
+    EXPECT_EQ(countMatches(indexId, "wrote"), 1);
 }
 
 TEST_F(SearchUsingGroupsTest, documents_added_by_group_member_are_visible_to_the_owner) {

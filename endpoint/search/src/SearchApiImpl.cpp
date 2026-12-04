@@ -33,6 +33,30 @@ dynamic::IndexData deserializeIndexData(const core::Buffer& buf) {
     return dynamic::IndexData::deserialize(buf.stdString());
 }
 
+// An Index is one Store file and one KVDB, so the Bridge's default item policy of "itemOwner&user,manager"
+// would leave the member who opened the Index first the only one able to write. Fields the caller set stand.
+core::ContainerPolicy withSharedItemWriteAccess(const core::ContainerPolicy& policies) {
+    core::ContainerPolicy result = policies;
+    core::ItemPolicy item = result.item.value_or(core::ItemPolicy{});
+    if (!item.update.has_value()) {
+        item.update = "user";
+    }
+    if (!item.delete_.has_value()) {
+        item.delete_ = "user";
+    }
+    result.item = item;
+    return result;
+}
+
+// Only an update that sends a policy gets those defaults folded in: sending one at all is what the separate
+// updatePolicy right guards, so an update that was handed none has to keep sending none.
+std::optional<core::ContainerPolicy> indexPoliciesForUpdate(const std::optional<core::ContainerPolicy>& policies) {
+    if (!policies.has_value()) {
+        return std::nullopt;
+    }
+    return withSharedItemWriteAccess(policies.value());
+}
+
 SearchApiImpl::SearchApiImpl(
     const core::Connection& connection,
     const store::StoreApi& storeApi,
@@ -57,11 +81,12 @@ std::string SearchApiImpl::createSearchIndex(
     const std::optional<core::ContainerPolicy>& policies,
     const std::vector<core::GroupGrantWithKey>& groups
 ) {
+    auto indexPolicies = withSharedItemWriteAccess(policies.value_or(core::ContainerPolicy{}));
     std::string indexId = _kvdbApi.getImpl()->createKvdb(
-        contextId, users, managers, publicMeta, privateMeta, policies, groups, SEARCH_TYPE_FILTER_FLAG
+        contextId, users, managers, publicMeta, privateMeta, indexPolicies, groups, SEARCH_TYPE_FILTER_FLAG
     );
     std::string storeId = _storeApi.getImpl()->createStore(
-        contextId, users, managers, {}, {}, policies, SEARCH_TYPE_FILTER_FLAG, groups
+        contextId, users, managers, {}, {}, indexPolicies, SEARCH_TYPE_FILTER_FLAG, groups
     );
     setIndexData(indexId, storeId, mode);
     return indexId;
@@ -80,12 +105,13 @@ void SearchApiImpl::updateSearchIndex(
     const std::vector<core::GroupGrantWithKey>& groups
 ) {
     auto data = getIndexData(indexId);
+    auto indexPolicies = indexPoliciesForUpdate(policies);
     _kvdbApi.getImpl()->updateKvdb(
-        indexId, users, managers, publicMeta, privateMeta, version, force, forceGenerateNewKey, policies, groups
+        indexId, users, managers, publicMeta, privateMeta, version, force, forceGenerateNewKey, indexPolicies, groups
     );
     _storeApi.getImpl()->updateStore(
         data.storeId, users, managers, {}, {}, storeVersionGuard(data.storeId, force), force, forceGenerateNewKey,
-        policies, groups
+        indexPolicies, groups
     );
 }
 
