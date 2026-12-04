@@ -49,8 +49,8 @@ class GroupDataSchemaMapper : public core::BaseModuleDataSchemaMapper {
 public:
     GroupDataSchemaMapper(const privmx::crypto::PrivateKey& userPrivKey, const core::Connection& connection);
 
-    // Takes no key: every field of the public plane is signed and none is encrypted. The content key is still
-    // what binds the entry to its epoch and version, through the `publicMetaTag` the caller puts in `data.meta`.
+    // Takes no key: no field of the public plane is encrypted, each is covered by the DIO's checksum. The content
+    // key still binds the entry to its epoch and version, through the `publicMetaTag` the caller puts in `data.meta`.
     Poco::Dynamic::Var encryptPublicMeta(const GroupPublicMetaToEncryptV5& data);
 
     Poco::Dynamic::Var encryptPrivateMeta(const GroupPrivateMetaToEncryptV5& data, const std::string& key);
@@ -71,6 +71,8 @@ public:
     void importVersionPins(const std::map<std::string, std::array<std::int64_t, 3>>& stored);
     void onPinsMoved(std::function<void(bool major)> callback) { _onPinsMoved = std::move(callback); }
 
+    // Reads the roster head's `membership` block, which carries no signature of its own: call only after
+    // `assertDataIntegrity` on the same `groupInfo`, whose DIO checksum is what makes the block authentic.
     void assertRosterIsAttested(const server::GroupInfo& groupInfo, const core::DecryptedEncKeyV2& rosterKey);
 
     // A plane's author and whoever wrapped its key must be on the attested roster, and the author must hold the
@@ -127,8 +129,8 @@ public:
     // this plane is encrypted, so a bridge with a keypair of its own could otherwise re-author the envelope.
     static std::string publicMetaTag(const std::string& key, int64_t keyVersion, int64_t metaVersion);
 
-    // `HMAC(subkey, "privateMeta" | epoch | privateMetaVersion)`. This plane also sign-and-encrypts under the
-    // content key, with every field verified against the one `authorPubKey` the DIO pins.
+    // `HMAC(subkey, "privateMeta" | epoch | privateMetaVersion)`. This plane also encrypts `privateMeta` under the
+    // content key.
     static std::string privateMetaTag(const std::string& key, int64_t keyVersion, int64_t metaVersion);
 
     // One subkey per tag purpose, derived from the epoch's content key, which is also the AES key for the meta
@@ -217,19 +219,27 @@ private:
         int64_t metaVersion
     );
 
-    // Both metadata planes at once. Only the private plane needs a key; the public plane's key is what attests
-    // it, and that already ran. Returns the lib object plus each plane's DIO, for the duplicate-randomId sweep.
-    std::tuple<Group, core::DataIntegrityObject, core::DataIntegrityObject> decryptMetaPlanes(
+    // Both metadata planes at once, each DIO verified once. Only the private plane needs a key; the public plane's
+    // key is what attests it. Returns the lib object plus both planes, for the attestation and the randomId sweep.
+    std::tuple<Group, DecryptedGroupPublicMetaV5, DecryptedGroupPrivateMetaV5> decryptMetaPlanes(
         const server::GroupInfo& groupInfo,
         const core::DecryptedEncKey& privateMetaKey
+    );
+    DecryptedGroupPublicMetaV5 openPublicPlane(const server::GroupInfo& groupInfo);
+    DecryptedGroupPrivateMetaV5 openPrivatePlane(const server::GroupInfo& groupInfo, const std::string& key);
+
+    // Both planes' attestation, on the meta block the plane's verified DIO covered (absent when it did not verify).
+    void assertMetaIsAttested(
+        bool publicPlane,
+        const server::GroupInfo& groupInfo,
+        const core::DecryptedEncKeyV2& key,
+        const std::optional<PriorRole>& prior,
+        const std::optional<dynamic::MetaBlock>& meta
     );
 
     // Throws GroupHistoryForkException when a counter is below its pin. Call with `_pinMutex` held.
     void assertNotBelowPins(const server::GroupInfo& groupInfo);
 
-    core::DataEncryptorV4 _dataEncryptor;
-    // Own DIO encryptor, for the one envelope `GroupDataEncryptorV5` has no method for: the internal-meta view.
-    core::DIOEncryptorV1 _DIOEncryptor;
     GroupDataEncryptorV5 _groupEncryptor;
     // Monotone pins per group: roster, publicMeta and privateMeta version. A tag stays valid forever, so only a pin
     // refuses a genuinely tagged rollback. The counters move independently, so each is compared on its own.

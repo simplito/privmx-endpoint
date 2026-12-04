@@ -1,6 +1,7 @@
 #ifndef _PRIVMXLIB_ENDPOINT_GROUP_ENCRYPTORS_GROUP_TYPES_HPP_
 #define _PRIVMXLIB_ENDPOINT_GROUP_ENCRYPTORS_GROUP_TYPES_HPP_
 
+#include <optional>
 #include <string>
 
 #include "privmx/endpoint/core/Buffer.hpp"
@@ -39,7 +40,8 @@ struct DecryptedGroupPublicMetaV5 : public core::DecryptedVersionedData {
     core::Buffer publicMeta;
     std::string authorPubKey;
     core::DataIntegrityObject dio;
-    dynamic::MetaBlock meta;
+    // Set once the DIO and the block its checksum covers have verified, whatever happens to the content after.
+    std::optional<dynamic::MetaBlock> meta;
 };
 
 // The private metadata plane, written only by `updateGroupPrivateMeta`.
@@ -53,7 +55,8 @@ struct DecryptedGroupPrivateMetaV5 : public core::DecryptedVersionedData {
     core::Buffer privateMeta;
     std::string authorPubKey;
     core::DataIntegrityObject dio;
-    dynamic::MetaBlock meta;
+    // Set once the DIO and the block its checksum covers have verified, whatever happens to the content after.
+    std::optional<dynamic::MetaBlock> meta;
 };
 
 } // namespace group

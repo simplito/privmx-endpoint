@@ -20,6 +20,7 @@ limitations under the License.
 
 #include <atomic>
 #include <chrono>
+#include <functional>
 #include <condition_variable>
 #include <iostream>
 #include <mutex>
@@ -27,6 +28,7 @@ limitations under the License.
 #include <thread>
 
 #include <privmx/crypto/Crypto.hpp>
+#include <privmx/crypto/ecc/PrivateKey.hpp>
 #include <privmx/crypto/utils/Base58.hpp>
 #include <privmx/utils/Utils.hpp>
 #include <privmx/endpoint/core/Connection.hpp>
@@ -6086,4 +6088,73 @@ TEST_F(GroupApiLyingBridge, ASharedEnvelopeLooksUpAFewUnknownRecipientGroupsAtMo
     const std::size_t afterFirst = count("alice", "context.groupGetEpochKeys");
     EXPECT_THROW(client("alice").decryptShared(CONTEXT, NOWHERE, seal(strangers), ANY), EnvelopeNotARecipientException);
     EXPECT_EQ(count("alice", "context.groupGetEpochKeys") - afterFirst, 8u) << "12 strangers, 8 looked up";
+}
+
+namespace {
+struct SignatureCost {
+    std::uint64_t signs;
+    std::uint64_t verifies;
+};
+
+SignatureCost measure(const std::function<void()>& op) {
+    using privmx::crypto::SignatureCounters;
+    const std::uint64_t signs = SignatureCounters::signs.load();
+    const std::uint64_t verifies = SignatureCounters::verifies.load();
+    op();
+    return {SignatureCounters::signs.load() - signs, SignatureCounters::verifies.load() - verifies};
+}
+} // namespace
+
+// A data plane (roster, public meta, private meta) is signed once, through its DIO, and no field carries its own.
+// So a write costs the planes it touches, not the fields in them nor the bytes in a field.
+TEST_F(GroupApiLyingBridge, AWriteCostsOneSignaturePerDataPlane) {
+    quiet = true; // background work would sign under the measurement
+    const std::string groupId = createGroup({"alice", "bob", "carol"});
+    const SignatureCost publicMeta =
+        measure([&] { client("alice").updateGroupPublicMeta(groupId, core::Buffer::from("p2"), 1); });
+    ASSERT_GT(publicMeta.signs, 0u) << "the crypto library counts no signatures: built without PRIVMX_SIGNATURE_COUNTERS";
+    const SignatureCost privateMeta =
+        measure([&] { client("alice").updateGroupPrivateMeta(groupId, core::Buffer::from("q2"), 1); });
+    const SignatureCost bulkier = measure([&] {
+        client("alice").updateGroupPublicMeta(groupId, core::Buffer::from(std::string(64 * 1024, 'p')), 2);
+    });
+    EXPECT_EQ(publicMeta.signs, 1u) << "the plane's DIO, and nothing besides it";
+    EXPECT_EQ(privateMeta.signs, publicMeta.signs) << "every plane is signed the same way";
+    EXPECT_EQ(bulkier.signs, publicMeta.signs) << "the cost is the plane, not what it carries";
+}
+
+// Signatures follow the planes an operation writes and the commits it makes, never the members it re-encrypts the
+// keys to. A comparison of two rosters rather than a budget, so it survives a change to the encryption.
+TEST_F(GroupApiLyingBridge, SignaturesDoNotGrowWithTheRoster) {
+    quiet = true; // background work would sign under the measurement
+    const std::vector<std::string> few = {"alice", "bob", "carol"};
+    std::vector<std::string> many = few;
+    for (int i = 0; many.size() < 12; ++i) {
+        many.push_back("member" + std::to_string(i));
+    }
+    addUsers({many.begin() + 3, many.end()});
+    struct Round {
+        SignatureCost create;
+        SignatureCost read;
+        SignatureCost rotation;
+    };
+    // The bridge serves one group at a time, so each roster gets a round of its own, on clients built before the
+    // measurements start: the client's own setup is not the operation's, and bob reads holding nothing of the group.
+    const auto round = [&](const std::vector<std::string>& members) {
+        clients.clear();
+        client("alice");
+        Round cost{};
+        std::string groupId;
+        cost.create = measure([&] { groupId = createGroup(members); });
+        client("bob");
+        cost.read = measure([&] { client("bob").getGroup(groupId); });
+        cost.rotation = measure([&] { client("alice").rotateGroupKey(groupId); });
+        return cost;
+    };
+    const Round small = round(few);
+    ASSERT_GT(small.create.signs, 0u) << "the crypto library counts no signatures: built without PRIVMX_SIGNATURE_COUNTERS";
+    const Round large = round(many);
+    EXPECT_EQ(large.create.signs, small.create.signs) << "a group is created by signing its planes and its first commit";
+    EXPECT_EQ(large.read.verifies, small.read.verifies) << "a read verifies the commit and one DIO per plane";
+    EXPECT_EQ(large.rotation.signs, small.rotation.signs) << "a rotation re-encrypts per member but signs per plane";
 }

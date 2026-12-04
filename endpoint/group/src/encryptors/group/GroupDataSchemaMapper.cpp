@@ -70,7 +70,7 @@ Poco::Dynamic::Var GroupDataSchemaMapper::encryptRoster(const GroupRosterToEncry
 
 // No `VersionStrategyMapper` here, unlike every other container: it routes one envelope under one key, and a
 // group needs two that may sit at different epochs. Its version guard is the explicit check below.
-std::tuple<Group, core::DataIntegrityObject, core::DataIntegrityObject> GroupDataSchemaMapper::decryptMetaPlanes(
+std::tuple<Group, DecryptedGroupPublicMetaV5, DecryptedGroupPrivateMetaV5> GroupDataSchemaMapper::decryptMetaPlanes(
     const server::GroupInfo& groupInfo,
     const core::DecryptedEncKey& privateMetaKey
 ) {
@@ -87,12 +87,8 @@ std::tuple<Group, core::DataIntegrityObject, core::DataIntegrityObject> GroupDat
     }
     // The public plane opens without a key — nothing in it is encrypted — so a caller who cannot reach the
     // private plane's key still gets `publicMeta` back, alongside the non-zero status that says so.
-    auto publicPlane = _groupEncryptor.extractPublicMeta(
-        dynamic::EncryptedGroupPublicMetaV5::fromJSON(groupInfo.publicMeta.data)
-    );
-    auto privatePlane = _groupEncryptor.decryptPrivateMeta(
-        dynamic::EncryptedGroupPrivateMetaV5::fromJSON(groupInfo.privateMeta.data), privateMetaKey.key
-    );
+    auto publicPlane = openPublicPlane(groupInfo);
+    auto privatePlane = openPrivatePlane(groupInfo, privateMetaKey.key);
     // Either plane failing marks the whole Group unverified; the plane that did open still returns its buffer.
     const auto error = core::toPublicError(publicPlane.error ? publicPlane.error : privatePlane.error);
     return {
@@ -100,8 +96,36 @@ std::tuple<Group, core::DataIntegrityObject, core::DataIntegrityObject> GroupDat
             groupInfo, publicPlane.publicMeta, privatePlane.privateMeta, error,
             core::ModuleDataSchema::Version::VERSION_5
         ),
-        publicPlane.dio, privatePlane.dio
+        publicPlane, privatePlane
     };
+}
+
+// A served entry that is not an envelope of this plane opens as a plane with an error and no meta block.
+DecryptedGroupPublicMetaV5 GroupDataSchemaMapper::openPublicPlane(const server::GroupInfo& groupInfo) {
+    try {
+        return _groupEncryptor.extractPublicMeta(
+            dynamic::EncryptedGroupPublicMetaV5::fromJSON(groupInfo.publicMeta.data)
+        );
+    } catch (...) {
+        DecryptedGroupPublicMetaV5 plane;
+        plane.error = core::asError(GroupMembershipMismatchException());
+        return plane;
+    }
+}
+
+DecryptedGroupPrivateMetaV5 GroupDataSchemaMapper::openPrivatePlane(
+    const server::GroupInfo& groupInfo,
+    const std::string& key
+) {
+    try {
+        return _groupEncryptor.decryptPrivateMeta(
+            dynamic::EncryptedGroupPrivateMetaV5::fromJSON(groupInfo.privateMeta.data), key
+        );
+    } catch (...) {
+        DecryptedGroupPrivateMetaV5 plane;
+        plane.error = core::asError(GroupMembershipMismatchException());
+        return plane;
+    }
 }
 
 // Checked here rather than in `assertDataIntegrity` because it needs the epoch's content key. A missing key
@@ -119,20 +143,10 @@ void GroupDataSchemaMapper::assertRosterIsAttested(
         throw GroupMembershipMismatchException();
     }
     auto encData = dynamic::EncryptedGroupRosterV5::fromJSON(groupInfo.data.back().data);
-    // Authentic by the DIO's field checksum, which `assertDataIntegrity` already verified against a signed DIO —
-    // so the envelope is stripped, not re-verified.
-    core::Buffer membershipRaw;
-    try {
-        membershipRaw = _dataEncryptor.decodeAndVerify(
-            encData.membership, privmx::crypto::PublicKeyCache::getInstance()->fromBase58DER(encData.authorPubKey)
-        );
-    } catch (const core::Exception& e) { throw GroupMembershipMismatchException(e); } catch (...) {
-        throw GroupMembershipMismatchException();
-    }
     dynamic::MembershipBlock membership;
     try {
         membership = dynamic::MembershipBlock::fromJSON(
-            privmx::utils::Utils::parseJsonObject(membershipRaw.stdString())
+            privmx::utils::Utils::parseJsonObject(privmx::utils::Base64::toString(encData.membership))
         );
     } catch (const core::Exception& e) { throw GroupMembershipMismatchException(e); } catch (...) {
         throw GroupMembershipMismatchException();
@@ -169,103 +183,69 @@ bool GroupDataSchemaMapper::sameEntry(const server::GroupMetaEntry& now, const s
         privmx::utils::Utils::stringifyVar(now.data) == privmx::utils::Utils::stringifyVar(then.data);
 }
 
-// `keyVersion` may legitimately lag the group's current epoch, but never lead it. What keeps the other plane
-// from being served here is the domain-separated tag, plus a parse that refuses an envelope with no `publicMeta`.
 void GroupDataSchemaMapper::assertPublicMetaIsAttested(
     const server::GroupInfo& groupInfo,
     const core::DecryptedEncKeyV2& publicMetaKey,
     const std::optional<PriorRole>& prior
 ) {
-    assertWrittenByMember(
-        true, groupInfo, groupInfo.publicMeta, prior.has_value() ? &prior->publicMeta : nullptr, publicMetaKey, prior
-    );
-    dynamic::EncryptedGroupPublicMetaV5 encData;
+    std::optional<dynamic::MetaBlock> meta;
     try {
-        encData = dynamic::EncryptedGroupPublicMetaV5::fromJSON(groupInfo.publicMeta.data);
-    } catch (const core::Exception& e) { throw GroupMembershipMismatchException(e); } catch (...) {
-        throw GroupMembershipMismatchException();
-    }
-    core::Buffer metaRaw;
-    try {
-        metaRaw = _dataEncryptor.decodeAndVerify(
-            encData.meta, privmx::crypto::PublicKeyCache::getInstance()->fromBase58DER(encData.authorPubKey)
-        );
-    } catch (const core::Exception& e) { throw GroupMembershipMismatchException(e); } catch (...) {
-        throw GroupMembershipMismatchException();
-    }
-    dynamic::MetaBlock meta;
-    try {
-        meta = dynamic::MetaBlock::fromJSON(privmx::utils::Utils::parseJsonObject(metaRaw.stdString()));
-    } catch (const core::Exception& e) { throw GroupMembershipMismatchException(e); } catch (...) {
-        throw GroupMembershipMismatchException();
-    }
-    if (meta.keyId != groupInfo.publicMeta.keyId ||
-        meta.keyVersion != groupInfo.publicMeta.keyVersion ||
-        meta.keyVersion > groupInfo.keyVersion) {
-        throw GroupMembershipMismatchException();
-    }
-    const std::string expected = publicMetaTag(
-        publicMetaKey.key, groupInfo.publicMeta.keyVersion, groupInfo.publicMeta.version
-    );
-    if (expected != meta.metaTag) {
-        throw GroupMembershipMismatchException();
-    }
-    // Without this a bridge could serve a stale entry under a rising counter — a content downgrade the monotone
-    // pin cannot see, because the counter it checks keeps going up.
-    if (meta.metaVersion != groupInfo.publicMetaVersion) {
-        throw GroupMembershipMismatchException();
-    }
-    // A member removed since may have written this, and still holds its key: nothing inside epoch N orders
-    // "written during N" against "written after N ended". Until `carryMetadataForward` runs it reads as unattested.
+        auto encData = dynamic::EncryptedGroupPublicMetaV5::fromJSON(groupInfo.publicMeta.data);
+        _groupEncryptor.getPublicMetaDIOAndAssertIntegrity(encData);
+        meta = _groupEncryptor.decodeMetaBlock(encData.meta);
+    } catch (...) {}
+    assertMetaIsAttested(true, groupInfo, publicMetaKey, prior, meta);
 }
 
-// The private plane's counterpart, against its own entry, its own tag domain and its own counter. The epoch
-// caveat documented at the end of `assertPublicMetaIsAttested` applies here unchanged.
+// The private plane's counterpart, against its own entry, its own tag domain and its own counter. Only the DIO
+// and the meta block are read: whether `privateMeta` itself decrypts is the read's status, not the attestation's.
 void GroupDataSchemaMapper::assertPrivateMetaIsAttested(
     const server::GroupInfo& groupInfo,
     const core::DecryptedEncKeyV2& privateMetaKey,
     const std::optional<PriorRole>& prior
 ) {
-    assertWrittenByMember(
-        false, groupInfo, groupInfo.privateMeta, prior.has_value() ? &prior->privateMeta : nullptr, privateMetaKey,
-        prior
-    );
-    dynamic::EncryptedGroupPrivateMetaV5 encData;
+    std::optional<dynamic::MetaBlock> meta;
     try {
-        encData = dynamic::EncryptedGroupPrivateMetaV5::fromJSON(groupInfo.privateMeta.data);
-    } catch (const core::Exception& e) { throw GroupMembershipMismatchException(e); } catch (...) {
+        auto encData = dynamic::EncryptedGroupPrivateMetaV5::fromJSON(groupInfo.privateMeta.data);
+        _groupEncryptor.getPrivateMetaDIOAndAssertIntegrity(encData);
+        meta = _groupEncryptor.decodeMetaBlock(encData.meta);
+    } catch (...) {}
+    assertMetaIsAttested(false, groupInfo, privateMetaKey, prior, meta);
+}
+
+// `keyVersion` may legitimately lag the group's current epoch, but never lead it. What keeps one plane's entry
+// from being served as the other's is the domain-separated tag, plus the DIO, which carries no checksum for the
+// other plane's content field and so does not verify there.
+void GroupDataSchemaMapper::assertMetaIsAttested(
+    bool publicPlane,
+    const server::GroupInfo& groupInfo,
+    const core::DecryptedEncKeyV2& key,
+    const std::optional<PriorRole>& prior,
+    const std::optional<dynamic::MetaBlock>& meta
+) {
+    const server::GroupMetaEntry& entry = publicPlane ? groupInfo.publicMeta : groupInfo.privateMeta;
+    const server::GroupMetaEntry* readBefore = prior.has_value() ?
+        (publicPlane ? &prior->publicMeta : &prior->privateMeta) :
+        nullptr;
+    assertWrittenByMember(publicPlane, groupInfo, entry, readBefore, key, prior);
+    if (!meta.has_value() ||
+        meta->keyId != entry.keyId ||
+        meta->keyVersion != entry.keyVersion ||
+        meta->keyVersion > groupInfo.keyVersion) {
         throw GroupMembershipMismatchException();
     }
-    core::Buffer metaRaw;
-    try {
-        metaRaw = _dataEncryptor.decodeAndVerify(
-            encData.meta, privmx::crypto::PublicKeyCache::getInstance()->fromBase58DER(encData.authorPubKey)
-        );
-    } catch (const core::Exception& e) { throw GroupMembershipMismatchException(e); } catch (...) {
-        throw GroupMembershipMismatchException();
-    }
-    dynamic::MetaBlock meta;
-    try {
-        meta = dynamic::MetaBlock::fromJSON(privmx::utils::Utils::parseJsonObject(metaRaw.stdString()));
-    } catch (const core::Exception& e) { throw GroupMembershipMismatchException(e); } catch (...) {
-        throw GroupMembershipMismatchException();
-    }
-    if (meta.keyId != groupInfo.privateMeta.keyId ||
-        meta.keyVersion != groupInfo.privateMeta.keyVersion ||
-        meta.keyVersion > groupInfo.keyVersion) {
-        throw GroupMembershipMismatchException();
-    }
-    const std::string expected = privateMetaTag(
-        privateMetaKey.key, groupInfo.privateMeta.keyVersion, groupInfo.privateMeta.version
-    );
-    if (expected != meta.metaTag) {
+    const std::string expected = publicPlane ? publicMetaTag(key.key, entry.keyVersion, entry.version) :
+                                               privateMetaTag(key.key, entry.keyVersion, entry.version);
+    if (expected != meta->metaTag) {
         throw GroupMembershipMismatchException();
     }
     // Without this a bridge could serve a stale entry under a rising counter — a content downgrade the monotone
     // pin cannot see, because the counter it checks keeps going up.
-    if (meta.metaVersion != groupInfo.privateMetaVersion) {
+    if (meta->metaVersion != (publicPlane ? groupInfo.publicMetaVersion : groupInfo.privateMetaVersion)) {
         throw GroupMembershipMismatchException();
     }
+    // A member removed since may have written this, and still holds its key: nothing inside epoch N orders
+    // "written during N" against "written after N ended". Until `carryMetadataForward` runs it reads as unattested.
 }
 
 dynamic::MembershipBlock GroupDataSchemaMapper::buildMembershipBlock(
@@ -589,17 +569,16 @@ std::vector<Group> GroupDataSchemaMapper::validateDecryptAndConvertGroups(
                 continue;
             }
             assertRosterIsAttested(g, *rosterKey);
-            assertPublicMetaIsAttested(g, *publicMetaKey, prior);
-            assertPrivateMetaIsAttested(g, *privateMetaKey, prior);
-
-            auto [lib, publicDio, privateDio] = decryptMetaPlanes(g, *privateMetaKey);
+            auto [lib, publicPlane, privatePlane] = decryptMetaPlanes(g, *privateMetaKey);
+            assertMetaIsAttested(true, g, *publicMetaKey, prior, publicPlane.meta);
+            assertMetaIsAttested(false, g, *privateMetaKey, prior, privatePlane.meta);
             result[i] = lib;
-            publicMetaDios[i] = publicDio;
-            privateMetaDios[i] = privateDio;
+            publicMetaDios[i] = publicPlane.dio;
+            privateMetaDios[i] = privatePlane.dio;
             // Each plane's DIO answers for whoever wrote that plane, so the roster's author is the head
             // entry's, not the document's `lastModifier`, which moves on any write.
-            if (publicDio.creatorUserId != g.publicMeta.author ||
-                privateDio.creatorUserId != g.privateMeta.author ||
+            if (publicPlane.dio.creatorUserId != g.publicMeta.author ||
+                privatePlane.dio.creatorUserId != g.privateMeta.author ||
                 rosterDios[i].creatorUserId != g.history.back().author) {
                 result[i] = toError(g, core::toPublicError(GroupDataIntegrityException()));
                 continue;
@@ -680,26 +659,9 @@ core::ModuleInternalMetaV5 GroupDataSchemaMapper::decryptInternalMeta(
     try {
         // The roster envelope: it is the only plane that carries `internalMeta`, and the only one every caller
         // of this hands over — a metadata entry has no module identity of its own to read.
-        auto encData = dynamic::EncryptedGroupInternalMetaViewV5::fromJSON(data);
-        if (encData.version != core::ModuleDataSchema::Version::VERSION_5)
-            return {};
-        // The signed DIO, not just a signature over the field: this yields the container's `secret`, which
-        // must stay tied to the identity, context and resource the DIO commits to.
-        auto dio = _DIOEncryptor.decodeAndVerify(encData.dio);
-        if (dio.creatorPubKey != encData.authorPubKey ||
-            dio.fieldChecksums.at("internalMeta") != privmx::crypto::Crypto::sha256(encData.internalMeta)) {
-            return {};
-        }
-        auto raw = _dataEncryptor.decodeAndDecryptAndVerify(
-            encData.internalMeta, privmx::crypto::PublicKeyCache::getInstance()->fromBase58DER(encData.authorPubKey),
-            encKey.key
+        return _groupEncryptor.decryptInternalMeta(
+            dynamic::EncryptedGroupInternalMetaViewV5::fromJSON(data), encKey.key
         );
-        auto parsed = core::dynamic::ModuleInternalMetaV5::fromJSON(
-            privmx::utils::Utils::parseJsonObject(raw.stdString())
-        );
-        return core::ModuleInternalMetaV5{
-            .secret = parsed.secret, .resourceId = parsed.resourceId, .randomId = parsed.randomId
-        };
     } catch (...) { return {}; }
 }
 

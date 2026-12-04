@@ -12,6 +12,8 @@ limitations under the License.
 #ifndef _PRIVMXLIB_CRYPTO_PRIVATEKEY_HPP_
 #define _PRIVMXLIB_CRYPTO_PRIVATEKEY_HPP_
 
+#include <atomic>
+#include <cstdint>
 #include <string>
 
 #include <privmx/crypto/ecc/ECC.hpp>
@@ -19,6 +21,13 @@ limitations under the License.
 
 namespace privmx {
 namespace crypto {
+
+// ECDSA signatures made and verified, counted only in builds with tests (`PRIVMX_SIGNATURE_COUNTERS`, set with
+// `PRIVMX_ENABLE_TESTS`); elsewhere both stay 0. For tests that pin how many signatures an operation costs.
+struct SignatureCounters {
+    static std::atomic<std::uint64_t> signs;
+    static std::atomic<std::uint64_t> verifies;
+};
 
 class PrivateKey
 {
