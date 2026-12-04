@@ -188,3 +188,86 @@ TEST(KeyContinuityVerifier, OnlyTheUsersSeenForTheFirstTimeAreListedOncePerCall)
     EXPECT_TRUE(ask(verifier, "carol", "K2"));
     EXPECT_TRUE(asked.empty()) << "nobody left to list";
 }
+
+// The pins kept between sessions (ConnectionImpl seals `save` into the PinStore and hands it to `load`).
+
+TEST(KeyContinuityVerifier, SECURITY_APinnedKeySurvivesIntoANewVerifier) {
+    KeyContinuityVerifier first(nullptr, listed());
+    ASSERT_TRUE(ask(first, "bob", "K1"));
+    const std::string body = first.save();
+
+    // The next session: the Bridge now lists another key for bob.
+    directory["ctx"]["bob"] = "SWAPPED";
+    KeyContinuityVerifier next(nullptr, listed());
+    next.load(body);
+    EXPECT_FALSE(ask(next, "bob", "SWAPPED")) << "a swap between sessions is a swap, not a first use";
+    EXPECT_TRUE(ask(next, "bob", "K1"));
+    directory["ctx"]["bob"] = "K1";
+}
+
+TEST(KeyContinuityVerifier, AnAcceptedChangeSurvivesIntoANewVerifier) {
+    KeyContinuityVerifier first(nullptr, listed());
+    ASSERT_TRUE(ask(first, "bob", "K1"));
+    first.accept("ctx", "bob", "K1", "K2");
+    KeyContinuityVerifier next(nullptr, listed());
+    next.load(first.save());
+    EXPECT_TRUE(ask(next, "bob", "K2", FAR_FUTURE));
+    EXPECT_TRUE(ask(next, "bob", "K1", 1)) << "the old key still vouches for what it signed before the change";
+    EXPECT_FALSE(ask(next, "bob", "K1", FAR_FUTURE));
+}
+
+TEST(KeyContinuityVerifier, SECURITY_JoiningTwoFirstUsesKeepsTheStoredOne) {
+    // Two sessions on one device pinned bob before either saved, and the Bridge answered them differently.
+    KeyContinuityVerifier stored(nullptr, listed());
+    ASSERT_TRUE(ask(stored, "bob", "K1"));
+    directory["ctx"]["bob"] = "OTHER";
+    KeyContinuityVerifier mine(nullptr, listed());
+    ASSERT_TRUE(ask(mine, "bob", "OTHER"));
+    directory["ctx"]["bob"] = "K1";
+
+    KeyContinuityVerifier joined(nullptr, listed());
+    joined.load(KeyContinuityVerifier::join(stored.save(), mine.save()));
+    EXPECT_TRUE(ask(joined, "bob", "K1"));
+    EXPECT_FALSE(ask(joined, "bob", "OTHER")) << "the later first use needs an accepted change like any new key";
+
+    // `load` into a verifier that pinned differently keeps the stored key, too.
+    mine.load(stored.save());
+    EXPECT_TRUE(ask(mine, "bob", "K1"));
+    EXPECT_FALSE(ask(mine, "bob", "OTHER"));
+}
+
+TEST(KeyContinuityVerifier, SECURITY_ARetirementOnEitherSideStaysRetired) {
+    KeyContinuityVerifier stored(nullptr, listed());
+    ASSERT_TRUE(ask(stored, "bob", "K1"));
+    KeyContinuityVerifier mine(nullptr, listed());
+    mine.load(stored.save());
+    mine.accept("ctx", "bob", "K1", "K2");
+
+    // The store still has K1 as bob's current key; joining keeps the change made since.
+    KeyContinuityVerifier joined(nullptr, listed());
+    joined.load(KeyContinuityVerifier::join(stored.save(), mine.save()));
+    EXPECT_TRUE(ask(joined, "bob", "K2", FAR_FUTURE));
+    EXPECT_FALSE(ask(joined, "bob", "K1", FAR_FUTURE));
+}
+
+TEST(KeyContinuityVerifier, EveryNewPinAndAcceptedChangeIsReported) {
+    KeyContinuityVerifier verifier(nullptr, listed());
+    int changes = 0;
+    verifier.onChange([&] { ++changes; });
+    ASSERT_TRUE(ask(verifier, "bob", "K1"));
+    EXPECT_EQ(changes, 1);
+    ASSERT_TRUE(ask(verifier, "bob", "K1"));
+    ASSERT_FALSE(ask(verifier, "bob", "K2"));
+    EXPECT_EQ(changes, 1) << "a key already pinned, or refused, changes nothing to save";
+    verifier.accept("ctx", "bob", "K1", "K2");
+    EXPECT_EQ(changes, 2);
+    // A failing save never fails the verification.
+    verifier.onChange([] { throw std::runtime_error("the store is full"); });
+    EXPECT_TRUE(ask(verifier, "dave", "D2"));
+}
+
+TEST(KeyContinuityVerifier, AMalformedBodyIsRefused) {
+    KeyContinuityVerifier verifier(nullptr, listed());
+    EXPECT_THROW(verifier.load("xx"), std::out_of_range);
+    EXPECT_THROW(verifier.load(KeyContinuityVerifier::join(std::nullopt, "") + "trailing"), std::out_of_range);
+}

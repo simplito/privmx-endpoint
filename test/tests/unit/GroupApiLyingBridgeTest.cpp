@@ -4651,6 +4651,120 @@ TEST_F(GroupApiLyingBridge, SECURITY_AMemberCannotSignAsAnotherMember) {
     EXPECT_THROW(client("bob").decrypt(groupId, NOWHERE, forged, ANY), EnvelopeUnverifiedAuthorException);
 }
 
+TEST_F(GroupApiLyingBridge, SECURITY_KeyContinuityKeepsItsPinsAcrossSessionsInThePinStore) {
+    // Bob reads alice once with key continuity on. In his next session PrivMX Bridge lists carol's key as alice's and
+    // carol signs as alice: the key pinned in the store refuses it, where a new session used to trust first use.
+    quiet = true;
+    store = std::make_shared<MemoryPinStore>();
+    const std::string groupId = createGroup({"alice", "bob", "carol"});
+    client("bob");
+    clients["bob"]->connectionImpl->useKeyContinuity();
+    const Envelope real = client("alice").encrypt(groupId, NOWHERE, core::Buffer::from("hi"), {});
+    ASSERT_NO_THROW(client("bob").decrypt(groupId, NOWHERE, real, from("alice")));
+    EXPECT_FALSE(store->keyWith("key-pins/", bridge.users.at("bob").getPublicKey().toBase58DER()).empty());
+    clients.erase("bob");
+
+    const core::DecryptedEncKeyV2 key = GroupApiImplTestAccess::currentEncKey(client("carol"), groupId);
+    const Envelope forged = GroupEnvelopeEncryptor().packMemberEnvelope(
+        groupId, key.id, core::Buffer::from("approved"), bridge.users.at("carol"), key.key,
+        EnvelopeSeal{.binding = {}, .keyVersion = 1, .encryptedAt = 1, .authorUserId = "alice"}
+    );
+    bridge.listedKeys.emplace("alice", bridge.users.at("carol"));
+
+    client("bob");
+    clients["bob"]->connectionImpl->useKeyContinuity();
+    EXPECT_THROW(client("bob").decrypt(groupId, NOWHERE, forged, from("alice")), EnvelopeUnverifiedAuthorException);
+    EXPECT_NO_THROW(client("bob").decrypt(groupId, NOWHERE, real, from("alice")));
+}
+
+TEST_F(GroupApiLyingBridge, SECURITY_KeyPinsThatDoNotOpenAreNotIgnored) {
+    // Whoever can write the store must not be able to turn continuity back into first use by corrupting the slot.
+    quiet = true;
+    store = std::make_shared<MemoryPinStore>();
+    const std::string groupId = createGroup({"alice", "bob"});
+    client("bob");
+    clients["bob"]->connectionImpl->useKeyContinuity();
+    const Envelope real = client("alice").encrypt(groupId, NOWHERE, core::Buffer::from("hi"), {});
+    ASSERT_NO_THROW(client("bob").decrypt(groupId, NOWHERE, real, from("alice")));
+    clients.erase("bob");
+    const std::string slot = store->keyWith("key-pins/", bridge.users.at("bob").getPublicKey().toBase58DER());
+    ASSERT_FALSE(slot.empty());
+    std::string blob = store->get(slot);
+    blob.back() = static_cast<char>(blob.back() ^ 1);
+    store->put(slot, blob);
+
+    client("bob");
+    EXPECT_THROW(clients["bob"]->connectionImpl->useKeyContinuity(), core::LocalStateIntegrityException);
+}
+
+TEST_F(GroupApiLyingBridge, SECURITY_AKeyPinSlotThatStoppedOpeningIsNotOverwritten) {
+    // The slot is corrupted after this session read it. Saving the next pin must leave it alone (and report it),
+    // not replace it with this session's view.
+    quiet = true;
+    store = std::make_shared<MemoryPinStore>();
+    const std::string groupId = createGroup({"alice", "bob", "carol"});
+    client("bob");
+    clients["bob"]->connectionImpl->useKeyContinuity();
+    const Envelope fromAlice = client("alice").encrypt(groupId, NOWHERE, core::Buffer::from("a"), {});
+    ASSERT_NO_THROW(client("bob").decrypt(groupId, NOWHERE, fromAlice, from("alice")));
+    const std::string slot = store->keyWith("key-pins/", bridge.users.at("bob").getPublicKey().toBase58DER());
+    std::string corrupted = store->get(slot);
+    corrupted.back() = static_cast<char>(corrupted.back() ^ 1);
+    store->put(slot, corrupted);
+
+    const Envelope fromCarol = client("carol").encrypt(groupId, NOWHERE, core::Buffer::from("c"), {});
+    EXPECT_NO_THROW(client("bob").decrypt(groupId, NOWHERE, fromCarol, from("carol"))) << "a failed save fails no read";
+    EXPECT_EQ(store->get(slot), corrupted);
+}
+
+TEST_F(GroupApiLyingBridge, SECURITY_APinStoreWhoseKeyPinsDoNotOpenIsNotTaken) {
+    quiet = true;
+    store = std::make_shared<MemoryPinStore>();
+    const std::string groupId = createGroup({"alice", "bob"});
+    client("bob");
+    clients["bob"]->connectionImpl->useKeyContinuity();
+    const Envelope real = client("alice").encrypt(groupId, NOWHERE, core::Buffer::from("hi"), {});
+    ASSERT_NO_THROW(client("bob").decrypt(groupId, NOWHERE, real, from("alice")));
+    const std::string slot = store->keyWith("key-pins/", bridge.users.at("bob").getPublicKey().toBase58DER());
+    std::string blob = store->get(slot);
+    blob.back() = static_cast<char>(blob.back() ^ 1);
+    store->put(slot, blob);
+
+    // Continuity on first, the store set after it: the store is refused, not half-taken.
+    auto connection = std::make_shared<core::ConnectionImpl>();
+    connection->connectOver(new Gateway(bridge, "bob", bridge.users.at("bob")), bridge.users.at("bob"), bridgeIdentity);
+    connection->useKeyContinuity();
+    EXPECT_THROW(connection->setPinStore(store), core::LocalStateIntegrityException);
+    EXPECT_EQ(connection->getPinStore(), nullptr);
+}
+
+TEST_F(GroupApiLyingBridge, SECURITY_KeyPinsMoveToTheNewIdentityWithItsPreviousKey) {
+    // Bob pinned alice under his old identity key. After his key changes, a session that adopts the old key keeps
+    // alice's key: a Bridge that now lists carol's key as alice's is refused.
+    quiet = true;
+    store = std::make_shared<MemoryPinStore>();
+    const std::string groupId = createGroup({"alice", "bob"});
+    client("bob");
+    clients["bob"]->connectionImpl->useKeyContinuity();
+    const Envelope real = client("alice").encrypt(groupId, NOWHERE, core::Buffer::from("hi"), {});
+    ASSERT_NO_THROW(client("bob").decrypt(groupId, NOWHERE, real, from("alice")));
+    const std::string alicePub = bridge.users.at("alice").getPublicKey().toBase58DER();
+    clients.erase("bob");
+
+    const PrivateKey previous = bridge.users.at("bob");
+    bridge.changeUserKey("bob", PrivateKey::generateRandom());
+    bridge.listedKeys.emplace("alice", bridge.users.at("carol"));
+    clientAdopting("bob", previous);
+    clients["bob"]->connectionImpl->useKeyContinuity();
+
+    const auto verifier = clients["bob"]->connectionImpl->getUserVerifier();
+    const std::string carolPub = bridge.users.at("carol").getPublicKey().toBase58DER();
+    EXPECT_THROW(verifier->assertKeysVerified(CONTEXT, {{.userId = "alice", .pubKey = carolPub}}), core::Exception);
+    EXPECT_NO_THROW(verifier->assertKeysVerified(CONTEXT, {{.userId = "alice", .pubKey = alicePub}}));
+    EXPECT_FALSE(store->keyWith("key-pins/", bridge.users.at("bob").getPublicKey().toBase58DER()).empty())
+        << "saved under the new identity too";
+}
+
 TEST_F(GroupApiLyingBridge, SECURITY_TheEpochInTheHeaderIsTheEpochOfTheKey) {
     // What a keyless server gates writes on is the epoch in the plain header. A member who labels an envelope
     // with another epoch than its key's gets it past that gate; every reader has to refuse it.

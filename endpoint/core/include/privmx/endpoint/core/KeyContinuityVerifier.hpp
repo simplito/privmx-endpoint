@@ -16,6 +16,7 @@ limitations under the License.
 #include <functional>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -34,8 +35,8 @@ namespace core {
 // verified, so anyone in the Context could otherwise sign as "ceo" and have their key pinned as ceo's.
 // It proves nothing about the first key beyond the Bridge's word: an application that can ask its own server or a
 // PKI should set a UserVerifierInterface that does.
-// ponytail: kept in memory for the connection's lifetime, so every new connection trusts first use again; seal the
-// map into the PinStore next to the group pins when that matters.
+// The pins live in memory, and in the connection's PinStore when it has one (ConnectionImpl seals them next to the
+// group pins), so a new connection keeps knowing every key it pinned instead of trusting first use again.
 class KeyContinuityVerifier : public virtual UserVerifierInterface {
 public:
     // userId -> public key (Base58DER) the Bridge lists in a Context, for the users asked about (one not listed
@@ -65,12 +66,30 @@ public:
         const std::string& newPubKey
     );
 
+    // The pins as one body to seal, in the layout `load` reads. The own keys are not in it: the connection knows them.
+    std::string save();
+    // Takes in pins kept by an earlier connection. A user pinned there keeps that key; a key retired on either side
+    // stays retired. Throws std::out_of_range on a malformed body.
+    void load(const std::string& body);
+    // Two bodies joined as `load` joins one into memory: where both pinned a first key, `stored` wins.
+    static std::string join(const std::optional<std::string>& stored, const std::string& mine);
+    // Called after a key was pinned or a change accepted, outside the verifier's lock. An exception from it is
+    // logged, never passed to the caller of `verify` or `accept`.
+    void onChange(std::function<void()> callback);
+
 private:
     static constexpr std::int64_t CURRENT = -1;
     struct Known {
         std::string pubKey;
         std::int64_t validUntil; // CURRENT, or the time its replacement was accepted (ms)
     };
+    using Pins = std::map<std::pair<std::string, std::string>, std::vector<Known>>; // (contextId, userId)
+    static Pins parse(const std::string& body);
+    static std::string write(const Pins& pins);
+    // `base` with `other` folded in: retirements on either side kept, `base`'s current key kept over `other`'s.
+    static Pins combine(Pins base, const Pins& other);
+    void changed();
+    std::function<void()> _onChange; // under _mutex
 
     bool isPinned(const std::string& contextId, const std::string& userId);
 

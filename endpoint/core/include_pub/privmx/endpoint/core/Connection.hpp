@@ -145,10 +145,14 @@ public:
      * first contact) or roll it back to an older saved one (it can never plant a state). Ignored on a `connectPublic`
      * connection. See PinStoreInterface for the atomicity and threading contract.
      *
-     * A slot that does not load (the store throws) or fails its integrity check is logged as a warning and ignored:
-     * that GroupApi starts as a first contact for every group, as without a store, and the next save overwrites the
-     * slot. Nothing is thrown, so a corrupted store never locks the app out of its groups.
+     * A slot of group pins that does not load (the store throws) or fails its integrity check is logged as a warning
+     * and ignored: that GroupApi starts as a first contact for every group, as without a store, and the next save
+     * overwrites the slot, so a corrupted store never locks the app out of its groups. The key pins of key continuity
+     * are never ignored, since that would turn continuity back into first use: with useKeyContinuity on, a store whose
+     * key pins fail their integrity check is not taken.
      * @param store an implementation of the PinStoreInterface, or nullptr to keep state in memory only
+     * @throws LocalStateIntegrityException when key continuity is on and the store's key pins fail their integrity
+     * check. The app may deliberately delete that slot and call again, accepting first use for every user.
      */
     void setPinStore(std::shared_ptr<PinStoreInterface> store);
 
@@ -196,14 +200,17 @@ public:
      * server or PKI of its own to ask; one that has such a service should implement UserVerifierInterface instead,
      * which also covers the first key.
      *
-     * Not the default, and not free of consequences. What it knows lives in this connection's memory, so every new
-     * connection trusts first use again and has to be told again of every change it must accept. And a user whose key
+     * Not the default, and not free of consequences. What it knows lives in this connection's memory, and in its
+     * PinStore when it has one (setPinStore): without a store every new connection trusts first use again and has to
+     * be told again of every change it must accept. And a user whose key
      * changed is refused wherever both keys appear: in a Group's history after a leaf renewal, or on an item one user
      * wrote and another edited (the item is checked as its author's id with the editor's key). A user removed from
      * the Context is refused on first use, so a Group whose statements they signed (its latest committer, say) is
-     * unreadable on every new connection. On a `connectPublic` connection, or for a user without permission to list
+     * unreadable on every connection that has not pinned them yet. On a `connectPublic` connection, or for a user without permission to list
      * the Context's users, the Bridge lists nobody and only the connection's own user is accepted. Call it right after
      * `connect`, before creating any module API.
+     * @throws LocalStateIntegrityException when the PinStore's key pins fail their integrity check; the connection is
+     * left as it was
      */
     void useKeyContinuity();
 
@@ -212,7 +219,8 @@ public:
      * For a connection that keeps to key continuity (useKeyContinuity).
      *
      * After this call `newPubKey` is the user's key; `previousPubKey` stays good for what is dated before this call,
-     * and for nothing dated later. The knowledge lives in this connection's memory.
+     * and for nothing dated later. The knowledge lives in this connection's memory, and in its PinStore when it has
+     * one.
      *
      * A GroupApi envelope is checked as of now, not as of the date it claims (that date is the signer's word, and a
      * stolen retired key could backdate it): an envelope signed with `previousPubKey` is refused once this call
