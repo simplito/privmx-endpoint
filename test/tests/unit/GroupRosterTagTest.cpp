@@ -69,6 +69,9 @@ class GroupRosterTag : public testing::Test {
 protected:
     PrivateKey author = PrivateKey::generateRandom();
     std::string encKey = privmx::crypto::Crypto::randomBytes(32);
+    // What `serve` puts in each metadata plane.
+    std::string publicMetaContent = "pub";
+    std::string privateMetaContent = "priv";
 
     // The epoch's key as its entry opened: wrapped by `wrappedBy`, who opened the epoch.
     core::DecryptedEncKeyV2 key(const std::string& material, const std::string& wrappedBy = "alice") {
@@ -146,7 +149,7 @@ protected:
         group.data.push_back(entry);
 
         GroupPublicMetaToEncryptV5 publicMetaToEncrypt{
-            .publicMeta = core::Buffer::from(std::string("pub")),
+            .publicMeta = core::Buffer::from(publicMetaContent),
             .dio = dioFor(group, "alice", "rnd2"),
             .meta =
                 dynamic::MetaBlock{
@@ -166,7 +169,7 @@ protected:
         };
 
         GroupPrivateMetaToEncryptV5 privateMetaToEncrypt{
-            .privateMeta = core::Buffer::from(std::string("priv")),
+            .privateMeta = core::Buffer::from(privateMetaContent),
             .dio = dioFor(group, "alice", "rnd3"),
             .meta =
                 dynamic::MetaBlock{
@@ -383,6 +386,21 @@ TEST_F(GroupRosterTag, AnHonestMetadataEntryVerifies) {
     GroupDataSchemaMapper verifier(PrivateKey::generateRandom(), core::Connection());
     EXPECT_NO_THROW(verifier.assertPublicMetaIsAttested(group, key(encKey)));
     EXPECT_NO_THROW(verifier.assertPrivateMetaIsAttested(group, key(encKey)));
+}
+
+// A Group created with no metadata: the public plane's field is then an empty string, which its DIO checksums.
+TEST_F(GroupRosterTag, EmptyMetadataVerifies) {
+    publicMetaContent = "";
+    privateMetaContent = "";
+    auto group = serve({"bob", "carol"}, {"alice"}, 4, 2, encKey);
+    GroupDataSchemaMapper verifier(PrivateKey::generateRandom(), core::Connection());
+    EXPECT_NO_THROW(verifier.assertPublicMetaIsAttested(group, key(encKey)));
+    EXPECT_NO_THROW(verifier.assertPrivateMetaIsAttested(group, key(encKey)));
+    const auto opened = GroupDataEncryptorV5().extractPublicMeta(
+        dynamic::EncryptedGroupPublicMetaV5::fromJSON(group.publicMeta.data)
+    );
+    EXPECT_EQ(opened.error, nullptr);
+    EXPECT_EQ(opened.publicMeta.size(), 0);
 }
 
 TEST_F(GroupRosterTag, AMetadataEntryAtAnOlderEpochVerifies) {
