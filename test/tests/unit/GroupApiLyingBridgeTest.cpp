@@ -168,6 +168,8 @@ struct Bridge {
         [](std::uint64_t, std::uint64_t, server::GroupGetTreeCommitsResult&) {};
     // Edits what `groupList` serves.
     std::function<void(server::GroupSummary&)> onList = [](server::GroupSummary&) {};
+    // Runs as `groupGetPublicKey` refuses a caller outside a members-only group; throws to pick the refusal.
+    std::function<void()> onPublicRead = [] {};
     // Edits what `groupGetKeyArchive` serves for an ask.
     std::function<void(const server::GroupGetKeyArchiveModel&, server::GroupGetKeyArchiveResult&)> onArchive =
         [](const server::GroupGetKeyArchiveModel&, server::GroupGetKeyArchiveResult&) {};
@@ -551,6 +553,7 @@ struct Bridge {
             // to the Context.
             const server::GroupInfo info = serve(tree.state.leafAssignment.at(0).value_or(caller), false);
             if (!visibleToContext && !TreeCommits::onRoster(info.users, info.managers, caller)) {
+                onPublicRead();
                 bridgeError<srv::AccessDeniedException>();
             }
             server::GroupPublicInfo pub;
@@ -578,6 +581,10 @@ struct Bridge {
         }
         if (group == "groupList") {
             const server::GroupInfo info = serve(tree.state.leafAssignment.at(0).value_or(caller), false);
+            // A members-only group is not listed to somebody outside it, as the Bridge lists none.
+            if (!visibleToContext && !TreeCommits::onRoster(info.users, info.managers, caller)) {
+                return server::GroupListResult{.groups = {}, .count = 0}.toJSON();
+            }
             server::GroupSummary summary;
             summary.id = info.id;
             summary.groupPubKey = info.groupPubKey;
@@ -4810,6 +4817,7 @@ TEST_F(GroupApiLyingBridge, SECURITY_ARemovedMembersWritingIsNotShownAsAMembers)
 TEST_F(GroupApiLyingBridge, SECURITY_EachReadingCallTakesOneKindOfEnvelope) {
     quiet = true;
     const std::string groupId = createGroup({"alice", "bob"});
+    bridge.visibleToContext = true; // carol writes to it from outside
     const std::string groupPubKey = client("alice").getGroup(groupId).groupPubKey;
     const Envelope member = client("alice").encrypt(groupId, message("m1"), core::Buffer::from("x"), {});
     const Envelope outsider =
@@ -4835,6 +4843,7 @@ TEST_F(GroupApiLyingBridge, SECURITY_EachReadingCallTakesOneKindOfEnvelope) {
 TEST_F(GroupApiLyingBridge, AnOutsiderWritesSignedAndCannotReadBack) {
     quiet = true;
     const std::string groupId = createGroup({"alice", "bob"});
+    bridge.visibleToContext = true; // carol writes to it from outside
     const Envelope sealed =
         client("carol").encryptAsOutsider(CONTEXT, groupId, message("lab1"), core::Buffer::from("result"), {});
 
@@ -4858,6 +4867,30 @@ TEST_F(GroupApiLyingBridge, AnOutsiderWritesSignedAndCannotReadBack) {
     EXPECT_TRUE(header.isSigned);
     EXPECT_TRUE(header.hasLocation);
     EXPECT_EQ(header.authorUserId, "carol");
+}
+
+TEST_F(GroupApiLyingBridge, AGroupTheCallerCannotSeeIsReportedAsTheBridgeRefusedIt) {
+    quiet = true;
+    // A members-only group carol is not in: the Bridge lists none and refuses the public read. That refusal is
+    // what the caller is told, never "this group has no verifiable key".
+    const std::string groupId = createGroup({"alice", "bob"});
+    ASSERT_FALSE(bridge.visibleToContext);
+    bridge.onPublicRead = [] { bridgeError<srv::GroupDoesNotExistException>(); };
+    EXPECT_THROW(client("carol").getGroupPublicKey(CONTEXT, groupId), srv::GroupDoesNotExistException);
+    EXPECT_THROW(
+        client("carol").encryptAsOutsider(CONTEXT, groupId, message("lab1"), core::Buffer::from("result"), {}),
+        srv::GroupDoesNotExistException
+    );
+    EXPECT_THROW(
+        client("carol").beginFileEncryptionAsOutsider(CONTEXT, groupId, message("lab1"), {}),
+        srv::GroupDoesNotExistException
+    );
+    // Whatever the Bridge answered is what travels: an ACL refusal stays one.
+    bridge.onPublicRead = [] { bridgeError<srv::AccessDeniedException>(); };
+    EXPECT_THROW(client("carol").getGroupPublicKey(CONTEXT, groupId), srv::AccessDeniedException);
+    // And a group it does show still answers.
+    bridge.visibleToContext = true;
+    EXPECT_EQ(client("carol").getGroupPublicKey(CONTEXT, groupId).keyVersion, 1);
 }
 
 TEST_F(GroupApiLyingBridge, AnEnvelopeSharedWithAUserOpensForThatUserOnly) {
@@ -5267,6 +5300,7 @@ TEST_F(GroupFiles, ARangeIsReadWithoutTheRest) {
 
 TEST_F(GroupFiles, AnAnonymousFileHasNoSenderAndAnOutsidersHasOne) {
     const std::string groupId = createGroup({"alice", "bob"});
+    bridge.visibleToContext = true; // carol writes to it from outside
     GroupApiImpl& dave = client("carol"); // a user of the context, not of the group
     GroupApiImpl& bob = client("bob");
     const std::string groupPubKey = bob.getGroupPublicKey(CONTEXT, groupId).pubKey;
