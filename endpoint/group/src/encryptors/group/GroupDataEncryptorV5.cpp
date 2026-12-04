@@ -192,9 +192,9 @@ core::DataIntegrityObject GroupDataEncryptorV5::getPublicMetaDIOAndAssertIntegri
     return dio;
 }
 
+// `publicMeta` is the bare encoding of its content, so an empty one is an empty string. The DIO checksums it.
 void GroupDataEncryptorV5::assertPublicMetaFormat(const dynamic::EncryptedGroupPublicMetaV5& encryptedData) {
     if (encryptedData.version != core::ModuleDataSchema::Version::VERSION_5 ||
-        encryptedData.publicMeta.empty() ||
         encryptedData.meta.empty() ||
         encryptedData.authorPubKey.empty() ||
         encryptedData.dio.empty()) {
