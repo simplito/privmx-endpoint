@@ -180,9 +180,11 @@ std::vector<GroupResult> GroupApiImpl::getGroups(const std::vector<std::string>&
 }
 
 GroupPublicKey GroupApiImpl::getGroupPublicKey(const std::string& contextId, const std::string& groupId) {
-    const auto epochs = fetchGroupEpochs(contextId, {groupId});
+    BridgeRefusals refusals;
+    const auto epochs = fetchGroupEpochs(contextId, {groupId}, refusals);
     const auto epoch = epochs.find(groupId);
     if (epoch == epochs.end()) {
+        rethrowRefusal(groupId, refusals);
         throw GroupDataIntegrityException("group " + groupId + " has no verifiable key");
     }
     // The creator, from a read held to the latest signed statement: the caller's own read when it verified, the
@@ -582,6 +584,32 @@ std::unordered_map<std::string, core::GroupEpochInfo> GroupApiImpl::fetchGroupEp
     const std::string& contextId,
     const std::vector<std::string>& groupIds
 ) {
+    BridgeRefusals refusals;
+    return fetchGroupEpochs(contextId, groupIds, refusals);
+}
+
+void GroupApiImpl::rethrowRefusal(const std::string& groupId, const BridgeRefusals& refusals) {
+    const auto refusal = refusals.find(groupId);
+    if (refusal != refusals.end()) {
+        std::rethrow_exception(refusal->second);
+    }
+}
+
+std::optional<privmx::endpoint::core::Exception> GroupApiImpl::refusalCause(
+    const std::string& groupId,
+    const BridgeRefusals& refusals
+) {
+    try {
+        rethrowRefusal(groupId, refusals);
+    } catch (const core::Exception& e) { return e; }
+    return std::nullopt;
+}
+
+std::unordered_map<std::string, core::GroupEpochInfo> GroupApiImpl::fetchGroupEpochs(
+    const std::string& contextId,
+    const std::vector<std::string>& groupIds,
+    BridgeRefusals& refusals
+) {
     const SaveDuePins saveAfter{*this};
     std::unordered_map<std::string, core::GroupEpochInfo> epochs;
     // A container key is about to be wrapped to these grant keys, so each comes off the group's latest statement.
@@ -607,6 +635,7 @@ std::unordered_map<std::string, core::GroupEpochInfo> GroupApiImpl::fetchGroupEp
                     .keyVersion = summary.keyVersion,
                     .groupPubKey = keytree::TreeVerifier::canonicalKey(summary.groupPubKey)
                 };
+                refusals.erase(summary.id);
                 continue;
             }
             // Limit: one `groupGet` per unpinned group, the whole tree for a caller without a seat; a statement-and-
@@ -627,6 +656,14 @@ std::unordered_map<std::string, core::GroupEpochInfo> GroupApiImpl::fetchGroupEp
             try {
                 server::GroupInfo asListed = listedFrom(_reader.readPublicKey(id));
                 read.push_back(std::move(asListed));
+            } catch (const core::Exception& e) {
+                // The Bridge saying outright that the caller may not see the group, or that there is none: kept
+                // as it came, so a caller reports it instead of "this group has no verifiable key".
+                if (e.getCode() == privmx::endpoint::server::GroupDoesNotExistException::FULL_CODE ||
+                    e.getCode() == privmx::endpoint::server::AccessDeniedException::FULL_CODE) {
+                    refusals[id] = std::current_exception();
+                }
+                LOG_WARN("[fetchGroupEpochs] group ", id, " serves no key to this caller: ", e.what())
             } catch (const std::exception& e) {
                 LOG_WARN("[fetchGroupEpochs] group ", id, " serves no key to this caller: ", e.what())
             }
@@ -650,6 +687,7 @@ std::unordered_map<std::string, core::GroupEpochInfo> GroupApiImpl::fetchGroupEp
             epochs[group.id] = core::GroupEpochInfo{
                 .keyVersion = group.keyVersion, .groupPubKey = keytree::TreeVerifier::canonicalKey(group.groupPubKey)
             };
+            refusals.erase(group.id);
         }
         return behind;
     };
@@ -1189,12 +1227,14 @@ std::vector<WireRecipient> GroupApiImpl::wireRecipients(
         }
     }
     // Each group's key is its current one, read and verified now: one from before a removal cannot be passed in.
+    BridgeRefusals refusals;
     const auto epochs = groupIds.empty() ? std::unordered_map<std::string, core::GroupEpochInfo>{} :
-                                           fetchGroupEpochs(contextId, groupIds);
+                                           fetchGroupEpochs(contextId, groupIds, refusals);
     for (const EnvelopeRecipient& recipient : alsoFor) {
         if (!recipient.groupId.empty()) {
             const auto epoch = epochs.find(recipient.groupId);
             if (epoch == epochs.end()) {
+                rethrowRefusal(recipient.groupId, refusals);
                 throw core::InvalidParamsException("recipient group " + recipient.groupId + " has no verifiable key");
             }
             recipients.push_back(
@@ -1366,9 +1406,11 @@ Envelope GroupApiImpl::sealAsOutsider(
     const std::vector<EnvelopeRecipient>& alsoFor
 ) {
     // The group's current key, off its latest verified statement: the same read a container's grant uses.
-    const auto epochs = fetchGroupEpochs(contextId, {groupId});
+    BridgeRefusals refusals;
+    const auto epochs = fetchGroupEpochs(contextId, {groupId}, refusals);
     const auto epoch = epochs.find(groupId);
     if (epoch == epochs.end()) {
+        rethrowRefusal(groupId, refusals);
         throw core::InvalidParamsException("group " + groupId + " has no verifiable key");
     }
     const EnvelopeSeal seal{
@@ -1598,7 +1640,9 @@ FileHandle GroupApiImpl::beginFileEncryptionAsOutsider(
     const EncryptOptions& options
 ) {
     const EnvelopeBinding binding = bindingOf(location, EnvelopeContent::File);
-    if (fetchGroupEpochs(contextId, {groupId}).count(groupId) == 0) {
+    BridgeRefusals refusals;
+    if (fetchGroupEpochs(contextId, {groupId}, refusals).count(groupId) == 0) {
+        rethrowRefusal(groupId, refusals);
         throw core::InvalidParamsException("group " + groupId + " has no verifiable key");
     }
     return beginFileWrite([this, contextId, groupId, binding, alsoFor = options.alsoFor](const core::Buffer& manifest) {
