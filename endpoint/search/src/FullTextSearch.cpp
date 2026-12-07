@@ -224,9 +224,10 @@ core::PagingList<Document> FullTextSearch::selectPage(
     int64_t total = countMatching(matchQuery, pagingQuery, cursorRow);
 
     std::string sql = std::string("SELECT rowid, name, content FROM pmx.documents") +
-                      (matchQuery.has_value() ? " WHERE documents MATCH ?" : "") +
-                      cursorClause(pagingQuery, matchQuery.has_value()) +
-                      orderClause(pagingQuery, matchQuery.has_value()) + " LIMIT ? OFFSET ?;";
+        (matchQuery.has_value() ? " WHERE documents MATCH ?" : "") +
+        cursorClause(pagingQuery, matchQuery.has_value()) +
+        orderClause(pagingQuery, matchQuery.has_value()) +
+        " LIMIT ? OFFSET ?;";
 
     sqlite3_stmt* stmt;
     if (sqlite3_prepare_v2(_db.get(), sql.c_str(), -1, &stmt, nullptr) != SQLITE_OK) {
@@ -335,8 +336,9 @@ int64_t FullTextSearch::countMatching(
     int64_t cursorRow
 ) {
     std::string sql = std::string("SELECT count(*) FROM pmx.documents") +
-                      (matchQuery.has_value() ? " WHERE documents MATCH ?" : "") +
-                      cursorClause(pagingQuery, matchQuery.has_value()) + ";";
+        (matchQuery.has_value() ? " WHERE documents MATCH ?" : "") +
+        cursorClause(pagingQuery, matchQuery.has_value()) +
+        ";";
 
     sqlite3_stmt* stmt;
     if (sqlite3_prepare_v2(_db.get(), sql.c_str(), -1, &stmt, nullptr) != SQLITE_OK) {

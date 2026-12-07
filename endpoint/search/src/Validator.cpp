@@ -58,8 +58,10 @@ void Validator::validateDocumentPagingQuery(
 // the same error to the caller, and each says which way it was malformed.
 void Validator::validateDocumentCursor(const std::string& lastId) {
     if (lastId.empty()) {
-        throw core::InvalidParamsException("field:pagingQuery PagingQuery.lastId | Invalid lastId, received an "
-                                           "empty string");
+        throw core::InvalidParamsException(
+            "field:pagingQuery PagingQuery.lastId | Invalid lastId, received an "
+            "empty string"
+        );
     }
     bool digitsOnly = std::all_of(lastId.begin(), lastId.end(), [](unsigned char character) {
         return std::isdigit(character) != 0;
@@ -73,7 +75,8 @@ void Validator::validateDocumentCursor(const std::string& lastId) {
         std::stoll(lastId);
     } catch (const std::out_of_range&) {
         throw core::InvalidParamsException(
-            "field:pagingQuery PagingQuery.lastId | Invalid lastId, too large for a document ID, received '" + lastId +
+            "field:pagingQuery PagingQuery.lastId | Invalid lastId, too large for a document ID, received '" +
+            lastId +
             "'"
         );
     }

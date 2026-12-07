@@ -106,14 +106,10 @@ void SearchApiImpl::discardPartialIndex(const std::string& indexId, const std::s
         if (!storeId.empty()) {
             _storeApi.getImpl()->deleteStore(storeId);
         }
-    } catch (...) {
-        LOG_ERROR("SearchApiImpl::discardPartialIndex - could not delete store ", storeId)
-    }
+    } catch (...) { LOG_ERROR("SearchApiImpl::discardPartialIndex - could not delete store ", storeId) }
     try {
         _kvdbApi.getImpl()->deleteKvdb(indexId);
-    } catch (...) {
-        LOG_ERROR("SearchApiImpl::discardPartialIndex - could not delete kvdb ", indexId)
-    }
+    } catch (...) { LOG_ERROR("SearchApiImpl::discardPartialIndex - could not delete kvdb ", indexId) }
 }
 
 void SearchApiImpl::updateSearchIndex(
