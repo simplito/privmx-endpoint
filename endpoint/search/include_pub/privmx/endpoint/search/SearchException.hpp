@@ -84,6 +84,7 @@ DECLARE_SCOPE_ENDPOINT_EXCEPTION(EndpointSearchException, "Unknown endpoint sear
     X(MalformedInternalFileIdException, "Malformed internal file Id", 0x0004)                                          \
     X(MalformedInternalFileException, "Malformed internal file", 0x0005)                                               \
     X(MalformedFileLockException, "Malformed file lock", 0x0006)                                                       \
+    X(LastIdWithRelevanceException, "lastId cannot be combined with sortBy 'relevance'", 0x0007)                       \
     X(DatabaseVFSRegisterException, "Can't register VFS", 0x0101)                                                      \
     X(DatabaseOpenException, "Can't open database", 0x0102)                                                            \
     X(DatabaseAttachException, "ATTACH failed", 0x0103)                                                                \

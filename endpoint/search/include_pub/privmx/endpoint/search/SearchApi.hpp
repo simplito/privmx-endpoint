@@ -42,11 +42,14 @@ class SearchApiImpl;
  * Because of that, createSearchIndex sets `item.update` and `item.delete` to "user" on both containers unless
  * the caller sets them itself. The Bridge's own default, "itemOwner&user,manager", names the creator of the
  * item - here the one member who happened to open the Index first - and would leave every other member able to
- * search the Index but not to write to it.
+ * search the Index but not to write to it. `item.delete` is part of that because SQLite writes through a
+ * journal/WAL file, itself a Store file, which it removes once the transaction closes.
  *
  * The consequence to weigh: under that default any member of the Index can change or remove any document,
  * whoever added it, and can in principle empty the Index. An Index that only its managers may write to needs
  * `item.update` and `item.delete` passed explicitly - "manager", or the Bridge's "itemOwner&user,manager".
+ * These defaults are set on the container, so they also override a stricter item policy set on the Context:
+ * an Index is exempt from a Context-wide tightening of Store and KVDB item policies unless it is passed one.
  */
 class SearchApi : public privmx::endpoint::core::BaseApiClass<SearchApiImpl> {
 public:
@@ -256,8 +259,9 @@ public:
     /**
      * Deletes a document by given document ID from the Search Index.
      *
-     * Removing a row rewrites the database file, so this is governed by the Index's `item.update` policy;
-     * `item.delete` covers the files the Index drops wholesale. Throws `AccessDeniedException` if not met.
+     * Removing a row rewrites the database file, so this is governed by the Index's `item.update` policy.
+     * `item.delete` is needed as well: SQLite writes through a journal/WAL file, itself a Store file, and
+     * removes it once the transaction closes. Throws `AccessDeniedException` if either policy is not met.
      *
      * @param indexHandle Handle of the Index to delete the document from
      * @param documentId ID of the document to delete
@@ -276,14 +280,35 @@ public:
     /**
      * Gets a list of documents (e.g., messages, threads, or custom documents) from a Search Index.
      *
+     * Documents come back ordered by `documentId`, ascending or descending as `pagingQuery.sortOrder` says.
+     * That is the only order available: `sortBy` may name `documentId` or be left unset, and nothing else.
+     * `queryAsJson` is not supported here and is ignored.
+     *
      * @param indexId Handle of the Index containing documents
-     * @param pagingQuery struct with list query parameters (can include search terms)
+     * @param pagingQuery struct with list query parameters. `lastId` is the ID of the document the page starts
+     * after, exclusive and read in `sortOrder`'s direction; `skip` still applies on top of it, dropping that
+     * many of the documents behind the cursor, and `totalAvailable` counts what is left after the cursor
+     * rather than the whole Index. A `lastId` that is not a document ID raises `InvalidParamsException`, the
+     * same as any other malformed paging field; one naming a document that is gone is not an error
      * @return struct containing a list of documents
      */
     core::PagingList<Document> listDocuments(const int64_t indexHandle, const core::PagingQuery& pagingQuery);
 
     /**
      * Searches for documents in the Index.
+     *
+     * Matches come back ordered by `documentId` by default, the same way listDocuments orders them and under
+     * the same `sortOrder`, `skip` and `lastId` rules. `queryAsJson` is not supported here either and is
+     * ignored; `searchQuery` is where a search is expressed.
+     *
+     * `sortBy` set to "relevance" orders them by how well they match instead, using fts5's BM25 score: a
+     * document scores higher for containing the searched terms more often and for being shorter. `sortOrder`
+     * reads as it would for any score, so "desc" puts the best match first and "asc" the worst. Relevance
+     * ranks one search's matches against each other and is not a number comparable across searches.
+     *
+     * A relevance order cannot be paged with `lastId`, which is a document ID and says nothing about where a
+     * document falls in that order; the two together raise `LastIdWithRelevanceException`. Page a relevance
+     * search with `skip` and `limit`.
      *
      * @param indexHandle Handle of the Index to search
      * @param searchQuery Search query
