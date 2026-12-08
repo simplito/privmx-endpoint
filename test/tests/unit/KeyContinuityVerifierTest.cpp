@@ -10,7 +10,9 @@ limitations under the License.
 */
 
 // The verifier of Connection::useKeyContinuity: the first key a user is seen with is theirs when the Bridge lists it
-// for them, and another is refused until the application accepts the change.
+// for them, and another is refused until the application accepts the change - which is held to the Bridge's listing
+// too, so the pair a forged author id puts in a failure's details cannot be handed to it to pin one member's key as
+// another member's.
 
 #include <gtest/gtest.h>
 
@@ -52,6 +54,20 @@ auto me() {
     return [](const std::string&) { return std::string("me"); };
 }
 
+// A key change as it really happens: the Bridge lists the user's new key, and the application accepts the change.
+// The listing is put back afterwards, so one test's change is not every later test's starting point.
+void change(KeyContinuityVerifier& verifier, const std::string& user, const std::string& from, const std::string& to) {
+    const std::string listedBefore = directory["ctx"][user];
+    directory["ctx"][user] = to;
+    try {
+        verifier.accept("ctx", user, from, to);
+    } catch (...) {
+        directory["ctx"][user] = listedBefore;
+        throw;
+    }
+    directory["ctx"][user] = listedBefore;
+}
+
 bool ask(KeyContinuityVerifier& verifier, const std::string& user, const std::string& key, std::int64_t date = 1) {
     return verifier.verify({VerificationRequest{
         .contextId = "ctx", .senderId = user, .senderPubKey = key, .date = date, .bridgeIdentity = std::nullopt
@@ -75,9 +91,9 @@ TEST(KeyContinuityVerifier, SECURITY_TheFirstKeyIsKeptAndAnotherIsRefused) {
 TEST(KeyContinuityVerifier, AnAcceptedChangeMovesTheUserToTheNewKey) {
     KeyContinuityVerifier verifier(nullptr, listed());
     ASSERT_TRUE(ask(verifier, "bob", "K1"));
-    verifier.accept("ctx", "bob", "K1", "K2");
-    EXPECT_TRUE(ask(verifier, "bob", "K2"));
-    EXPECT_TRUE(ask(verifier, "bob", "K2", FAR_FUTURE));
+    change(verifier, "bob", "K1", "B2");
+    EXPECT_TRUE(ask(verifier, "bob", "B2"));
+    EXPECT_TRUE(ask(verifier, "bob", "B2", FAR_FUTURE));
     // What the old key signed before stays the user's; nothing it signs from now on does.
     EXPECT_TRUE(ask(verifier, "bob", "K1", 1));
     EXPECT_FALSE(ask(verifier, "bob", "K1", FAR_FUTURE));
@@ -87,13 +103,40 @@ TEST(KeyContinuityVerifier, AnAcceptedChangeMovesTheUserToTheNewKey) {
 TEST(KeyContinuityVerifier, SECURITY_AChangeIsAcceptedOnlyFromTheKeyTheUserIsKnownBy) {
     KeyContinuityVerifier verifier(nullptr, listed());
     ASSERT_TRUE(ask(verifier, "bob", "K1"));
-    EXPECT_THROW(verifier.accept("ctx", "bob", "K9", "K2"), InvalidParamsException);
+    EXPECT_THROW(change(verifier, "bob", "K9", "B2"), InvalidParamsException);
     EXPECT_THROW(verifier.accept("ctx", "bob", "K1", "K1"), InvalidParamsException);
-    EXPECT_FALSE(ask(verifier, "bob", "K2")) << "a refused accept changes nothing";
-    // A user not seen yet: both keys are the application's word.
+    EXPECT_FALSE(ask(verifier, "bob", "B2")) << "a refused accept changes nothing";
+    // A user not seen yet: the previous key is the application's word, the new one the Bridge's.
     verifier.accept("ctx", "dave", "D1", "D2");
     EXPECT_TRUE(ask(verifier, "dave", "D2"));
     EXPECT_FALSE(ask(verifier, "dave", "D1", FAR_FUTURE));
+}
+
+TEST(KeyContinuityVerifier, SECURITY_AChangeToAKeyTheBridgeDoesNotListForTheUserIsRefused) {
+    // Eve signs an envelope naming "bob" as its author. The failure reports bob with eve's key, and an application
+    // that hands that pair straight to `accept` must not have eve's key pinned as bob's.
+    KeyContinuityVerifier verifier(nullptr, listed());
+    ASSERT_TRUE(ask(verifier, "bob", "K1"));
+    EXPECT_THROW(verifier.accept("ctx", "bob", "K1", "EVE"), InvalidParamsException);
+    EXPECT_FALSE(ask(verifier, "bob", "EVE"));
+    EXPECT_TRUE(ask(verifier, "bob", "K1")) << "the refusal retired nothing";
+    EXPECT_THROW(verifier.accept("ctx", "nobody", "N1", "N2"), InvalidParamsException) << "a user not listed";
+    KeyContinuityVerifier unlisted;
+    EXPECT_THROW(unlisted.accept("ctx", "bob", "K1", "B2"), InvalidParamsException) << "nothing to ask";
+}
+
+TEST(KeyContinuityVerifier, SECURITY_AChangeNamingAKeyPinnedToAnotherUserIsRefused) {
+    KeyContinuityVerifier verifier(nullptr, listed());
+    ASSERT_TRUE(ask(verifier, "bob", "K1"));
+    ASSERT_TRUE(ask(verifier, "eve", "EVE"));
+    // The Bridge lists eve's key for bob as well, after this client pinned it as eve's.
+    EXPECT_THROW(change(verifier, "bob", "K1", "EVE"), InvalidParamsException);
+    EXPECT_FALSE(ask(verifier, "bob", "EVE"));
+    // The same from the other end: dave is not pinned yet, so his previous key is the application's word alone, and
+    // retiring eve's key under him would read what she signed as his.
+    EXPECT_THROW(verifier.accept("ctx", "dave", "EVE", "D2"), InvalidParamsException);
+    EXPECT_FALSE(ask(verifier, "dave", "EVE", 1));
+    EXPECT_TRUE(ask(verifier, "eve", "EVE"));
 }
 
 TEST(KeyContinuityVerifier, TheConnectionsOwnKeysAreAcceptedForItsOwnUser) {
@@ -208,10 +251,10 @@ TEST(KeyContinuityVerifier, SECURITY_APinnedKeySurvivesIntoANewVerifier) {
 TEST(KeyContinuityVerifier, AnAcceptedChangeSurvivesIntoANewVerifier) {
     KeyContinuityVerifier first(nullptr, listed());
     ASSERT_TRUE(ask(first, "bob", "K1"));
-    first.accept("ctx", "bob", "K1", "K2");
+    change(first, "bob", "K1", "B2");
     KeyContinuityVerifier next(nullptr, listed());
     next.load(first.save());
-    EXPECT_TRUE(ask(next, "bob", "K2", FAR_FUTURE));
+    EXPECT_TRUE(ask(next, "bob", "B2", FAR_FUTURE));
     EXPECT_TRUE(ask(next, "bob", "K1", 1)) << "the old key still vouches for what it signed before the change";
     EXPECT_FALSE(ask(next, "bob", "K1", FAR_FUTURE));
 }
@@ -241,12 +284,12 @@ TEST(KeyContinuityVerifier, SECURITY_ARetirementOnEitherSideStaysRetired) {
     ASSERT_TRUE(ask(stored, "bob", "K1"));
     KeyContinuityVerifier mine(nullptr, listed());
     mine.load(stored.save());
-    mine.accept("ctx", "bob", "K1", "K2");
+    change(mine, "bob", "K1", "B2");
 
     // The store still has K1 as bob's current key; joining keeps the change made since.
     KeyContinuityVerifier joined(nullptr, listed());
     joined.load(KeyContinuityVerifier::join(stored.save(), mine.save()));
-    EXPECT_TRUE(ask(joined, "bob", "K2", FAR_FUTURE));
+    EXPECT_TRUE(ask(joined, "bob", "B2", FAR_FUTURE));
     EXPECT_FALSE(ask(joined, "bob", "K1", FAR_FUTURE));
 }
 
@@ -259,7 +302,9 @@ TEST(KeyContinuityVerifier, EveryNewPinAndAcceptedChangeIsReported) {
     ASSERT_TRUE(ask(verifier, "bob", "K1"));
     ASSERT_FALSE(ask(verifier, "bob", "K2"));
     EXPECT_EQ(changes, 1) << "a key already pinned, or refused, changes nothing to save";
-    verifier.accept("ctx", "bob", "K1", "K2");
+    EXPECT_THROW(verifier.accept("ctx", "bob", "K1", "K2"), InvalidParamsException);
+    EXPECT_EQ(changes, 1) << "a refused change has nothing to save either";
+    change(verifier, "bob", "K1", "B2");
     EXPECT_EQ(changes, 2);
     // A failing save never fails the verification.
     verifier.onChange([] { throw std::runtime_error("the store is full"); });

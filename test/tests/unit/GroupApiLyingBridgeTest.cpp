@@ -4679,6 +4679,57 @@ TEST_F(GroupApiLyingBridge, SECURITY_KeyContinuityKeepsItsPinsAcrossSessionsInTh
     EXPECT_NO_THROW(client("bob").decrypt(groupId, NOWHERE, real, from("alice")));
 }
 
+TEST_F(GroupApiLyingBridge, SECURITY_AcceptingAKeyChangeOffAFailuresDetailsPinsNothing) {
+    // Carol signs an envelope naming "alice" as its author. Bob's failure reports that pair - alice with carol's
+    // key - and an application that hands it straight to acceptKeyChange must not have carol pinned as alice.
+    quiet = true;
+    const std::string groupId = createGroup({"alice", "bob", "carol"});
+    client("bob");
+    clients["bob"]->connectionImpl->useKeyContinuity();
+    const Envelope real = client("alice").encrypt(groupId, NOWHERE, core::Buffer::from("hi"), {});
+    ASSERT_NO_THROW(client("bob").decrypt(groupId, NOWHERE, real, from("alice")));
+    const core::DecryptedEncKeyV2 key = GroupApiImplTestAccess::currentEncKey(client("carol"), groupId);
+    const Envelope forged = GroupEnvelopeEncryptor().packMemberEnvelope(
+        groupId, key.id, core::Buffer::from("approved"), bridge.users.at("carol"), key.key,
+        EnvelopeSeal{.binding = {}, .keyVersion = 1, .encryptedAt = 1, .authorUserId = "alice"}
+    );
+    const std::vector<privmx::endpoint::group::DecryptResult> results =
+        client("bob").decryptMany(groupId, {{.envelope = forged, .location = NOWHERE, .options = from("alice")}});
+    ASSERT_EQ(results.size(), 1u);
+    ASSERT_EQ(codeOf(results[0].error), static_cast<int64_t>(EnvelopeUnverifiedAuthorException::FULL_CODE));
+    EXPECT_EQ(results[0].details.userId, "alice") << "the author the envelope claims, not who signed it";
+
+    const std::string alicePub = bridge.users.at("alice").getPublicKey().toBase58DER();
+    EXPECT_THROW(
+        {
+            clients["bob"]->connectionImpl->acceptKeyChange(
+                CONTEXT, results[0].details.userId, alicePub, results[0].details.pubKey
+            );
+        },
+        core::InvalidParamsException
+    );
+    EXPECT_THROW(client("bob").decrypt(groupId, NOWHERE, forged, from("alice")), EnvelopeUnverifiedAuthorException);
+    EXPECT_NO_THROW(client("bob").decrypt(groupId, NOWHERE, real, from("alice"))) << "alice is still herself";
+}
+
+TEST_F(GroupApiLyingBridge, AKeyChangeTheBridgeListsIsAccepted) {
+    quiet = true;
+    const std::string groupId = createGroup({"alice", "bob"});
+    client("bob");
+    clients["bob"]->connectionImpl->useKeyContinuity();
+    const Envelope real = client("alice").encrypt(groupId, NOWHERE, core::Buffer::from("hi"), {});
+    ASSERT_NO_THROW(client("bob").decrypt(groupId, NOWHERE, real, from("alice")));
+
+    const std::string alicePub = bridge.users.at("alice").getPublicKey().toBase58DER();
+    const PrivateKey renewed = PrivateKey::generateRandom();
+    bridge.changeUserKey("alice", renewed);
+    const std::string renewedPub = renewed.getPublicKey().toBase58DER();
+    const auto verifier = clients["bob"]->connectionImpl->getUserVerifier();
+    EXPECT_THROW(verifier->assertKeysVerified(CONTEXT, {{.userId = "alice", .pubKey = renewedPub}}), core::Exception);
+    ASSERT_NO_THROW(clients["bob"]->connectionImpl->acceptKeyChange(CONTEXT, "alice", alicePub, renewedPub));
+    EXPECT_NO_THROW(verifier->assertKeysVerified(CONTEXT, {{.userId = "alice", .pubKey = renewedPub}}));
+}
+
 TEST_F(GroupApiLyingBridge, SECURITY_KeyPinsThatDoNotOpenAreNotIgnored) {
     // Whoever can write the store must not be able to turn continuity back into first use by corrupting the slot.
     quiet = true;

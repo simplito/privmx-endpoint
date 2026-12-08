@@ -29,10 +29,10 @@ namespace core {
 
 // The verifier Connection::useKeyContinuity sets: trust on first use, then continuity. The first key a user of a
 // Context is seen with is taken as theirs if the Bridge lists it for that user and it is not pinned to another;
-// any other key is refused until the application accepts the change (Connection::acceptKeyChange). A key replaced
-// that way stays good for what was dated before the change, and for nothing after.
-// SECURITY: the first key is never taken from the request alone — the request's key comes from what is being
-// verified, so anyone in the Context could otherwise sign as "ceo" and have their key pinned as ceo's.
+// any other key is refused until the application accepts the change (Connection::acceptKeyChange), which is held to
+// those same two conditions. A key replaced that way stays good for what was dated before the change, not after.
+// SECURITY: no key is pinned on the word of what is being verified — the request's key, and the pair an envelope's
+// failure reports, both come from the writer, so anyone in the Context could otherwise be pinned as "ceo".
 // It proves nothing about the first key beyond the Bridge's word: an application that can ask its own server or a
 // PKI should set a UserVerifierInterface that does.
 // The pins live in memory, and in the connection's PinStore when it has one (ConnectionImpl seals them next to the
@@ -57,8 +57,8 @@ public:
     // which stays good for what is dated up to now. Without this a user who changed key is refused their own work.
     void trustOwn(const std::string& pubKey, bool current);
 
-    // `newPubKey` becomes the user's key; `previousPubKey` stays good for what is dated up to now. Throws
-    // InvalidParamsException when `previousPubKey` is not the key this verifier knows the user by.
+    // `newPubKey` becomes the user's key, if the Bridge lists it for them and neither key is pinned to another user
+    // there; `previousPubKey` stays good for what is dated up to now. Throws InvalidParamsException otherwise.
     void accept(
         const std::string& contextId,
         const std::string& userId,
@@ -92,6 +92,9 @@ private:
     std::function<void()> _onChange; // under _mutex
 
     bool isPinned(const std::string& contextId, const std::string& userId);
+
+    // Not under _mutex: it asks the Bridge. False when there is no listing to ask, or it does not answer.
+    bool listsKeyFor(const std::string& contextId, const std::string& userId, const std::string& pubKey);
 
     // Under _mutex.
     bool pinnedToAnother(const std::string& contextId, const std::string& userId, const std::string& pubKey);

@@ -152,11 +152,8 @@ protected:
     std::map<std::string, std::string> registeredKeys;
     void registerContextUser(const std::string& userId, const std::string& pubKey, bool tellFixture = true) {
         const auto known = registeredKeys.find(userId);
-        if (tellFixture && connection && known != registeredKeys.end() && known->second != pubKey) {
-            try {
-                connection->acceptKeyChange(contextId(), userId, known->second, pubKey);
-            } catch (const core::Exception&) {} // key continuity not on, or a connection that never saw the user
-        }
+        const bool tell = tellFixture && connection && known != registeredKeys.end() && known->second != pubKey;
+        const std::string previous = known != registeredKeys.end() ? known->second : std::string();
         registeredKeys[userId] = pubKey;
         const std::string params = "{\"contextId\": \"" + contextId() + "\", \"userId\": \"" + userId +
             "\", \"userPubKey\": \"" + pubKey + "\"}";
@@ -168,6 +165,12 @@ protected:
             );
         });
         ASSERT_EQ(response.find("\"error\""), std::string::npos) << response;
+        // Told only once the Context lists the new key: `acceptKeyChange` holds the change to that listing.
+        if (tell) {
+            try {
+                connection->acceptKeyChange(contextId(), userId, previous, pubKey);
+            } catch (const core::Exception&) {} // key continuity not on, or a connection that never saw the user
+        }
     }
 
     // Runs `body(groupApi, threadApi)` on a brand-new session: a session open while the tree changed keeps the
