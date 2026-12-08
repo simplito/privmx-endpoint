@@ -4,6 +4,7 @@ build-emscripten/
 .VSCodeCounter/
 .idea/
 .clangd
+.cache
 doc/html
 doc/latex
 doc/xml
