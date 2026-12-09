@@ -1270,8 +1270,10 @@ TEST_F(TreeVerification, SECURITY_EpochOpenersComeOnlyOffTheChainThatEndsAtThePi
             lie(answer.commits);
             return answer;
         };
-        TreeVerifier fresh; // `own` answers from what it already checked
-        fresh.verify(bridge.serve(id(9), false), TreeVerifier::Scope::Path, environment());
+        // `own` answers from what it already checked, and so would a verifier whose first read replayed the chain
+        // for the creator: pinned off an own commit instead.
+        TreeVerifier fresh;
+        fresh.pinCommitted(GROUP_ID, "ctx", TreeCommits::fromWire(bridge.commits.back()), members());
         return refuses([&] { fresh.epochOpeners(GROUP_ID, "ctx", env); });
     };
     EXPECT_FALSE(refusedWith([](std::vector<server::GroupTreeCommit>&) {}));
@@ -1315,7 +1317,8 @@ TEST_F(TreeVerification, EpochOpenersFetchOnlyTheStatementsSinceTheLastAnswer) {
     remove(id(9), {id(6)});
     own.verify(bridge.serve(id(9), false), TreeVerifier::Scope::Path, environment());
     const auto openers = own.epochOpeners(GROUP_ID, "ctx", env);
-    EXPECT_EQ(fetched, (std::vector<std::pair<std::uint64_t, std::uint64_t>>{{0, 2}, {2, 3}}));
+    // The first read replayed the chain from genesis for the creator (not counted here): only {2, 3} is new.
+    EXPECT_EQ(fetched, (std::vector<std::pair<std::uint64_t, std::uint64_t>>{{2, 3}}));
     ASSERT_EQ(openers.size(), 3u);
     EXPECT_EQ(openers.at(3).committer, id(9));
 }
@@ -1435,7 +1438,8 @@ TEST_F(TreeVerification, SECURITY_AListedGroupContinuesThePinOfAClientThatVerifi
         statement.rosterHash = TreeCommits::rosterHash(all);
         TreeCommits::sign(statement, member(id(5)).priv);
         summary.treeCommit = TreeCommits::toWire(statement);
-        EXPECT_NO_THROW(TreeVerifier().verifyListed(summary, environment())) << "the trust-on-first-use case";
+        // A first contact replays the chain from genesis for the creator, which this statement does not extend.
+        EXPECT_THROW(TreeVerifier().verifyListed(summary, environment()), GroupDataIntegrityException);
         EXPECT_THROW(verifierOf(id(9)).verifyListed(summary, environment()), EndpointGroupException) << bump;
     }
 }
@@ -1761,6 +1765,25 @@ TEST_F(TreeVerification, SECURITY_TheServedCreatorIsTheGenesisCommitter) {
     TreeVerifier lied;
     lied.mergeStored(pins.tree);
     EXPECT_TRUE(refuses([&] { lied.epochOpeners(GROUP_ID, "ctx", environment()); }));
+}
+
+TEST_F(TreeVerification, SECURITY_AForeignGenesisUnderTheSameIdNamesNoCreator) {
+    // A genuine genesis of an earlier group under the same derived id (deleted, recreated by someone else), served
+    // beside this group's chain: it does not chain to the latest statement, so its committer is never taken.
+    create(40, 0);
+    remove(id(35), {id(5)});
+    const server::GroupInfo honest = bridge.serve(id(9), false);
+    CommitStatement foreign = TreeCommits::fromWire(bridge.commits.front());
+    foreign.committer = id(9);
+    foreign.committerSeat = seatOf(bridge.state, id(9)).value();
+    TreeCommits::sign(foreign, member(id(9)).priv);
+    bridge.commits.front() = TreeCommits::toWire(foreign);
+    server::GroupInfo served = honest;
+    served.creator = id(9);
+    EXPECT_TRUE(refuses([&] { TreeVerifier().verify(served, TreeVerifier::Scope::Path, environment()); }));
+    EXPECT_TRUE(refuses([&] { TreeVerifier().verifyListed(served, environment()); }));
+    EXPECT_TRUE(refuses([&] { TreeVerifier().verify(honest, TreeVerifier::Scope::Path, environment()); }))
+        << "the honest creator is not taken off a chain that does not verify either";
 }
 
 TEST_F(TreeVerification, SECURITY_ARemovalRelabelledAsSelfUpdateIsRefused) {

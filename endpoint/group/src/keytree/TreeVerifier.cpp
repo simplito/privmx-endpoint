@@ -67,19 +67,17 @@ std::string TreeVerifier::assertCreator(
         }
     }
     if (creator.empty()) {
-        // ponytail: one extra request per first contact; serve seq 1 beside the latest if listings feel it.
-        const server::GroupGetTreeCommitsResult answer = environment.commitsBetween(0, 1);
-        if (answer.commits.size() != 1) {
-            throw GroupDataIntegrityException("no genesis statement served");
+        // Taken only off a chain verified from seq 1 to `latest`: a genesis served on its own could be a genuine one
+        // of an earlier group under the same derived id. `latest` is verified by the caller, so at seq 1 it is the
+        // genesis itself.
+        // ponytail: O(chain length) once per group per device (memoized by `openersAt`); a genesis digest in every
+        // statement would make it one fetch.
+        creator = latest.seq == 1 ?
+            (latest.op == CommitOp::Create ? latest.committer : std::string()) :
+            openersAt(groupId, contextId, latest.seq, TreeCommits::digest(latest), environment).head.creator;
+        if (creator.empty()) {
+            throw GroupDataIntegrityException("a chain that does not start with the group's creation");
         }
-        const CommitStatement genesis = parse(answer.commits.front());
-        if (genesis.seq != 1 ||
-            genesis.op != CommitOp::Create ||
-            (latest.seq == 1 && TreeCommits::signedBytes(genesis) != TreeCommits::signedBytes(latest))) {
-            throw GroupDataIntegrityException("a genesis statement that is not this group's creation");
-        }
-        verifyStatements(groupId, contextId, {genesis}, environment);
-        creator = genesis.committer;
     }
     if (served != creator) {
         throw GroupDataIntegrityException("the served creator is not the committer of the group's genesis");

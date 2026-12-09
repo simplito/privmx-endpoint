@@ -252,9 +252,9 @@ private:
     // misbehaving bridge can push the dates the UserVerifier is asked at. Twice the bridge's own tolerance.
     static CommitStatement parseLatest(const server::GroupTreeCommit& wire);
 
-    // The group's creator: the pinned one, else the committer of the seq-1 statement, fetched and checked as
-    // genuine and as this group's creation (TOFU, like the rest of a first contact; a later replay from genesis
-    // holds the pin to it). Throws GroupDataIntegrityException when `served` is someone else.
+    // The group's creator: the pinned one, else the committer of the seq-1 statement of the chain verified from
+    // genesis to `latest` (never a genesis served on its own). Throws GroupDataIntegrityException when `served` is
+    // someone else.
     std::string assertCreator(
         const std::string& groupId,
         const std::string& contextId,
