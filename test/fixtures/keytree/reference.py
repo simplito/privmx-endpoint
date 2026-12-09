@@ -6,13 +6,14 @@ Both the Endpoint (C++) and the Bridge (TypeScript) read the vectors this writes
 source of the other's expectations. Change a layout here first, from the spec, then make both sides agree.
 
     H = sha256; u8/u32/u64 big-endian; lp(s) = u32(len) || s; a domain tag ends in NUL
-    PH = H("pmx-group-rules-v1\\0" || lp(creator) || lp(addMembers) || lp(removeMembers) || lp(replaceMemberKeys)
-           || lp(changeRoles) || lp(changeRules) || lp(changeVisibility) || lp(editPublicMeta)
-           || lp(editPrivateMeta))     the rules object holds exactly these eight, each "managers", "members" or "nobody"
-    SB = "pmx-tree-commit\\0" || lp(groupId) || u32(treeVersion) || u64(seq) || lp(prevDigest) || u8(op) || u64(date)
-         || u64(keyVersion) || lp(groupPubKey) || u64(rosterVersion) || RH || TH || PH || lp(committer)
+    RH = H("pmx-tree-roster\\0" || list(members))     the members whatever their role, sorted by UTF-8 bytes
+    SB = "pmx-tree-commit-v2\\0" || lp(groupId) || u32(treeVersion) || u64(seq) || lp(prevDigest) || u8(op) || u64(date)
+         || u64(keyVersion) || lp(groupPubKey) || u64(rosterVersion) || RH || TH || lp(committer)
          || lp(committerPubKey) || u32(committerSeat) || u32(#path) || (u32(v) || u32(gen) || lp(pk) || CH)*
-         || list(addedUsers) || list(addedManagers) || list(removed)        list(l) = u32(#l) || lp(x)*
+         || list(added) || list(removed)        list(l) = u32(#l) || lp(x)*
+
+    Roles and rules are not signed (v2): they grant no key, so they are the Bridge's state. A rules object still
+    holds exactly the eight rules, each "managers", "members" or "nobody"; `invalidRules` is what both sides refuse.
 
 Usage:
     reference.py                 write keytree-vectors.json next to this script
@@ -28,8 +29,8 @@ import sys
 
 # Every domain tag of the key tree, in one place. Later branches append theirs.
 TAGS = [
-    b"pmx-tree-commit\0",
-    b"pmx-group-rules-v1\0",
+    b"pmx-tree-commit-v2\0",
+    b"pmx-tree-roster\0",
     b"pmx-space-id\0",
     b"pmx-space-roster-v1\0",
     b"pmx-space-key\0",
@@ -37,9 +38,9 @@ TAGS = [
     b"pmx-space-via\0",
 ]
 
-OP_CODES = {"create": 1, "add": 2, "remove": 3, "selfUpdate": 4, "rotate": 5, "policy": 6, "roles": 7, "reseat": 8}
+# 6 and 7 were the v1 `policy` and `roles` ops; unused.
+OP_CODES = {"create": 1, "add": 2, "remove": 3, "selfUpdate": 4, "rotate": 5, "reseat": 8}
 
-WHO = ("managers", "members", "nobody")
 RULE_FIELDS = [
     "addMembers", "removeMembers", "replaceMemberKeys", "changeRoles", "changeRules", "changeVisibility",
     "editPublicMeta", "editPrivateMeta",
@@ -71,48 +72,30 @@ def tag(name):
     return t
 
 
-def rules_hash(rules, creator):
-    assert set(rules) == set(RULE_FIELDS), rules
-    pre = tag("pmx-group-rules-v1") + lp(creator)
-    for field in RULE_FIELDS:
-        assert rules[field] in WHO, (field, rules[field])
-        pre += lp(rules[field])
-    return hashlib.sha256(pre).hexdigest()
+def utf8_sorted(ids):
+    return sorted(set(ids), key=lambda x: x.encode("utf-8"))
+
+
+def roster_hash(members):
+    m = utf8_sorted(members)
+    return hashlib.sha256(tag("pmx-tree-roster") + u32(len(m)) + b"".join(lp(x) for x in m)).hexdigest()
 
 
 def signed_bytes(s):
-    b = tag("pmx-tree-commit")
+    b = tag("pmx-tree-commit-v2")
     b += lp(s["groupId"]) + u32(s["treeVersion"]) + u64(s["seq"]) + lp(bytes.fromhex(s["prevDigest"]))
     b += u8(OP_CODES[s["op"]]) + u64(s["date"]) + u64(s["keyVersion"]) + lp(s["groupPubKey"])
     b += u64(s["rosterVersion"]) + bytes.fromhex(s["rosterHash"]) + bytes.fromhex(s["treeHash"])
-    b += bytes.fromhex(s["policyHash"])
     b += lp(s["committer"]) + lp(s["committerPubKey"]) + u32(s["committerSeat"])
     b += u32(len(s["path"]))
     for e in s["path"]:
         b += u32(e["nodeIndex"]) + u32(e["generation"]) + lp(e["publicKey"]) + bytes.fromhex(e["subtreeHash"])
-    for name in ("addedUsers", "addedManagers", "removed"):
+    for name in ("added", "removed"):
         b += u32(len(s[name]))
         for x in s[name]:
             b += lp(x)
     return b
 
-
-EXPLICIT = dict(
-    ALL_MANAGERS, addMembers="members", removeMembers="nobody", replaceMemberKeys="members",
-    changeVisibility="nobody", editPublicMeta="members",
-)
-IMMUTABLE = dict(ALL_MANAGERS, addMembers="nobody", removeMembers="nobody", changeRoles="nobody", changeRules="nobody")
-
-# Shared with the Bridge's conformance tests.
-RULES = [
-    (dict(ALL_MANAGERS), "alice"),
-    (dict(ALL_MANAGERS), "bob"),
-    (dict(EXPLICIT), "alice"),
-    ({field: "members" for field in RULE_FIELDS}, "alice"),
-    (dict(ALL_MANAGERS, changeRoles="nobody", changeRules="nobody", changeVisibility="members", editPrivateMeta="members"),
-     "alice"),
-    (dict(IMMUTABLE), "alice"),
-]
 
 # Rules objects both sides refuse: a field missing, one unknown, a value outside the field's set, the old grammar.
 INVALID_RULES = [
@@ -128,27 +111,23 @@ INVALID_RULES = [
     {},
 ]
 
-# rosterHash({carol, alice}, {bob}) and the tiny tree of TreeCommitsTest.cpp (themselves vectors there).
+ROSTERS = [[], ["alice"], ["carol", "alice", "bob"], ["bob", "alice", "bob"], ["Zoe", "alice", "\u00e9mile", "\U0001f600x"]]
+
+# The tiny tree of TreeCommitsTest.cpp (its tree hash a vector there): alice removes bob, carol and alice stay.
 REMOVAL = {
     "groupId": "grp-1", "treeVersion": 2, "seq": 7, "prevDigest": "22" * 32, "op": "remove",
     "date": 1760000000000, "keyVersion": 4, "groupPubKey": "GPK", "rosterVersion": 9,
-    "rosterHash": "d42481d52a260799898e5b45a151ab0cfc6e8ebca9ecc8c87b3f87a7c6783a9d",
+    "rosterHash": roster_hash(["carol", "alice"]),
     "treeHash": "b4db5638b91886d6a97283612ab5a836890e362e279f43dc77f8e059dc17598d",
-    "policyHash": rules_hash(ALL_MANAGERS, "alice"),
     "committer": "alice", "committerPubKey": "APK", "committerSeat": 0,
     "path": [{"nodeIndex": 3, "generation": 2, "publicKey": "pk3", "subtreeHash": "11" * 32}],
-    "addedUsers": [], "addedManagers": [], "removed": ["bob"],
+    "added": [], "removed": ["bob"],
 }
 
-POLICY_CHANGE = dict(
-    REMOVAL, seq=8, prevDigest="33" * 32, op="policy", date=1760000000001, policyHash=rules_hash(EXPLICIT, "alice"),
-    path=[], removed=[], policy=dict(EXPLICIT),
-)
-
-# bob becomes a manager, carol a user: no node, no epoch, the roster version moves.
-ROLES = dict(
-    REMOVAL, seq=9, prevDigest="44" * 32, op="roles", date=1760000000002, rosterVersion=10,
-    path=[], removed=[], addedManagers=["bob"], addedUsers=["carol"],
+# dave and bob join (whatever their roles): no epoch, the roster version moves.
+ADDITION = dict(
+    REMOVAL, seq=8, prevDigest="33" * 32, op="add", date=1760000000001, rosterVersion=10,
+    rosterHash=roster_hash(["carol", "alice", "dave", "bob"]), added=utf8_sorted(["dave", "bob"]), removed=[],
 )
 
 # A removal's statement in every field but the op: `removed` names who was reseated.
@@ -274,10 +253,10 @@ SPACE_STATEMENTS, _, _ = space_chain()
 def vectors():
     return {
         "signedBytes": [
-            {"statement": s, "expectedHex": signed_bytes(s).hex()} for s in (REMOVAL, POLICY_CHANGE, ROLES, RESEAT)
+            {"statement": s, "expectedHex": signed_bytes(s).hex()} for s in (REMOVAL, ADDITION, RESEAT)
         ],
-        "policyHash": [
-            {"policy": p, "creator": c, "expectedHex": rules_hash(p, c)} for p, c in RULES
+        "rosterHash": [
+            {"members": m, "expectedHex": roster_hash(m)} for m in ROSTERS
         ],
         "invalidRules": INVALID_RULES,
         "spaceStatement": [
@@ -308,8 +287,9 @@ def self_test():
     for a in TAGS:
         for b in TAGS:
             assert a == b or not b.startswith(a), (a, b)
-    # The creator is signed, and the fields are positional.
-    hashes = [v["expectedHex"] for v in vectors()["policyHash"]]
+    # Order and repeats do not matter, membership does.
+    assert roster_hash(["carol", "alice", "bob"]) == roster_hash(["bob", "alice", "carol", "bob"])
+    hashes = [v["expectedHex"] for v in vectors()["rosterHash"]]
     assert len(set(hashes)) == len(hashes)
 
 

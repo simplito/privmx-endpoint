@@ -152,7 +152,6 @@ protected:
         next.seq = latest.seq + 1;
         next.prevDigest = group::keytree::TreeCommits::digest(latest);
         next.groupId = groupId;
-        next.policy.reset();
         next.groupPubKey = groupPubKey;
         group::keytree::TreeCommits::sign(next, connection->getImpl()->getUserPrivKey());
         return group::keytree::TreeCommits::toWire(next);
@@ -1196,7 +1195,7 @@ TEST_F(GroupKeyTreeTest, the_key_archive_window_also_windows_keyHistory) {
     EXPECT_EQ(epochsServed(1, 9), (std::vector<std::int64_t>{1, 2, 3})) << "only the epochs behind the current one";
 }
 
-// ── the signed group policy ──
+// ── the group rules, kept and enforced by the Bridge ──
 
 TEST_F(GroupKeyTreeTest, SECURITY_a_policy_change_is_a_signed_commit_every_member_follows) {
     // The manager lets every member remove members, change roles and write metadata; a plain member then removes
@@ -1239,17 +1238,16 @@ TEST_F(GroupKeyTreeTest, SECURITY_a_policy_change_is_a_signed_commit_every_membe
     const auto commits = group::ServerApi(connection->getImpl()->getGateway())
                              .groupGetTreeCommits({.groupId = groupId, .fromSeq = 0})
                              .commits;
-    ASSERT_EQ(commits.size(), 3u);
-    EXPECT_EQ(commits[1].op, "policy");
-    EXPECT_EQ(commits[2].op, "remove");
+    ASSERT_EQ(commits.size(), 2u) << "a rules change is no statement";
+    EXPECT_EQ(commits[1].op, "remove");
     third->disconnect();
     disconnect();
     connectAs(1);
 }
 
 TEST_F(GroupKeyTreeTest, a_user_cannot_remove_under_the_default_policy) {
-    // Only managers remove members or change the rules by default. The client refuses before signing, so nothing reaches the Bridge and the
-    // chain does not move. (The Bridge's own refusal of a hand-built statement is its test, not this one.)
+    // Only managers remove members or change the rules by default. Roles and rules are the Bridge's: it refuses,
+    // and the chain does not move.
     std::string groupId;
     ASSERT_NO_THROW({ groupId = createTreeGroup({user(1), user(2), user(3)}); });
     disconnect();
@@ -1260,10 +1258,9 @@ TEST_F(GroupKeyTreeTest, a_user_cannot_remove_under_the_default_policy) {
             .commits.size();
     };
     const std::size_t before = seq();
-    EXPECT_THROW({ groupApi->removeGroupMembers(groupId, {user(3).userId}); }, group::GroupUnauthorizedSignerException);
+    EXPECT_THROW({ groupApi->removeGroupMembers(groupId, {user(3).userId}); }, core::Exception);
     EXPECT_THROW(
-        { groupApi->updateGroupRules(groupId, group::GroupRulesUpdate{.addMembers = "members"}); },
-        group::GroupUnauthorizedSignerException
+        { groupApi->updateGroupRules(groupId, group::GroupRulesUpdate{.addMembers = "members"}); }, core::Exception
     );
     EXPECT_EQ(seq(), before);
     disconnect();

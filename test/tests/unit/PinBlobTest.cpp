@@ -38,15 +38,10 @@ Pin pinAt(std::uint64_t seq, const std::string& digest, std::uint64_t seenAt = 1
     pin.seq = seq;
     pin.digest = digest;
     pin.date = 1000 + seq;
-    pin.roster = TreeVerifier::Roster{.users = {"alice", "bob"}, .managers = {"carol"}, .hash = "RH" + digest};
+    pin.roster = TreeVerifier::Roster{.members = {"alice", "bob", "carol"}, .hash = "RH" + digest};
     pin.keyVersion = 2;
     pin.groupPubKey = "GPK";
     pin.rosterVersion = 3;
-    pin.rules = privmx::endpoint::group::keytree::GroupRules{.creator = "carol", .hash = "PH"};
-    // Every rule a value of its own, so a field read into another one shows.
-    for (std::size_t i = 0; i < TreeCommits::ruleFields().size(); ++i) {
-        TreeCommits::ruleOf(pin.rules, TreeCommits::ruleFields()[i]) = "r" + std::to_string(i);
-    }
     pin.treeHash = "TH" + digest;
     pin.contextId = "ctx";
     pin.generations = {{1, 4}, {3, 7}};
@@ -70,23 +65,15 @@ void expectSameRecord(const Pin& a, const Pin& b, bool full) {
     EXPECT_EQ(a.groupPubKey, b.groupPubKey);
     EXPECT_EQ(a.rosterVersion, b.rosterVersion);
     EXPECT_EQ(a.roster.hash, b.roster.hash);
-    EXPECT_EQ(a.rules.creator, b.rules.creator);
-    for (const std::string& field : TreeCommits::ruleFields()) {
-        auto left = a.rules;
-        auto right = b.rules;
-        EXPECT_EQ(TreeCommits::ruleOf(left, field), TreeCommits::ruleOf(right, field)) << field;
-    }
-    EXPECT_EQ(a.rules.hash, b.rules.hash);
     EXPECT_EQ(a.treeHash, b.treeHash);
     EXPECT_EQ(a.refusedSeq, b.refusedSeq);
     EXPECT_EQ(a.seenAt, b.seenAt);
     EXPECT_EQ(b.hasRoster, full);
     if (full) {
-        EXPECT_EQ(a.roster.users, b.roster.users);
-        EXPECT_EQ(a.roster.managers, b.roster.managers);
+        EXPECT_EQ(a.roster.members, b.roster.members);
         EXPECT_EQ(a.generations, b.generations);
     } else {
-        EXPECT_TRUE(b.roster.users.empty());
+        EXPECT_TRUE(b.roster.members.empty());
         EXPECT_TRUE(b.generations.empty());
     }
 }
@@ -109,8 +96,7 @@ TEST(PinBlob, RoundTripKeepsEveryField) {
     pins.tree["full"] = pinAt(9, "D9", 5);
     Pin compact = pinAt(4, "D4", 3);
     compact.hasRoster = false;
-    compact.roster.users.clear();
-    compact.roster.managers.clear();
+    compact.roster.members.clear();
     compact.generations.clear();
     pins.tree["compact"] = compact;
     Pin refused = pinAt(7, "D7", 2);
@@ -178,10 +164,10 @@ TEST(PinBlob, SECURITY_NoRecordIsDroppedByTheBudget) {
     pins.tree["G"] = pinAt(3, "DG", 1);
     Pin huge = pinAt(2, "DH", 100000);
     for (int i = 0; i < 70000; ++i) {
-        huge.roster.users.insert("user-" + std::to_string(i) + std::string(10, 'x'));
+        huge.roster.members.insert("user-" + std::to_string(i) + std::string(10, 'x'));
     }
     pins.tree["huge"] = huge;
-    for (int i = 0; i < 5000; ++i) {
+    for (int i = 0; i < 7000; ++i) {
         pins.tree["g" + std::to_string(i)] = pinAt(2, "D" + std::to_string(i), 10 + i);
     }
     const std::string body = PinBlob::encode(pins);
@@ -192,7 +178,7 @@ TEST(PinBlob, SECURITY_NoRecordIsDroppedByTheBudget) {
     EXPECT_EQ(back.tree.at("G").seq, 3u);
     EXPECT_EQ(back.tree.at("G").digest, "DG");
     EXPECT_FALSE(back.tree.at("huge").hasRoster) << "a roster above the budget is not kept";
-    EXPECT_TRUE(back.tree.at("g4999").hasRoster) << "the most recent rosters are";
+    EXPECT_TRUE(back.tree.at("g6999").hasRoster) << "the most recent rosters are";
     EXPECT_FALSE(back.tree.at("G").hasRoster) << "the oldest is the first to go compact";
 }
 
@@ -261,7 +247,7 @@ TEST(PinBlob, MergeTakesTheHigherGenerationsAndPlaneCounters) {
     // A compact record in memory keeps the slot's roster when both are one state.
     Pin compact = mine;
     compact.hasRoster = false;
-    compact.roster.users.clear();
+    compact.roster.members.clear();
     a.tree["g"] = compact;
     EXPECT_TRUE(PinBlob::mergeForSave(a, b).tree.at("g").hasRoster);
 }
@@ -295,7 +281,7 @@ TEST(PinBlob, EncodeTiming) {
     for (int g = 0; g < 3; ++g) {
         Pin pin = pinAt(3, "D" + std::to_string(g), g);
         for (int i = 0; i < 16384; ++i) {
-            pin.roster.users.insert("user-" + std::to_string(i));
+            pin.roster.members.insert("user-" + std::to_string(i));
         }
         large.tree["large-" + std::to_string(g)] = pin;
     }
@@ -311,7 +297,7 @@ TEST(PinBlob, SECURITY_AHintNeverWinsOverAVerifiedRecord) {
     full.digest = "d3";
     full.keyVersion = 2;
     full.groupPubKey = "key";
-    full.roster.users = {"alice"};
+    full.roster.members = {"alice"};
     full.hasRoster = true;
     Pin hint;
     hint.contextId = "ctx";

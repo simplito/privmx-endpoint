@@ -120,16 +120,11 @@ void CommitEngine::chainTo(keytree::CommitStatement& statement, const VerifiedGr
     // past its tolerance, so this never freezes; keep the max: the exception is equality, not "anything later".
     statement.date = std::max(statement.date, previous.date);
     // What every reader will check, checked before this member signs it: without it a mistaken app call by an
-    // honest member gives a malicious bridge a genuinely signed out-of-role statement to land.
-    const std::set<std::string> users(group->users.begin(), group->users.end());
-    const std::set<std::string> managers(group->managers.begin(), group->managers.end());
-    if (const auto problem = keytree::TreeCommits::deltasProblem(statement, users, managers)) {
+    // honest member gives a malicious bridge a genuinely signed statement that breaks the chain.
+    std::set<std::string> members(group->users.begin(), group->users.end());
+    members.insert(group->managers.begin(), group->managers.end());
+    if (const auto problem = keytree::TreeCommits::deltasProblem(statement, members)) {
         throw core::InvalidParamsException(problem.value());
-    }
-    if (!keytree::TreeCommits::permits(GroupDataSchemaMapper::rulesOf(group), statement, users, managers)) {
-        throw GroupUnauthorizedSignerException(
-            "the group's signed policy does not give this member the role this commit needs"
-        );
     }
 }
 

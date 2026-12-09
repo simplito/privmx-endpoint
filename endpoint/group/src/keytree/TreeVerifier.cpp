@@ -28,7 +28,6 @@ using namespace privmx::endpoint::group::keytree;
 namespace server = privmx::endpoint::group::server;
 using privmx::endpoint::group::GroupDataIntegrityException;
 using privmx::endpoint::group::GroupHistoryForkException;
-using privmx::endpoint::group::GroupUnauthorizedSignerException;
 
 CommitStatement TreeVerifier::parse(const server::GroupTreeCommit& wire) {
     try {
@@ -52,18 +51,17 @@ std::set<std::string> TreeVerifier::asSet(const std::vector<std::string>& values
     return std::set<std::string>(values.begin(), values.end());
 }
 
-GroupRules TreeVerifier::servedRules(const server::GroupInfo& group) {
-    try {
-        return TreeCommits::parseRules(group.policy, group.creator);
-    } catch (const std::exception&) { throw GroupDataIntegrityException("the served policy does not parse"); }
+std::vector<std::string> TreeVerifier::membersOf(const server::GroupInfo& group) {
+    std::vector<std::string> members = group.users;
+    members.insert(members.end(), group.managers.begin(), group.managers.end());
+    return members;
 }
 
 bool TreeVerifier::describes(const CommitStatement& latest, const server::GroupInfo& group) {
     return latest.keyVersion == static_cast<std::uint64_t>(group.keyVersion) &&
         latest.groupPubKey == group.groupPubKey &&
         latest.rosterVersion == static_cast<std::uint64_t>(group.rosterVersion) &&
-        latest.rosterHash == TreeCommits::rosterHash(group.users, group.managers) &&
-        latest.policyHash == servedRules(group).hash;
+        latest.rosterHash == TreeCommits::rosterHash(membersOf(group));
 }
 
 bool TreeVerifier::inItsContext(const server::GroupInfo& group) {
@@ -256,30 +254,22 @@ void TreeVerifier::followChain(
             throw GroupDataIntegrityException("a short commits answer, or more than was asked for");
         }
         if (head.seq == 0) {
-            // The genesis roster, unsigned beside the chain: seq 1's `rosterHash` binds it (`extend`).
-            head.roster = Roster{
-                .users = asSet(answer.genesisUsers.value_or(std::vector<std::string>())),
-                .managers = asSet(answer.genesisManagers.value_or(std::vector<std::string>()))
-            };
+            // The genesis members, unsigned beside the chain: seq 1's `rosterHash` binds them (`extend`). Served in
+            // their roles, which are not signed.
+            head.roster = Roster{.members = asSet(answer.genesisUsers.value_or(std::vector<std::string>()))};
+            for (const std::string& manager : answer.genesisManagers.value_or(std::vector<std::string>())) {
+                head.roster.members.insert(manager);
+            }
         }
-        bool unauthorized = false;
         for (const CommitStatement& statement : page) {
             // Each one extends the one before it: the bridge cannot fork or splice the chain.
             if (statement.seq != head.seq + 1 || statement.prevDigest != head.digest) {
                 throw GroupDataIntegrityException("a statement that does not extend the one before");
             }
             const bool checkHash = statement.seq == 1 || statement.seq == toSeq;
-            if (step(head, statement, TreeCommits::digest(statement), grantKeys, checkHash, true) ==
-                Step::Unauthorized) {
-                unauthorized = true;
-            }
+            step(head, statement, TreeCommits::digest(statement), grantKeys, checkHash, true);
         }
         verifyStatements(groupId, contextId, page, environment);
-        if (unauthorized) {
-            // Only now: a statement the bridge forged fails as integrity above, so the new kind names a genuinely
-            // signed out-of-role commit.
-            throw GroupUnauthorizedSignerException();
-        }
         for (const CommitStatement& statement : page) {
             each(statement);
         }
@@ -308,7 +298,7 @@ std::vector<CommitStatement> TreeVerifier::history(
     return statements;
 }
 
-TreeVerifier::Step TreeVerifier::step(
+void TreeVerifier::step(
     Head& head,
     const CommitStatement& statement,
     const std::string& digest,
@@ -316,18 +306,18 @@ TreeVerifier::Step TreeVerifier::step(
     bool checkHash,
     bool adjacent
 ) {
-    // The op's row of the effect table. Its role is chosen by the op, so the effects must be the op's too, or a
-    // removal relabelled as a self-update would need no role at all.
+    // The op's row of the effect table: the effects must be the op's, or a removal relabelled as a self-update would
+    // move no epoch.
     const CommitOp op = statement.op;
     const bool create = op == CommitOp::Create;
     if ((statement.seq == 1) != create || statement.date < head.date) {
         throw GroupDataIntegrityException("a statement out of order or dated back");
     }
-    if (const auto problem = TreeCommits::deltasProblem(statement, head.roster.users, head.roster.managers)) {
+    if (const auto problem = TreeCommits::deltasProblem(statement, head.roster.members)) {
         throw GroupDataIntegrityException(problem.value());
     }
     const bool newEpoch = create || op == CommitOp::Remove || op == CommitOp::Rotate || op == CommitOp::Reseat;
-    const bool rosterMoves = newEpoch || op == CommitOp::Add || op == CommitOp::Roles;
+    const bool rosterMoves = newEpoch || op == CommitOp::Add;
     if (create ? statement.keyVersion != 1 || statement.rosterVersion != 1 :
                  statement.keyVersion != head.keyVersion + (newEpoch ? 1 : 0) ||
                 statement.rosterVersion != head.rosterVersion + (rosterMoves ? 1 : 0)) {
@@ -340,36 +330,12 @@ TreeVerifier::Step TreeVerifier::step(
     if (!newEpoch && statement.groupPubKey != head.groupPubKey) {
         throw GroupDataIntegrityException("a grant key moved outside a new epoch");
     }
-    if ((op == CommitOp::Rotate || op == CommitOp::Policy || op == CommitOp::Roles) &&
-        (!statement.path.empty() || (adjacent && statement.treeHash != head.treeHash))) {
-        throw GroupDataIntegrityException("a rotation, policy or roles statement that moves the tree");
+    if (op == CommitOp::Rotate && (!statement.path.empty() || (adjacent && statement.treeHash != head.treeHash))) {
+        throw GroupDataIntegrityException("a rotation that moves the tree");
     }
-    // The policy: replayed from the create statement's, moved by a policy statement only.
-    std::optional<GroupRules> next;
-    if (create || op == CommitOp::Policy) {
-        if (!statement.policy.has_value()) {
-            throw GroupDataIntegrityException("a create or policy statement without its policy");
-        }
-        try {
-            next = TreeCommits::parseRules(statement.policy.value(), create ? statement.committer : head.rules.creator);
-        } catch (const std::invalid_argument& e) { throw GroupDataIntegrityException(e.what()); }
-        if (next->hash != statement.policyHash) {
-            throw GroupDataIntegrityException("a policy that does not hash to the policyHash signed");
-        }
-    } else if (statement.policyHash != head.rules.hash) {
-        throw GroupDataIntegrityException("a policyHash moved outside a policy statement");
-    }
-    // The role, under the rules and roster before the statement: a policy granting its own signer a role is judged
-    // under the rules it replaces.
-    const Step result = TreeCommits::permits(head.rules, statement, head.roster.users, head.roster.managers) ?
-        Step::Ok :
-        Step::Unauthorized;
     // Signed by somebody who was a member when it was made: a non-member's statement is the bridge's.
     if (!extend(head.roster, statement, checkHash)) {
         throw GroupDataIntegrityException("a statement by a non-member, or a roster other than the one signed");
-    }
-    if (next.has_value()) {
-        head.rules = std::move(next.value());
     }
     head.seq = statement.seq;
     head.digest = digest;
@@ -378,7 +344,6 @@ TreeVerifier::Step TreeVerifier::step(
     head.groupPubKey = statement.groupPubKey;
     head.rosterVersion = statement.rosterVersion;
     head.treeHash = statement.treeHash;
-    return result;
 }
 
 void TreeVerifier::verifyChain(
@@ -543,9 +508,7 @@ void TreeVerifier::verify(const server::GroupInfo& group, Scope scope, const Env
             }
         }
         // Everything passed; only now does this state become the reference for the next read.
-        if (storeIfPinned(
-                group.id, pin, group.contextId, latest, group.users, group.managers, servedRules(group), state.nodes
-            )) {
+        if (storeIfPinned(group.id, pin, group.contextId, latest, membersOf(group), state.nodes)) {
             return;
         }
     }
@@ -571,9 +534,7 @@ bool TreeVerifier::storeIfPinned(
     Pin& seen,
     const std::string& contextId,
     const CommitStatement& latest,
-    const std::vector<std::string>& users,
-    const std::vector<std::string>& managers,
-    const GroupRules& rules,
+    const std::vector<std::string>& members,
     const std::vector<TreeNodeState>& nodes
 ) {
     std::optional<bool> moved;
@@ -585,7 +546,7 @@ bool TreeVerifier::storeIfPinned(
             return false;
         }
         const Snapshot before = snapshotOf(stored);
-        storeLocked(stored, contextId, latest, users, managers, rules);
+        storeLocked(stored, contextId, latest, members);
         bool raised = false;
         for (const TreeNodeState& node : nodes) {
             raised = raiseGeneration(stored.generations, node.nodeIndex, node.generation) || raised;
@@ -603,7 +564,6 @@ TreeVerifier::Snapshot TreeVerifier::snapshotOf(const Pin& pin) {
         .digest = pin.digest,
         .keyVersion = pin.keyVersion,
         .rosterHash = pin.roster.hash,
-        .rulesHash = pin.rules.hash,
         .refusedSeq = pin.refusedSeq,
         .hasRoster = pin.hasRoster
     };
@@ -618,7 +578,6 @@ std::optional<bool> TreeVerifier::movedLocked(
     const bool major = before.contextId != after.contextId ||
         before.keyVersion != after.keyVersion ||
         before.rosterHash != after.roster.hash ||
-        before.rulesHash != after.rules.hash ||
         after.refusedSeq > before.refusedSeq;
     const bool minor = before.seq != after.seq ||
         before.digest != after.digest ||
@@ -662,9 +621,6 @@ TreeVerifier::Pin TreeVerifier::checkedHint(
     } catch (const GroupDataIntegrityException& e) {
         LOG_WARN("[pins] an adopted record is not on the served chain: ", e.what())
         throw GroupHistoryForkException();
-    } catch (const GroupUnauthorizedSignerException&) {
-        LOG_WARN("[pins] an adopted record is not on a chain its members could sign")
-        throw GroupHistoryForkException();
     }
     Pin checked;
     static_cast<Head&>(checked) = known.head;
@@ -700,19 +656,16 @@ void TreeVerifier::storeLocked(
     Pin& stored,
     const std::string& contextId,
     const CommitStatement& latest,
-    const std::vector<std::string>& users,
-    const std::vector<std::string>& managers,
-    const GroupRules& rules
+    const std::vector<std::string>& members
 ) {
     stored.contextId = contextId;
     stored.seq = latest.seq;
     stored.digest = TreeCommits::digest(latest);
     stored.date = latest.date;
-    stored.roster = Roster{.users = asSet(users), .managers = asSet(managers), .hash = latest.rosterHash};
+    stored.roster = Roster{.members = asSet(members), .hash = latest.rosterHash};
     stored.keyVersion = latest.keyVersion;
     stored.groupPubKey = latest.groupPubKey;
     stored.rosterVersion = latest.rosterVersion;
-    stored.rules = rules;
     stored.treeHash = latest.treeHash;
     stored.hasRoster = true;
     stored.seenAt = nowMs();
@@ -752,9 +705,7 @@ void TreeVerifier::verifyListed(const server::GroupInfo& summary, const Environm
         }
         // Pinned like a member's read, so the next listing cannot go back to a state from before a removal. No tree
         // was checked, so no generations: those stay whatever a member's read pinned.
-        if (storeIfPinned(
-                summary.id, pin, summary.contextId, latest, summary.users, summary.managers, servedRules(summary), {}
-            )) {
+        if (storeIfPinned(summary.id, pin, summary.contextId, latest, membersOf(summary), {})) {
             return;
         }
     }
@@ -764,12 +715,10 @@ void TreeVerifier::pinCommitted(
     const std::string& groupId,
     const std::string& contextId,
     const CommitStatement& statement,
-    const std::vector<std::string>& users,
-    const std::vector<std::string>& managers,
-    const GroupRules& rules
+    const std::vector<std::string>& members
 ) {
-    // The pin's roster is what the next catch-up replays from: never a set the statement's hash does not bind.
-    if (TreeCommits::rosterHash(users, managers) != statement.rosterHash) {
+    // The pin's members are what the next catch-up replays from: never a set the statement's hash does not bind.
+    if (TreeCommits::rosterHash(members) != statement.rosterHash) {
         throw GroupDataIntegrityException("the roster pinned with a commit is not the one it signed");
     }
     std::optional<bool> moved;
@@ -783,7 +732,7 @@ void TreeVerifier::pinCommitted(
             throw GroupHistoryForkException(); // the bridge took this commit at a seq it has served another one at
         }
         const Snapshot before = snapshotOf(stored);
-        storeLocked(stored, contextId, statement, users, managers, rules);
+        storeLocked(stored, contextId, statement, members);
         bool raised = false;
         for (const StatementNode& node : statement.path) {
             raised = raiseGeneration(stored.generations, node.nodeIndex, node.generation) || raised;
@@ -927,26 +876,15 @@ void TreeVerifier::chainFromGenesis(
 }
 
 bool TreeVerifier::extend(Roster& roster, const CommitStatement& statement, bool checkHash) {
-    if (roster.users.count(statement.committer) == 0 && roster.managers.count(statement.committer) == 0) {
+    if (roster.members.count(statement.committer) == 0) {
         return false;
     }
     if (statement.op == CommitOp::Reseat) {
         // Its `removed` are the members reseated: they stay where they are.
-    } else if (!statement.addedUsers.empty() || !statement.addedManagers.empty() || !statement.removed.empty()) {
-        if (statement.op == CommitOp::Roles) {
-            // A member named ends on the one list it is named for.
-            for (const std::string& userId : statement.addedUsers) {
-                roster.managers.erase(userId);
-            }
-            for (const std::string& userId : statement.addedManagers) {
-                roster.users.erase(userId);
-            }
-        }
-        roster.users.insert(statement.addedUsers.begin(), statement.addedUsers.end());
-        roster.managers.insert(statement.addedManagers.begin(), statement.addedManagers.end());
+    } else if (!statement.added.empty() || !statement.removed.empty()) {
+        roster.members.insert(statement.added.begin(), statement.added.end());
         for (const std::string& gone : statement.removed) {
-            roster.users.erase(gone);
-            roster.managers.erase(gone);
+            roster.members.erase(gone);
         }
         roster.hash.clear();
     }
@@ -954,9 +892,7 @@ bool TreeVerifier::extend(Roster& roster, const CommitStatement& statement, bool
         return true;
     }
     if (roster.hash.empty()) {
-        roster.hash = TreeCommits::rosterHash(
-            {roster.users.begin(), roster.users.end()}, {roster.managers.begin(), roster.managers.end()}
-        );
+        roster.hash = TreeCommits::rosterHash({roster.members.begin(), roster.members.end()});
     }
     return roster.hash == statement.rosterHash;
 }
@@ -1042,8 +978,7 @@ bool TreeVerifier::raiseGeneration(
 }
 
 TreeVerifier::Pin TreeVerifier::compactOf(Pin pin) {
-    pin.roster.users.clear();
-    pin.roster.managers.clear();
+    pin.roster.members.clear();
     pin.generations.clear();
     pin.hasRoster = false;
     return pin;

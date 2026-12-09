@@ -95,10 +95,6 @@ const char* TreeCommits::opName(CommitOp op) {
         return "selfUpdate";
     case CommitOp::Rotate:
         return "rotate";
-    case CommitOp::Policy:
-        return "policy";
-    case CommitOp::Roles:
-        return "roles";
     case CommitOp::Reseat:
         return "reseat";
     }
@@ -191,10 +187,9 @@ std::string TreeCommits::treeHashAlongPath(
     return treeHashOver(state.numLeaves, hash);
 }
 
-std::string TreeCommits::rosterHash(std::vector<std::string> users, std::vector<std::string> managers) {
+std::string TreeCommits::rosterHash(std::vector<std::string> members) {
     std::string preimage = tag("pmx-tree-roster");
-    putList(preimage, sortedUnique(std::move(users)));
-    putList(preimage, sortedUnique(std::move(managers)));
+    putList(preimage, sortedUnique(std::move(members)));
     return privmx::crypto::Crypto::sha256(preimage);
 }
 
@@ -215,11 +210,11 @@ std::string TreeCommits::deriveSpaceId(const std::string& contextId, const std::
 std::string TreeCommits::signedBytes(const CommitStatement& statement) {
     if (statement.rosterHash.size() != 32 ||
         statement.treeHash.size() != 32 ||
-        statement.policyHash.size() != 32 ||
         statement.prevDigest.size() != (statement.seq == 1 ? 0 : 32)) {
         throw std::invalid_argument("commit statement hashes must be 32 bytes");
     }
-    std::string bytes = tag("pmx-tree-commit");
+    // `-v2`: roles and rules left the statement, so no v1 statement verifies as a v2 one.
+    std::string bytes = tag("pmx-tree-commit-v2");
     be::putLp(bytes, statement.groupId);
     be::putU32(bytes, statement.treeVersion);
     be::putU64(bytes, statement.seq);
@@ -231,7 +226,6 @@ std::string TreeCommits::signedBytes(const CommitStatement& statement) {
     be::putU64(bytes, statement.rosterVersion);
     bytes += statement.rosterHash;
     bytes += statement.treeHash;
-    bytes += statement.policyHash;
     be::putLp(bytes, statement.committer);
     be::putLp(bytes, statement.committerPubKey);
     be::putU32(bytes, statement.committerSeat);
@@ -245,8 +239,7 @@ std::string TreeCommits::signedBytes(const CommitStatement& statement) {
         }
         bytes += node.subtreeHash;
     }
-    putList(bytes, statement.addedUsers);
-    putList(bytes, statement.addedManagers);
+    putList(bytes, statement.added);
     putList(bytes, statement.removed);
     return bytes;
 }
@@ -283,13 +276,10 @@ CommitStatement TreeCommits::statementFor(
     std::uint64_t keyVersion,
     const std::string& groupPubKey,
     std::uint64_t rosterVersion,
-    const std::vector<std::string>& users,
-    const std::vector<std::string>& managers,
+    const std::vector<std::string>& members,
     const std::string& committer,
-    std::vector<std::string> addedUsers,
-    std::vector<std::string> addedManagers,
-    std::vector<std::string> removed,
-    const std::string& policyHash
+    std::vector<std::string> added,
+    std::vector<std::string> removed
 ) {
     CommitStatement statement;
     statement.seq = plan.seq;
@@ -300,9 +290,8 @@ CommitStatement TreeCommits::statementFor(
     statement.keyVersion = keyVersion;
     statement.groupPubKey = groupPubKey;
     statement.rosterVersion = rosterVersion;
-    statement.rosterHash = rosterHash(users, managers);
+    statement.rosterHash = rosterHash(members);
     statement.treeHash = plan.treeHash;
-    statement.policyHash = policyHash;
     statement.committer = committer;
     statement.committerSeat = plan.shape.committerSeat;
     for (const RefreshedNode& refreshed : plan.refreshed) {
@@ -313,8 +302,7 @@ CommitStatement TreeCommits::statementFor(
             }
         );
     }
-    statement.addedUsers = sortedUnique(std::move(addedUsers));
-    statement.addedManagers = sortedUnique(std::move(addedManagers));
+    statement.added = sortedUnique(std::move(added));
     statement.removed = sortedUnique(std::move(removed));
     return statement;
 }
@@ -332,7 +320,6 @@ server::GroupTreeCommit TreeCommits::toWire(const CommitStatement& statement) {
     wire.rosterVersion = static_cast<std::int64_t>(statement.rosterVersion);
     wire.rosterHash = privmx::utils::Hex::from(statement.rosterHash);
     wire.treeHash = privmx::utils::Hex::from(statement.treeHash);
-    wire.policyHash = privmx::utils::Hex::from(statement.policyHash);
     wire.committer = statement.committer;
     wire.committerPubKey = statement.committerPubKey;
     wire.committerSeat = statement.committerSeat;
@@ -343,11 +330,9 @@ server::GroupTreeCommit TreeCommits::toWire(const CommitStatement& statement) {
             }
         );
     }
-    wire.addedUsers = statement.addedUsers;
-    wire.addedManagers = statement.addedManagers;
+    wire.added = statement.added;
     wire.removed = statement.removed;
     wire.signature = privmx::utils::Base64::from(statement.signature);
-    wire.policy = statement.policy;
     return wire;
 }
 
@@ -360,8 +345,8 @@ CommitStatement TreeCommits::fromWire(const server::GroupTreeCommit& wire) {
     }
     bool knownOp = false;
     for (const CommitOp op :
-         {CommitOp::Create, CommitOp::Add, CommitOp::Remove, CommitOp::SelfUpdate, CommitOp::Rotate, CommitOp::Policy,
-          CommitOp::Roles, CommitOp::Reseat}) {
+         {CommitOp::Create, CommitOp::Add, CommitOp::Remove, CommitOp::SelfUpdate, CommitOp::Rotate,
+          CommitOp::Reseat}) {
         if (wire.op == opName(op)) {
             statement.op = op;
             knownOp = true;
@@ -383,7 +368,6 @@ CommitStatement TreeCommits::fromWire(const server::GroupTreeCommit& wire) {
     statement.rosterVersion = inRange<std::uint64_t>(wire.rosterVersion, "rosterVersion");
     statement.rosterHash = fromHex32(wire.rosterHash);
     statement.treeHash = fromHex32(wire.treeHash);
-    statement.policyHash = fromHex32(wire.policyHash);
     statement.committer = wire.committer;
     statement.committerPubKey = wire.committerPubKey;
     statement.committerSeat = inRange<std::uint32_t>(wire.committerSeat, "committerSeat");
@@ -395,8 +379,7 @@ CommitStatement TreeCommits::fromWire(const server::GroupTreeCommit& wire) {
             }
         );
     }
-    statement.addedUsers = wire.addedUsers;
-    statement.addedManagers = wire.addedManagers;
+    statement.added = wire.added;
     statement.removed = wire.removed;
     try {
         statement.signature = privmx::utils::Base64::toString(wire.signature);
@@ -404,7 +387,6 @@ CommitStatement TreeCommits::fromWire(const server::GroupTreeCommit& wire) {
     if (statement.signature.size() != 65) {
         throw std::invalid_argument("commit statement signature is not 65 bytes");
     }
-    statement.policy = wire.policy;
     return statement;
 }
 
@@ -415,7 +397,7 @@ const std::vector<std::string>& TreeCommits::ruleFields() {
     return fields;
 }
 
-GroupRules TreeCommits::parseRules(const Poco::Dynamic::Var& policy, const std::string& creator) {
+GroupRules TreeCommits::parseRules(const Poco::Dynamic::Var& policy) {
     if (policy.isEmpty() || policy.type() != typeid(Poco::JSON::Object::Ptr)) {
         throw std::invalid_argument("group rules are not an object");
     }
@@ -423,9 +405,7 @@ GroupRules TreeCommits::parseRules(const Poco::Dynamic::Var& policy, const std::
     if (object.isNull() || object->size() != ruleFields().size()) {
         throw std::invalid_argument("group rules hold other fields than the eight rules");
     }
-    GroupRules result{.creator = creator};
-    std::string preimage = tag("pmx-group-rules-v1");
-    be::putLp(preimage, creator);
+    GroupRules result;
     for (const std::string& field : ruleFields()) {
         const Poco::Dynamic::Var var = object->get(field);
         const std::string rule = var.isString() ? var.convert<std::string>() : std::string();
@@ -433,9 +413,7 @@ GroupRules TreeCommits::parseRules(const Poco::Dynamic::Var& policy, const std::
             throw std::invalid_argument("group rule " + field + " is missing or not managers, members or nobody");
         }
         ruleOf(result, field) = rule;
-        be::putLp(preimage, rule);
     }
-    result.hash = privmx::crypto::Crypto::sha256(preimage);
     return result;
 }
 
@@ -455,105 +433,30 @@ bool TreeCommits::allows(const std::string& rule, bool member, bool manager) {
     return (rule == "managers" && manager) || (rule == "members" && member);
 }
 
-bool TreeCommits::permits(
-    const GroupRules& rules,
-    const CommitStatement& statement,
-    const std::set<std::string>& users,
-    const std::set<std::string>& managers
-) {
-    const std::string& committer = statement.committer;
-    const bool manager = managers.count(committer) != 0;
-    const bool member = manager || users.count(committer) != 0;
-    const auto may = [&](const std::string& rule) { return allows(rule, member, manager); };
-    // Of the members a statement names, whether any is on `list` before it.
-    const auto names = [&](const std::vector<std::string>& ids, const std::set<std::string>& list) {
-        return std::any_of(ids.begin(), ids.end(), [&](const std::string& id) { return list.count(id) != 0; });
-    };
-    // A group that has managers keeps at least one.
-    const auto keepsAManager = [&](const std::vector<std::string>& leaving, const std::vector<std::string>& joining) {
-        if (managers.empty() || !joining.empty()) {
-            return true;
-        }
-        return std::any_of(managers.begin(), managers.end(), [&](const std::string& id) {
-            return std::find(leaving.begin(), leaving.end(), id) == leaving.end();
-        });
-    };
-    switch (statement.op) {
-    case CommitOp::Create:
-        return true;
-    case CommitOp::Add:
-        return may(rules.addMembers) && (statement.addedManagers.empty() || may(rules.changeRoles));
-    case CommitOp::Remove:
-        return may(rules.removeMembers) &&
-            (!names(statement.removed, managers) || may(rules.changeRoles)) &&
-            keepsAManager(statement.removed, {});
-    case CommitOp::Reseat:
-        return may(rules.replaceMemberKeys);
-    case CommitOp::Roles:
-        // `addedUsers` are the members who end as plain members, `addedManagers` those who end as managers.
-        return may(rules.changeRoles) && keepsAManager(statement.addedUsers, statement.addedManagers);
-    case CommitOp::Rotate:
-    case CommitOp::SelfUpdate:
-        return member;
-    case CommitOp::Policy:
-        return may(rules.changeRules);
-    }
-    return false;
-}
-
 std::optional<std::string> TreeCommits::deltasProblem(
     const CommitStatement& statement,
-    const std::set<std::string>& users,
-    const std::set<std::string>& managers
+    const std::set<std::string>& members
 ) {
-    const auto onRoster = [&](const std::string& userId) {
-        return users.count(userId) != 0 || managers.count(userId) != 0;
-    };
-    const bool added = !statement.addedUsers.empty() || !statement.addedManagers.empty();
+    const auto onRoster = [&](const std::string& userId) { return members.count(userId) != 0; };
     switch (statement.op) {
     case CommitOp::Add: {
-        if (!added || !statement.removed.empty()) {
+        if (statement.added.empty() || !statement.removed.empty()) {
             return "an addition adds members and removes none";
         }
         std::set<std::string> newcomers;
-        for (const auto* list : {&statement.addedUsers, &statement.addedManagers}) {
-            for (const std::string& userId : *list) {
-                if (onRoster(userId)) {
-                    return "user '" + userId + "' is already a member";
-                }
-                if (!newcomers.insert(userId).second) {
-                    return "user '" + userId + "' is added twice";
-                }
+        for (const std::string& userId : statement.added) {
+            if (onRoster(userId)) {
+                return "user '" + userId + "' is already a member";
             }
-        }
-        return std::nullopt;
-    }
-    case CommitOp::Roles: {
-        if (!added || !statement.removed.empty()) {
-            return "a role change names members and removes none";
-        }
-        std::set<std::string> named;
-        bool moves = false;
-        for (const std::string& userId : statement.addedManagers) {
-            if (!onRoster(userId) || !named.insert(userId).second) {
-                return "user '" + userId + "' is not a member, or is named twice";
+            if (!newcomers.insert(userId).second) {
+                return "user '" + userId + "' is added twice";
             }
-            moves = moves || managers.count(userId) == 0 || users.count(userId) != 0;
-        }
-        for (const std::string& userId : statement.addedUsers) {
-            if (!onRoster(userId) || !named.insert(userId).second) {
-                return "user '" + userId + "' is not a member, or is named twice";
-            }
-            moves = moves || users.count(userId) == 0 || managers.count(userId) != 0;
-        }
-        if (!moves) {
-            return "a role change that changes no role";
         }
         return std::nullopt;
     }
     case CommitOp::Remove:
     case CommitOp::Reseat: {
-        if (statement.removed.empty() || added) {
+        if (statement.removed.empty() || !statement.added.empty()) {
             return "a removal or reseat names members and adds none";
         }
         std::set<std::string> leaving;
@@ -573,8 +476,7 @@ std::optional<std::string> TreeCommits::deltasProblem(
     case CommitOp::Create:
     case CommitOp::Rotate:
     case CommitOp::SelfUpdate:
-    case CommitOp::Policy:
-        if (added || !statement.removed.empty()) {
+        if (!statement.added.empty() || !statement.removed.empty()) {
             return std::string("a ") + opName(statement.op) + " statement moves no member";
         }
         return std::nullopt;

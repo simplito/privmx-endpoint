@@ -354,8 +354,7 @@ core::PagingList<GroupLogEntry> GroupApiImpl::getGroupLog(
                 .date = static_cast<int64_t>(statement.date),
                 .keyVersion = static_cast<int64_t>(statement.keyVersion),
                 .rosterVersion = static_cast<int64_t>(statement.rosterVersion),
-                .addedUsers = statement.addedUsers,
-                .addedManagers = statement.addedManagers,
+                .added = statement.added,
                 .removed = statement.removed
             }
         );

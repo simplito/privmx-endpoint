@@ -35,15 +35,14 @@ namespace keytree {
 //   body   = u32 count || record*count                                   (sorted by groupId, no duplicates)
 //   record = lp(groupId) || lp(contextId) || u64 seq || lp(digest) || u64 date
 //          || u64 keyVersion || lp(groupPubKey) || u64 rosterVersion || lp(rosterHash)
-//          || lp(creator) || lp(rule)*8 (TreeCommits::ruleFields order)
-//          || lp(rulesHash) || lp(treeHash) || u64 refusedSeq || u64 seenAt
+//          || lp(treeHash) || u64 refusedSeq || u64 seenAt
 //          || u64 planeRosterVersion || u64 planePublicMetaVersion || u64 planePrivateMetaVersion
 //          || u8 flags        bit0 roster present, bit1 nodes present (requires bit0), others 0
-//          || [u32 nUsers || lp(user)* || u32 nManagers || lp(manager)*]          if bit0
+//          || [u32 nMembers || lp(member)*]                                       if bit0
 //          || [u32 nNodes || (u32 nodeIndex || u32 generation)*]                   if bit1
 //
 // A compact record (bits 0 and 1 clear) keeps every scalar and drops roster and generations. A seq-0 record carries
-// only refusedSeq and the plane counters.
+// only refusedSeq and the plane counters. Roles and rules are not pinned: they are the bridge's, unsigned.
 class PinBlob {
 public:
     static constexpr std::uint8_t VERSION = core::LocalSeal::GROUP_PINS_VERSION;

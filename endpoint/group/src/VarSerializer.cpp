@@ -568,8 +568,7 @@ Poco::Dynamic::Var VarSerializer::serialize<group::GroupLogEntry>(const group::G
     obj->set("date", serialize(val.date));
     obj->set("keyVersion", serialize(val.keyVersion));
     obj->set("rosterVersion", serialize(val.rosterVersion));
-    obj->set("addedUsers", serialize(val.addedUsers));
-    obj->set("addedManagers", serialize(val.addedManagers));
+    obj->set("added", serialize(val.added));
     obj->set("removed", serialize(val.removed));
     return obj;
 }

@@ -81,8 +81,9 @@ public:
         std::map<std::uint32_t, std::string>* subtreeHashes = nullptr
     );
 
-    // Each list deduplicated and sorted bytewise first.
-    static std::string rosterHash(std::vector<std::string> users, std::vector<std::string> managers);
+    // `H("pmx-tree-roster\0" || u32(n) || lp(userId)*)` over the members, whatever their role, deduplicated and
+    // sorted bytewise first.
+    static std::string rosterHash(std::vector<std::string> members);
 
     // Lowercase hex of `H("pmx-group-id\0" || lp(contextId) || lp(resourceId))`, as the bridge derives it at
     // creation. It ties the id to the resourceId the creator signs at seq 1.
@@ -103,8 +104,8 @@ public:
     // so no separator a user id could hold makes two different operations equal.
     static std::string opKey(const std::string& kind, const std::vector<std::string>& parts = {});
 
-    // A statement over the post state a plan describes. The roster lists are the post-commit roster; the deltas
-    // are sorted and deduplicated here (at seq 1 empty: `rosterHash` binds the genesis roster). Unsigned.
+    // A statement over the post state a plan describes. `members` are the members after the commit; the deltas
+    // are sorted and deduplicated here (at seq 1 empty: `rosterHash` binds the genesis members). Unsigned.
     static CommitStatement statementFor(
         const CommitPlan& plan,
         CommitOp op,
@@ -113,21 +114,18 @@ public:
         std::uint64_t keyVersion,
         const std::string& groupPubKey,
         std::uint64_t rosterVersion,
-        const std::vector<std::string>& users,
-        const std::vector<std::string>& managers,
+        const std::vector<std::string>& members,
         const std::string& committer,
-        std::vector<std::string> addedUsers,
-        std::vector<std::string> addedManagers,
-        std::vector<std::string> removed,
-        const std::string& policyHash
+        std::vector<std::string> added,
+        std::vector<std::string> removed
     );
 
-    // The fields of a rules object, in hash order.
+    // The fields of a rules object.
     static const std::vector<std::string>& ruleFields();
 
-    // `hash` = `H("pmx-group-rules-v1\0" || lp(creator) || lp(field)* in `ruleFields` order)`. Strict: an object
-    // with exactly those eight fields, each "managers", "members" or "nobody"; else std::invalid_argument.
-    static GroupRules parseRules(const Poco::Dynamic::Var& policy, const std::string& creator);
+    // The rules as the bridge serves them. Strict: an object with exactly the eight fields of `ruleFields`, each
+    // "managers", "members" or "nobody"; else std::invalid_argument.
+    static GroupRules parseRules(const Poco::Dynamic::Var& policy);
 
     // The member of `rules` a field of `ruleFields` names. Throws std::invalid_argument on another name.
     static std::string& ruleOf(GroupRules& rules, const std::string& field);
@@ -142,21 +140,11 @@ public:
         const std::string& userId
     );
 
-    // The role column of the op-effect table, on the rules and roster before `statement`: every rule the op touches.
-    // A remove or roles statement that leaves a group that had managers with none is refused.
-    static bool permits(
-        const GroupRules& rules,
-        const CommitStatement& statement,
-        const std::set<std::string>& users,
-        const std::set<std::string>& managers
-    );
-
-    // The roster-delta column of the op-effect table on the roster before `statement`: nullopt when the deltas fit
+    // The member-delta column of the op-effect table on the members before `statement`: nullopt when the deltas fit
     // the op, else what is wrong. Shared by `TreeVerifier`'s replay and the check before this client signs.
     static std::optional<std::string> deltasProblem(
         const CommitStatement& statement,
-        const std::set<std::string>& users,
-        const std::set<std::string>& managers
+        const std::set<std::string>& members
     );
 
     static server::GroupTreeCommit toWire(const CommitStatement& statement);

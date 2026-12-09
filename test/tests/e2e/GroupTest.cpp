@@ -1144,7 +1144,7 @@ TEST_F(GroupTest, envelope_repeated_decrypt_and_two_keys_in_one_session) {
 
 // ── Roles, the roster's own rules, the log ──────────────────────────────────────────────────────────────────────
 
-TEST_F(GroupTest, a_role_change_is_a_statement_every_member_verifies) {
+TEST_F(GroupTest, a_role_change_is_the_bridges_state_and_moves_no_counter) {
     std::string groupId = createGroupOf({user(1), user(2)});
     const std::string user2 = reader->getString("Login.user_2_id");
     ASSERT_NO_THROW({ groupApi->setGroupRoles(groupId, {group::GroupRoleChange{.userId = user2, .role = "manager"}}); });
@@ -1152,10 +1152,10 @@ TEST_F(GroupTest, a_role_change_is_a_statement_every_member_verifies) {
     ASSERT_NO_THROW({ promoted = groupApi->getGroup(groupId); });
     EXPECT_EQ(errCode(promoted), 0);
     EXPECT_EQ(promoted.keyVersion, 1) << "a role is not a key: no epoch opens";
-    EXPECT_EQ(promoted.rosterVersion, 2);
+    EXPECT_EQ(promoted.rosterVersion, 1) << "nor does the roster version: no statement, no roster entry";
     EXPECT_NE(std::find(promoted.managers.begin(), promoted.managers.end(), user2), promoted.managers.end());
     EXPECT_EQ(std::find(promoted.users.begin(), promoted.users.end(), user2), promoted.users.end());
-    // Naming somebody for the role they have changes nothing, and is refused before anything is signed.
+    // Naming somebody for the role they have changes nothing, and the Bridge refuses it.
     EXPECT_THROW(
         { groupApi->setGroupRoles(groupId, {group::GroupRoleChange{.userId = user2, .role = "manager"}}); },
         core::Exception
@@ -1165,7 +1165,7 @@ TEST_F(GroupTest, a_role_change_is_a_statement_every_member_verifies) {
         core::Exception
     );
 
-    // The promoted member reads the group from the statements alone, and does what a manager may: rewrite metadata.
+    // The promoted member reads the group, and does what a manager may: rewrite metadata.
     disconnect();
     connectAs(2);
     group::Group asManager;
@@ -1202,10 +1202,10 @@ TEST_F(GroupTest, a_role_change_is_a_statement_every_member_verifies) {
         { groupApi->updateGroupPublicMeta(groupId, core::Buffer::from("no longer mine"), demoted.publicMetaVersion); },
         core::Exception
     );
-    // A user handing itself the role is refused by its own client, before the Bridge sees anything.
+    // A user handing itself the role is refused by the Bridge, which keeps the roles.
     EXPECT_THROW(
         { groupApi->setGroupRoles(groupId, {group::GroupRoleChange{.userId = user2, .role = "manager"}}); },
-        group::GroupUnauthorizedSignerException
+        core::Exception
     );
 }
 
@@ -1232,7 +1232,7 @@ TEST_F(GroupTest, the_rules_split_adding_from_removing) {
         core::Exception
     ) << "adding a manager also needs changeRoles";
     const std::string user3 = reader->getString("Login.user_3_id");
-    EXPECT_THROW({ groupApi->removeGroupMembers(groupId, {user3}); }, group::GroupUnauthorizedSignerException);
+    EXPECT_THROW({ groupApi->removeGroupMembers(groupId, {user3}); }, core::Exception);
 
     // The manager opens removing to members too; the rest of the rules stays.
     disconnect();
@@ -1250,7 +1250,7 @@ TEST_F(GroupTest, the_rules_split_adding_from_removing) {
     ASSERT_NO_THROW({ epoch = groupApi->removeGroupMembers(groupId, {user3}); });
     EXPECT_EQ(epoch, 2);
     const std::string user1 = reader->getString("Login.user_1_id");
-    EXPECT_THROW({ groupApi->removeGroupMembers(groupId, {user1}); }, group::GroupUnauthorizedSignerException)
+    EXPECT_THROW({ groupApi->removeGroupMembers(groupId, {user1}); }, core::Exception)
         << "removing a manager also needs changeRoles";
     disconnect();
     connectAs(1);
@@ -1268,16 +1268,15 @@ TEST_F(GroupTest, an_immutable_group_keeps_its_membership_roles_and_rules) {
     const std::string user2 = reader->getString("Login.user_2_id");
     EXPECT_THROW(
         { groupApi->addGroupMembers(groupId, {group::GroupMemberToAdd{.user = user(3), .role = "user"}}); },
-        group::GroupUnauthorizedSignerException
+        core::Exception
     );
-    EXPECT_THROW({ groupApi->removeGroupMembers(groupId, {user2}); }, group::GroupUnauthorizedSignerException);
+    EXPECT_THROW({ groupApi->removeGroupMembers(groupId, {user2}); }, core::Exception);
     EXPECT_THROW(
         { groupApi->setGroupRoles(groupId, {group::GroupRoleChange{.userId = user2, .role = "manager"}}); },
-        group::GroupUnauthorizedSignerException
+        core::Exception
     );
     EXPECT_THROW(
-        { groupApi->updateGroupRules(groupId, group::GroupRulesUpdate{.addMembers = "managers"}); },
-        group::GroupUnauthorizedSignerException
+        { groupApi->updateGroupRules(groupId, group::GroupRulesUpdate{.addMembers = "managers"}); }, core::Exception
     );
     EXPECT_NO_THROW({ groupApi->rotateGroupKey(groupId); });
     EXPECT_NO_THROW({ groupApi->replaceGroupMemberKeys(groupId, {user2}); });
@@ -1310,16 +1309,15 @@ TEST_F(GroupTest, the_log_lists_every_statement_from_the_creation) {
     };
     std::vector<group::GroupLogEntry> log;
     ASSERT_NO_THROW({ log = roster(core::PagingQuery{.skip = 0, .limit = 100, .sortOrder = "asc"}); });
-    ASSERT_EQ(log.size(), 4u);
+    // The role change is the Bridge's, not a statement: it is not in the log.
+    ASSERT_EQ(log.size(), 3u);
     EXPECT_EQ(log[0].kind, "create");
     EXPECT_EQ(log[0].seq, 1);
     EXPECT_EQ(log[1].kind, "add");
-    EXPECT_EQ(log[1].addedUsers, std::vector<std::string>{user3});
-    EXPECT_EQ(log[2].kind, "roles");
-    EXPECT_EQ(log[2].addedManagers, std::vector<std::string>{user2});
-    EXPECT_EQ(log[3].kind, "remove");
-    EXPECT_EQ(log[3].removed, std::vector<std::string>{user3});
-    EXPECT_EQ(log[3].keyVersion, 2);
+    EXPECT_EQ(log[1].added, std::vector<std::string>{user3});
+    EXPECT_EQ(log[2].kind, "remove");
+    EXPECT_EQ(log[2].removed, std::vector<std::string>{user3});
+    EXPECT_EQ(log[2].keyVersion, 2);
     for (const group::GroupLogEntry& entry : log) {
         EXPECT_EQ(entry.author, user1);
         EXPECT_EQ(entry.authorPubKey, user(1).pubKey);
@@ -1327,9 +1325,9 @@ TEST_F(GroupTest, the_log_lists_every_statement_from_the_creation) {
     // Newest first, and a window of it.
     core::PagingList<group::GroupLogEntry> page;
     ASSERT_NO_THROW({ page = groupApi->getGroupLog(groupId, core::PagingQuery{.skip = 0, .limit = 1, .sortOrder = "desc"}); });
-    EXPECT_GE(page.totalAvailable, 4);
+    EXPECT_GE(page.totalAvailable, 3);
     ASSERT_EQ(page.readItems.size(), 1u);
-    EXPECT_GE(page.readItems[0].seq, 4);
+    EXPECT_GE(page.readItems[0].seq, 3);
     EXPECT_THROW(
         { groupApi->getGroupLog(groupId, core::PagingQuery{.skip = 0, .limit = 0, .sortOrder = "asc"}); },
         core::Exception
@@ -1339,7 +1337,7 @@ TEST_F(GroupTest, the_log_lists_every_statement_from_the_creation) {
     disconnect();
     connectAs(2);
     ASSERT_NO_THROW({ log = roster(core::PagingQuery{.skip = 0, .limit = 100, .sortOrder = "asc"}); });
-    EXPECT_EQ(log.size(), 4u);
+    EXPECT_EQ(log.size(), 3u);
     disconnect();
     connectAs(3);
     EXPECT_THROW(

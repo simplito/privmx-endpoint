@@ -79,16 +79,13 @@ JSON_STRUCT(GroupTreeCommitPathEntry, GROUP_TREE_COMMIT_PATH_ENTRY_FIELDS);
     F(rosterVersion, int64_t)                                                                                          \
     F(rosterHash, std::string)                                                                                         \
     F(treeHash, std::string)                                                                                           \
-    F(policyHash, std::string)                                                                                         \
     F(committer, std::string)                                                                                          \
     F(committerPubKey, std::string)                                                                                    \
     F(committerSeat, int64_t)                                                                                          \
     F(path, std::vector<GroupTreeCommitPathEntry>)                                                                     \
-    F(addedUsers, std::vector<std::string>)                                                                            \
-    F(addedManagers, std::vector<std::string>)                                                                         \
+    F(added, std::vector<std::string>)                                                                                 \
     F(removed, std::vector<std::string>)                                                                               \
-    F(signature, std::string)                                                                                          \
-    F(policy, std::optional<Poco::Dynamic::Var>)
+    F(signature, std::string)
 JSON_STRUCT(GroupTreeCommit, GROUP_TREE_COMMIT_FIELDS);
 
 #define GROUP_TREE_STATE_FIELDS(F)                                                                                     \
@@ -245,6 +242,7 @@ JSON_STRUCT(GroupKeyEntrySetForNewGroup, GROUP_KEY_ENTRY_SET_FOR_NEW_GROUP_FIELD
     F(groupKeys, std::optional<GroupKeyEntrySetForNewGroup>)                                                           \
     F(tree, GroupTreeState)                                                                                            \
     F(commit, GroupTreeCommit)                                                                                         \
+    F(policy, Poco::Dynamic::Var)                                                                                      \
     F(visibleTo, std::optional<std::string>)
 JSON_STRUCT(GroupCreateModel, GROUP_CREATE_MODEL_FIELDS);
 
@@ -267,13 +265,10 @@ JSON_STRUCT(GroupUpdatePublicMetaModel, GROUP_UPDATE_PUBLIC_META_MODEL_FIELDS);
     F(version, int64_t)
 JSON_STRUCT(GroupUpdatePrivateMetaModel, GROUP_UPDATE_PRIVATE_META_MODEL_FIELDS);
 
-// A rules change (op "policy") is a signed commit: the rules object travels as `commit.policy`, bound by its
-// `policyHash` (the rulesHash), and lands under the same CAS as any commit. It touches neither metadata counter and appends no entry.
+// A rules change: the bridge's state, not a commit. Nothing is signed and no counter moves.
 #define GROUP_UPDATE_POLICY_MODEL_FIELDS(F)                                                                            \
     F(id, std::string)                                                                                                 \
-    F(commit, GroupTreeCommit)                                                                                         \
-    F(expectedKeyVersion, int64_t)                                                                                     \
-    F(expectedRosterVersion, int64_t)
+    F(policy, Poco::Dynamic::Var)
 JSON_STRUCT(GroupUpdatePolicyModel, GROUP_UPDATE_POLICY_MODEL_FIELDS);
 
 #define GROUP_CREATE_RESULT_FIELDS(F) F(groupId, std::string)
@@ -353,15 +348,11 @@ JSON_STRUCT(GroupAddMemberEntry, GROUP_ADD_MEMBER_ENTRY_FIELDS);
     F(commit, GroupTreeCommit)
 JSON_STRUCT(GroupAddMembersModel, GROUP_ADD_MEMBERS_MODEL_FIELDS);
 
-// A change of role for members already in the group: a roster entry and a `roles` statement, no key.
+// A change of role for members already in the group: the bridge's state, not a commit. No key, no statement, no
+// roster entry, and no counter moves.
 #define GROUP_SET_ROLES_MODEL_FIELDS(F)                                                                                \
     F(id, std::string)                                                                                                 \
-    F(changes, std::vector<GroupAddMemberEntry>)                                                                       \
-    F(keyId, std::string)                                                                                              \
-    F(data, Poco::Dynamic::Var)                                                                                        \
-    F(commit, GroupTreeCommit)                                                                                         \
-    F(expectedKeyVersion, int64_t)                                                                                     \
-    F(expectedRosterVersion, int64_t)
+    F(changes, std::vector<GroupAddMemberEntry>)
 JSON_STRUCT(GroupSetRolesModel, GROUP_SET_ROLES_MODEL_FIELDS);
 
 // -- spaces: a key in versions, wrapped for several groups and users ---------------------------------------------------

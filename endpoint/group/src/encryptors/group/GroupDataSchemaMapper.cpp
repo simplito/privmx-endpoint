@@ -32,7 +32,7 @@ void GroupDataSchemaMapper::assertWrittenByMember(
     const bool asRead = prior.has_value() && readBefore != nullptr && sameEntry(entry, *readBefore);
     keytree::GroupRules rules;
     try {
-        rules = asRead ? prior->rules : keytree::TreeCommits::parseRules(groupInfo.policy, groupInfo.creator);
+        rules = asRead ? prior->rules : keytree::TreeCommits::parseRules(groupInfo.policy);
     } catch (const std::invalid_argument&) { throw GroupMembershipMismatchException(); }
     const std::vector<std::string>& users = asRead ? prior->users : groupInfo.users;
     const std::vector<std::string>& managers = asRead ? prior->managers : groupInfo.managers;
@@ -268,9 +268,9 @@ dynamic::MembershipBlock GroupDataSchemaMapper::buildMembershipBlock(
     };
 }
 
-GroupRules GroupDataSchemaMapper::toLibRules(const Poco::Dynamic::Var& policy, const std::string& creator) {
+GroupRules GroupDataSchemaMapper::toLibRules(const Poco::Dynamic::Var& policy) {
     try {
-        const keytree::GroupRules rules = keytree::TreeCommits::parseRules(policy, creator);
+        const keytree::GroupRules rules = keytree::TreeCommits::parseRules(policy);
         return GroupRules{
             .addMembers = rules.addMembers,
             .removeMembers = rules.removeMembers,
@@ -286,7 +286,7 @@ GroupRules GroupDataSchemaMapper::toLibRules(const Poco::Dynamic::Var& policy, c
 
 keytree::GroupRules GroupDataSchemaMapper::rulesOf(const server::GroupInfo& group) {
     try {
-        return keytree::TreeCommits::parseRules(group.policy, group.creator);
+        return keytree::TreeCommits::parseRules(group.policy);
     } catch (const std::invalid_argument&) { throw GroupDataIntegrityException("the group's policy does not parse"); }
 }
 
@@ -315,9 +315,13 @@ std::string GroupDataSchemaMapper::rosterTag(
         }
         out += "\n";
     };
+    // The members, whatever their role: roles are the bridge's and move without a new roster entry.
+    std::vector<std::string> members = users;
+    members.insert(members.end(), managers.begin(), managers.end());
+    std::sort(members.begin(), members.end());
+    members.erase(std::unique(members.begin(), members.end()), members.end());
     std::string payload = std::to_string(keyVersion) + "\n" + std::to_string(rosterVersion) + "\n";
-    appendList(payload, users);
-    appendList(payload, managers);
+    appendList(payload, members);
     return privmx::utils::Hex::from(privmx::crypto::Crypto::hmacSha256(tagSubkey(key, "roster-tag"), payload));
 }
 
@@ -465,7 +469,7 @@ Group GroupDataSchemaMapper::toLibGroup(
         .type = info.type,
         .keyVersion = info.keyVersion,
         .visibleTo = info.visibleTo.value_or("members"),
-        .rules = toLibRules(info.policy, info.creator)
+        .rules = toLibRules(info.policy)
     };
 }
 
@@ -481,7 +485,7 @@ GroupSummary GroupDataSchemaMapper::toLibGroupSummary(const server::GroupSummary
         .publicMetaVersion = info.publicMetaVersion,
         .privateMetaVersion = info.privateMetaVersion,
         .rosterVersion = info.rosterVersion,
-        .rules = toLibRules(info.policy, info.creator),
+        .rules = toLibRules(info.policy),
         .type = info.type,
         .keyVersion = info.keyVersion,
         .visibleTo = info.visibleTo.value_or("members")

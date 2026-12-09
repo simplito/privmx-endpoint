@@ -499,7 +499,7 @@ struct Bridge {
             tree.groupId = TreeCommits::deriveGroupId(model.contextId, model.resourceId);
             tree.create(
                 model.tree, PublicKey::fromBase58DER(model.groupPubKey), caller, model.commit,
-                std::set<std::string>(model.managers.begin(), model.managers.end())
+                std::set<std::string>(model.managers.begin(), model.managers.end()), model.policy
             );
             rest = server::GroupInfo{};
             visibleToContext = model.visibleTo == std::optional<std::string>("context");
@@ -670,9 +670,12 @@ struct Bridge {
         }
         if (group == "groupUpdatePolicy") {
             const auto model = server::GroupUpdatePolicyModel::fromJSON(params);
-            received.push_back(model.commit);
             onPolicy(lock);
-            tree.changePolicy(caller, model.commit);
+            tree.changePolicy(caller, model.policy);
+            return Poco::Dynamic::Var();
+        }
+        if (group == "groupSetRoles") {
+            tree.setRoles(caller, server::GroupSetRolesModel::fromJSON(params).changes);
             return Poco::Dynamic::Var();
         }
         if (group == "groupUpdatePublicMeta" || group == "groupUpdatePrivateMeta") {
@@ -1104,8 +1107,7 @@ protected:
             plan, CommitOp::SelfUpdate, bridge.tree.groupId,
             date.value_or(static_cast<std::uint64_t>(privmx::utils::Utils::getNowTimestamp())), bridge.tree.state.epoch,
             bridge.tree.state.grantPublicKey.toBase58DER(), static_cast<std::uint64_t>(bridge.tree.rosterVersion),
-            bridge.tree.users(), {bridge.tree.managers.begin(), bridge.tree.managers.end()}, committer, {}, {}, {},
-            bridge.tree.rules().hash
+            seatedIn(bridge.tree.state), committer, {}, {}
         );
         statement.prevDigest = TreeCommits::digest(TreeCommits::fromWire(bridge.tree.commits.back()));
         TreeCommits::sign(statement, priv);
@@ -1142,43 +1144,22 @@ protected:
         const CommitPlan plan = planBy(committer, [&](TreeKeys& keys, const TreeGroupState& served) {
             return keys.planRemoval(served, leaving, committer, bridge.users.at(committer));
         });
-        std::set<std::string> managers = bridge.tree.managers;
-        std::vector<std::string> users;
-        for (const std::string& id : bridge.tree.users()) {
+        std::vector<std::string> members;
+        for (const std::string& id : seatedIn(bridge.tree.state)) {
             if (std::find(leaving.begin(), leaving.end(), id) == leaving.end()) {
-                users.push_back(id);
+                members.push_back(id);
             }
-        }
-        for (const std::string& id : leaving) {
-            managers.erase(id);
         }
         const CommitStatement statement = signedBy(committer, TreeCommits::statementFor(
             plan, CommitOp::Remove, bridge.tree.groupId, static_cast<std::uint64_t>(privmx::utils::Utils::getNowTimestamp()),
             bridge.tree.state.epoch + 1, plan.grantKey.getPublicKey().toBase58DER(),
-            static_cast<std::uint64_t>(bridge.tree.rosterVersion + 1), users, {managers.begin(), managers.end()},
-            committer, {}, {}, leaving, bridge.tree.rules().hash
+            static_cast<std::uint64_t>(bridge.tree.rosterVersion + 1), members, committer, {}, leaving
         ));
         const auto wire = TreeWire::toRemovalTransition(plan, bridge.tree.state.epoch);
         bridge.tree.commit(
             CommitOp::Remove, committer, leaving, {}, wire.refreshedNodes, wire.edges, plan.grantKey.getPublicKey(),
             TreeCommits::toWire(statement)
         );
-    }
-
-    // A rules commit `committer` signs and the bridge stores, as `updateGroupRules` builds it.
-    void policyBy(const std::string& committer, const Poco::Dynamic::Var& policy) {
-        const CommitStatement latest = TreeCommits::fromWire(bridge.tree.commits.back());
-        CommitStatement statement = latest;
-        statement.seq = latest.seq + 1;
-        statement.op = CommitOp::Policy;
-        statement.groupId = bridge.tree.groupId;
-        statement.date = std::max<std::uint64_t>(latest.date, privmx::utils::Utils::getNowTimestamp());
-        statement.committer = committer;
-        statement.committerSeat = seatOf(bridge.tree.state, committer).value();
-        statement.path.clear();
-        statement.policy = policy;
-        statement.policyHash = TreeCommits::parseRules(policy, bridge.tree.creator).hash;
-        bridge.tree.changePolicy(committer, TreeCommits::toWire(signedBy(committer, statement)));
     }
 
     // `sender`'s custom event as the bridge delivers it to alice's subscription on `channel`, under `author`.
@@ -1262,13 +1243,11 @@ TEST_F(GroupApiLyingBridge, SECURITY_ADeletedGroupsKeysAreNotServedToAGroupRecre
     );
     CommitStatement genesis = TreeCommits::statementFor(
         plan, CommitOp::Create, recreated.resourceId, privmx::utils::Utils::getNowTimestamp(), 1,
-        plan.grantKey.getPublicKey().toBase58DER(), 1, {"alice", "bob"}, {}, "bob", {}, {}, {},
-        TreeCommits::parseRules(OPEN_POLICY, "bob").hash
+        plan.grantKey.getPublicKey().toBase58DER(), 1, {"alice", "bob"}, "bob", {}, {}
     );
-    genesis.policy = OPEN_POLICY;
     TreeCommits::sign(genesis, bob);
     recreated.create(
-        TreeWire::toCreateTree(plan), plan.grantKey.getPublicKey(), "bob", TreeCommits::toWire(genesis)
+        TreeWire::toCreateTree(plan), plan.grantKey.getPublicKey(), "bob", TreeCommits::toWire(genesis), {}, OPEN_POLICY
     );
     bridge.tree = recreated;
     EXPECT_THROW(client("alice").resolveGroupPrivKey(groupId, 1), GroupHistoryForkException);
@@ -2189,83 +2168,42 @@ TEST_F(GroupApiLyingBridge, ARotatorDoesNotCheckTheLadderOfItsOwnEpoch) {
     EXPECT_EQ(count("alice", "context.groupGetKeyArchive"), 0u);
 }
 
-// ── the signed group policy ──────────────────────────────────────────────────────────────────────────
+// ── the group's rules and roles: the bridge's, not signed ──────────────────────────────────────────────────────────────────────────
 
-TEST_F(GroupApiLyingBridge, SECURITY_ARemovalTheBridgeTookFromAMemberWithoutTheRoleIsRefused) {
-    // Default policy: only managers update. bob, a plain user, colludes with the bridge and signs carol's removal;
-    // an honest client would refuse to sign it, so the fixture signs it for him.
+TEST_F(GroupApiLyingBridge, ARemovalTheBridgeTookFromAMemberWithoutTheRoleIsTheBridgesWord) {
+    // Default rules: only managers remove. bob, a plain user, signs carol's removal and the bridge takes it: the
+    // rules are the bridge's to enforce, so a client verifies the chain (members, keys) and takes the rest on trust.
     const std::string groupId = createGroup({"alice", "bob", "carol"}, std::nullopt);
     client("alice").getGroup(groupId); // pinned
     removalBy("bob", {"carol"});
-    EXPECT_THROW(client("alice").getGroup(groupId), GroupUnauthorizedSignerException);
-    EXPECT_THROW(client("alice").updateGroupPublicMeta(groupId, core::Buffer::from("x"), 1), GroupUnauthorizedSignerException)
-        << "readGroupForKeys";
+    EXPECT_NO_THROW(client("alice").getGroup(groupId));
 }
 
-TEST_F(GroupApiLyingBridge, APolicyChangeLosingTheRaceToAnAdditionIsPlannedAgain) {
-    // AC 3: the bridge lands bob's addition under alice's first policy commit and answers the roster CAS.
-    addUsers({"dave"});
-    const std::string groupId = createGroup({"alice", "bob", "carol"});
-    client("bob");
-    bool first = true;
-    bridge.onPolicy = [&](std::unique_lock<std::mutex>& lock) {
-        if (!std::exchange(first, false)) {
-            return;
-        }
-        lock.unlock();
-        client("bob").addGroupMembers(groupId, {GroupMemberToAdd{.user = user("dave"), .role = "user"}});
-        lock.lock();
-        bridgeError<srv::GroupRosterVersionMismatchException>();
-    };
-    client("alice").updateGroupRules(groupId, METADATA_TO_MANAGERS);
-    const CommitStatement landed = TreeCommits::fromWire(bridge.tree.commits.back());
-    EXPECT_EQ(landed.op, CommitOp::Policy);
-    EXPECT_EQ(landed.seq, 3u) << "planned again on top of the addition";
-    EXPECT_EQ(landed.rosterHash, TreeCommits::fromWire(bridge.tree.commits.at(1)).rosterHash);
-    EXPECT_NO_THROW(client("carol").getGroup(groupId)) << "the chain verifies on another client";
-}
-
-TEST_F(GroupApiLyingBridge, APolicyChangeLosingTheRaceToASelfUpdateIsPlannedAgain) {
-    // The shared lost-race check answers ROTATED_ALREADY for a statement not extending the stored latest.
-    const std::string groupId = createGroup({"alice", "bob", "carol"});
-    bool first = true;
-    bridge.onPolicy = [&](std::unique_lock<std::mutex>&) {
-        if (std::exchange(first, false)) {
-            selfUpdateBy("bob");
-        }
-    };
-    client("alice").updateGroupRules(groupId, METADATA_TO_MANAGERS);
-    EXPECT_EQ(TreeCommits::fromWire(bridge.tree.commits.back()).op, CommitOp::Policy);
-    EXPECT_EQ(bridge.tree.commits.size(), 3u);
-    EXPECT_EQ(bridge.received.size(), 2u) << "one lost race, one landed";
-}
-
-TEST_F(GroupApiLyingBridge, AnAdditionLosingTheRaceToAPolicyChangeIsPlannedAgain) {
-    // The bridge lands carol's rules commit under alice's addition; the retry signs the new policyHash.
-    addUsers({"dave"});
-    const std::string groupId = createGroup({"alice", "bob", "carol"}, OPEN, {"alice", "carol"});
-    const Poco::Dynamic::Var narrowed = policyOf({{"addMembers", "members"}, {"removeMembers", "members"}});
-    bool first = true;
-    bridge.onAdd = [&] {
-        if (std::exchange(first, false)) {
-            policyBy("carol", narrowed);
-        }
-    };
-    client("alice").addGroupMembers(groupId, {GroupMemberToAdd{.user = user("dave"), .role = "user"}});
-    const CommitStatement landed = TreeCommits::fromWire(bridge.tree.commits.back());
-    EXPECT_EQ(landed.op, CommitOp::Add);
-    EXPECT_EQ(landed.seq, 3u);
-    EXPECT_EQ(landed.policyHash, TreeCommits::parseRules(narrowed, "alice").hash) << "the new policy copied";
-    EXPECT_NO_THROW(client("carol").getGroup(groupId));
-}
-
-TEST_F(GroupApiLyingBridge, SECURITY_TheServedPolicyIsTheOneTheChainSigned) {
-    // The bridge widens the served policy without a statement: neither a pinned nor a fresh client takes it.
+TEST_F(GroupApiLyingBridge, TheServedRulesAndRolesAreTheBridgesWord) {
+    // No statement signs them: a pinned and a fresh client both take what the bridge serves.
     const std::string groupId = createGroup({"alice", "bob", "carol"}, std::nullopt);
     client("alice").getGroup(groupId);
     bridge.tree.policy = policyOf({{"addMembers", "members"}, {"removeMembers", "members"}});
-    EXPECT_THROW(client("alice").getGroup(groupId), GroupDataIntegrityException);
-    EXPECT_THROW(client("carol").getGroup(groupId), GroupDataIntegrityException);
+    bridge.tree.managers.insert("carol");
+    const Group pinned = client("alice").getGroup(groupId);
+    EXPECT_EQ(pinned.rules.addMembers, "members");
+    EXPECT_EQ(client("carol").getGroup(groupId).rules.removeMembers, "members");
+}
+
+TEST_F(GroupApiLyingBridge, RolesAndRulesAreSentAsPlainRequests) {
+    // No statement, no counter: a role or rules change leaves the chain where it was.
+    const std::string groupId = createGroup({"alice", "bob", "carol"});
+    const std::size_t statements = bridge.tree.commits.size();
+    const std::int64_t rosterVersion = bridge.tree.rosterVersion;
+    client("alice").setGroupRoles(groupId, {GroupRoleChange{.userId = "bob", .role = "manager"}});
+    EXPECT_EQ(bridge.tree.managers.count("bob"), 1u);
+    client("alice").updateGroupRules(groupId, policyWith({{"addMembers", "nobody"}}));
+    EXPECT_EQ(bridge.tree.rules().addMembers, "nobody");
+    EXPECT_EQ(bridge.tree.commits.size(), statements);
+    EXPECT_EQ(bridge.tree.rosterVersion, rosterVersion);
+    EXPECT_EQ(count("alice", "context.groupSetRoles"), 1u);
+    EXPECT_EQ(count("alice", "context.groupUpdatePolicy"), 1u);
+    EXPECT_NO_THROW(client("carol").getGroup(groupId)) << "the members still verify the chain";
 }
 
 TEST_F(GroupApiLyingBridge, ANonMemberCannotChangeAGroupsPolicy) {
@@ -2275,20 +2213,13 @@ TEST_F(GroupApiLyingBridge, ANonMemberCannotChangeAGroupsPolicy) {
     EXPECT_EQ(count("dave", "context.groupUpdatePolicy"), 0u);
 }
 
-TEST_F(GroupApiLyingBridge, SECURITY_AMemberWithoutTheRoleSignsNothing) {
-    // A mistaken app call by an honest member gives a malicious bridge nothing genuinely signed to land.
-    addUsers({"dave"});
+TEST_F(GroupApiLyingBridge, AMemberWithoutTheRoleIsRefusedByTheBridgeNotTheClient) {
+    // Roles and rules are the bridge's: the client sends, and the bridge (here: one that enforces nothing) decides.
     const std::string groupId = createGroup({"alice", "bob", "carol"}, std::nullopt);
-    EXPECT_THROW(client("bob").removeGroupMembers(groupId, {"carol"}), GroupUnauthorizedSignerException);
-    EXPECT_THROW(client("bob").updateGroupRules(groupId, OPEN), GroupUnauthorizedSignerException);
-    EXPECT_THROW(
-        client("bob").addGroupMembers(groupId, {GroupMemberToAdd{.user = user("dave"), .role = "user"}}),
-        GroupUnauthorizedSignerException
-    );
-    EXPECT_EQ(count("bob", "context.groupRemoveMembers"), 0u);
-    EXPECT_EQ(count("bob", "context.groupUpdatePolicy"), 0u);
-    EXPECT_EQ(count("bob", "context.groupAddMembers"), 0u);
-    EXPECT_TRUE(bridge.received.empty());
+    EXPECT_NO_THROW(client("bob").updateGroupRules(groupId, OPEN));
+    EXPECT_EQ(count("bob", "context.groupUpdatePolicy"), 1u);
+    EXPECT_NO_THROW(client("bob").removeGroupMembers(groupId, {"carol"}));
+    EXPECT_EQ(count("bob", "context.groupRemoveMembers"), 1u);
 }
 
 TEST_F(GroupApiLyingBridge, SECURITY_RulesOutsideTheContractAreNeverSigned) {
@@ -2303,32 +2234,6 @@ TEST_F(GroupApiLyingBridge, SECURITY_RulesOutsideTheContractAreNeverSigned) {
     EXPECT_EQ(count("alice", "context.groupUpdatePolicy"), 0u);
 }
 
-TEST_F(GroupApiLyingBridge, SECURITY_TheReadAfterCompletingAnUnresolvedCommitIsVerifiedBeforeSigning) {
-    // bob's policy change completes his unresolved addition first and reads again. That answer, an unsupported tree
-    // serving a policy that lets anybody change the policy, was taken unverified: bob signed outside his role.
-    quiet = true;
-    addUsers({"dave"});
-    const std::string groupId = createGroup(
-        {"alice", "bob", "carol"}, OPEN
-    );
-    int adds = 0;
-    bridge.onAdd = [&] {
-        if (adds++ == 0) {
-            refuse();
-        }
-    };
-    EXPECT_ANY_THROW(client("bob").addGroupMembers(groupId, {GroupMemberToAdd{.user = user("dave"), .role = "user"}}));
-    bridge.onRead = [&](const std::string& caller, server::GroupInfo& info) {
-        if (caller == "bob" && adds == 2) {
-            info.treeVersion = 2;
-            info.policy = policyOf({{"addMembers", "members"}});
-        }
-    };
-    EXPECT_THROW(client("bob").updateGroupRules(groupId, METADATA_TO_MANAGERS), GroupDataIntegrityException);
-    EXPECT_EQ(adds, 2) << "the addition was not completed first";
-    EXPECT_EQ(count("bob", "context.groupUpdatePolicy"), 0u);
-}
-
 TEST_F(GroupApiLyingBridge, ARulesChangeIsNotTakenForAnotherThatNamesOtherRules) {
     // The op key names the fields asked for: a call asking for other values never returns on the earlier one.
     quiet = true;
@@ -2341,12 +2246,8 @@ TEST_F(GroupApiLyingBridge, ARulesChangeIsNotTakenForAnotherThatNamesOtherRules)
     };
     EXPECT_ANY_THROW(client("alice").updateGroupRules(groupId, policyWith({{"addMembers", "nobody"}})));
     EXPECT_NO_THROW(client("alice").updateGroupRules(groupId, policyWith({{"addMembers", "managers"}})));
-    ASSERT_GE(bridge.received.size(), 2u);
-    const CommitStatement landed = TreeCommits::fromWire(bridge.tree.commits.back());
-    EXPECT_EQ(landed.op, CommitOp::Policy);
-    ASSERT_TRUE(landed.policy.has_value());
-    EXPECT_NE(privmx::utils::Utils::stringifyVar(landed.policy.value()).find(R"("addMembers":"managers")"), std::string::npos)
-        << "the second call returned on the first one's rules";
+    EXPECT_EQ(policies, 2) << "sent again";
+    EXPECT_EQ(bridge.tree.rules().addMembers, "managers") << "the second call returned on the first one's rules";
 }
 
 TEST_F(GroupApiLyingBridge, SECURITY_ASeatTheBridgeAllocatesOutsideTheFreeSeatsIsRefusedBeforeSigning) {
@@ -2524,8 +2425,9 @@ TEST_F(GroupApiLyingBridge, AFailedCarryIsRetriedAfterADisconnect) {
     EXPECT_FALSE(client("carol").getGroup(groupId).error.has_value());
 }
 
-TEST_F(GroupApiLyingBridge, SECURITY_ASeatStrippedReadServingAWiderPolicyDoesNotAcceptANoRolePlane) {
-    // R2-S2: an unseated answer is verified (verifyListed) before the mapper reads its policy and roster.
+TEST_F(GroupApiLyingBridge, ASeatStrippedReadServingAWiderPolicyIsTheBridgesWord) {
+    // An unseated answer is verified (verifyListed) before the mapper reads its policy and roster; the rules are not
+    // signed, so a wider policy the bridge serves is taken, and with it a plane its author wrote without the rule.
     const std::string groupId = createGroup({"alice", "bob", "carol"}, std::nullopt);
     client("bob").updateGroupPublicMeta(groupId, core::Buffer::from("no role"), 1);
     client("carol").getGroup(groupId); // carol holds the epoch's key from an honest read
@@ -2545,30 +2447,10 @@ TEST_F(GroupApiLyingBridge, SECURITY_ASeatStrippedReadServingAWiderPolicyDoesNot
         }
     };
     const Group widened = client("carol").getGroup(groupId);
-    EXPECT_TRUE(widened.error.has_value());
-    EXPECT_TRUE(widened.publicMeta.stdString().empty() && widened.privateMeta.stdString().empty()) << "no metadata";
-    EXPECT_TRUE(widened.groupPubKey.empty());
+    EXPECT_FALSE(widened.error.has_value());
+    EXPECT_EQ(widened.publicMeta.stdString(), "no role");
     bridge.onRead = stripCarol;
     EXPECT_TRUE(client("carol").getGroup(groupId).error.has_value()) << "the honest policy refuses bob's plane";
-}
-
-TEST_F(GroupApiLyingBridge, SECURITY_GetGroupPublicKeyTakesNoCreatorFromAnUnattestedRead) {
-    // getGroup reports an unseated answer with a nonzero status but still copies the served creator; the creator
-    // getGroupPublicKey returns comes from the verified public read instead.
-    const std::string groupId = createGroup({"alice", "bob", "carol"});
-    client("carol").getGroup(groupId);
-    bridge.onRead = [&](const std::string& caller, server::GroupInfo& info) {
-        if (caller != "carol") {
-            return;
-        }
-        auto seats = info.leafAssignment.value();
-        std::replace(seats.begin(), seats.end(), std::string("carol"), std::string());
-        info.leafAssignment = seats;
-        info.ownLeafPosition.reset();
-        info.creator = "bob";
-    };
-    ASSERT_NE(codeOf(client("carol").getGroup(groupId).error), 0);
-    EXPECT_EQ(client("carol").getGroupPublicKey(CONTEXT, groupId).creator, "alice");
 }
 
 TEST_F(GroupApiLyingBridge, SECURITY_AnUnattestedReadMovesNoVersionPin) {
@@ -3237,12 +3119,12 @@ TEST_F(GroupApiLyingBridge, SECURITY_ARecreatedGroupIsAForkInTheNextSession) {
     );
     CommitStatement genesis = TreeCommits::statementFor(
         plan, CommitOp::Create, recreated.resourceId, privmx::utils::Utils::getNowTimestamp(), 1,
-        plan.grantKey.getPublicKey().toBase58DER(), 1, {"alice", "bob"}, {}, "bob", {}, {}, {},
-        TreeCommits::parseRules(OPEN_POLICY, "bob").hash
+        plan.grantKey.getPublicKey().toBase58DER(), 1, {"alice", "bob"}, "bob", {}, {}
     );
-    genesis.policy = OPEN_POLICY;
     TreeCommits::sign(genesis, bob);
-    recreated.create(TreeWire::toCreateTree(plan), plan.grantKey.getPublicKey(), "bob", TreeCommits::toWire(genesis));
+    recreated.create(
+        TreeWire::toCreateTree(plan), plan.grantKey.getPublicKey(), "bob", TreeCommits::toWire(genesis), {}, OPEN_POLICY
+    );
     bridge.tree = recreated;
     EXPECT_THROW(client("alice").resolveGroupPrivKey(groupId, 1), GroupHistoryForkException);
 }
@@ -3578,8 +3460,7 @@ TEST_F(GroupApiLyingBridge, SECURITY_ACompactPinContinuesFromTheReplayedTreeHash
     ASSERT_TRUE(GroupApiImplTestAccess::savePins(client("alice")));
     TreeVerifier::Pin compact = storedPin(groupId, bridge.users.at("alice")).value();
     clients.erase("alice");
-    compact.roster.users.clear();
-    compact.roster.managers.clear();
+    compact.roster.members.clear();
     compact.generations.clear();
     compact.hasRoster = false;
     compact.treeHash = std::string(32, 't');
@@ -3619,7 +3500,7 @@ TEST_F(GroupApiLyingBridge, SECURITY_ACorruptedPreviousIdentityBlobAbortsTheAdop
 }
 
 TEST_F(GroupApiLyingBridge, APreviousIdentityBlobOfAnEarlierLayoutIsTakenAsNoPins) {
-    // A slot an earlier build sealed (version 1, the nine-rule pins): authentic, but nothing this build reads.
+    // A slot an earlier build sealed (version 2, the pins with the group rules): authentic, but nothing this build reads.
     quiet = true;
     store = std::make_shared<MemoryPinStore>();
     const std::string groupId = createGroup({"alice", "bob"});
@@ -3627,8 +3508,8 @@ TEST_F(GroupApiLyingBridge, APreviousIdentityBlobOfAnEarlierLayoutIsTakenAsNoPin
     const PrivateKey previous = bridge.users.at("alice");
     clients.erase("alice");
     const std::string slot = store->keyWith("group-pins/", "/" + previous.getPublicKey().toBase58DER());
-    ASSERT_EQ(PinBlob::VERSION, 2);
-    store->put(slot, core::LocalSeal(previous, PinBlob::LABEL, 1, slot).seal("an earlier layout"));
+    ASSERT_EQ(PinBlob::VERSION, 3);
+    store->put(slot, core::LocalSeal(previous, PinBlob::LABEL, 2, slot).seal("an earlier layout"));
     changeKeyOf(bridge, clients, "alice");
     EXPECT_NO_THROW(client("alice").adoptPreviousIdentity(previous));
     EXPECT_EQ(GroupApiImplTestAccess::pinnedSeq(client("alice"), groupId), 0u) << "nothing adopted";
@@ -4376,30 +4257,6 @@ TEST_F(GroupApiLyingBridge, SECURITY_AFloorAboveTheVerifiedEpochIsNotRememberedB
 
 TEST_F(GroupApiLyingBridge, TheArchiveSpanLimitIsTheBridges) {
     EXPECT_EQ(GroupApiImplTestAccess::maxArchiveSpans(), 128u) << "MAX_ARCHIVE_SPANS in the Bridge's GroupLimits";
-}
-
-TEST_F(GroupApiLyingBridge, SECURITY_AHintOnAChainItsMembersCouldNotSignFailsTheReadAsAFork) {
-    // The hint's digest is that of a rules change bob (a user; changeRules is the managers') genuinely signed, and
-    // the bridge serves it on the chain, below the head. The replay from genesis to the hint meets a signer out of
-    // its role: a fork, as for any hint the honest chain does not reach, not a refused signer.
-    quiet = true;
-    store = std::make_shared<MemoryPinStore>();
-    const std::string groupId =
-        createGroup({"alice", "bob"}, policyWith({{"addMembers", "members"}, {"removeMembers", "members"}}));
-    const PrivateKey previous = changeKeyOf(bridge, clients, "alice");
-    client("bob").getGroup(groupId);
-    ASSERT_TRUE(GroupApiImplTestAccess::savePins(client("bob")));
-    policyBy("bob", bridge.tree.policy); // the same rules again, signed by bob: nothing but his role is off
-    const CommitStatement forged = TreeCommits::fromWire(bridge.tree.commits.back());
-    selfUpdateBy("bob"); // the head the bridge serves, chained from the out-of-role statement
-    TreeVerifier::PinSet planted;
-    TreeVerifier::Pin hint;
-    hint.contextId = CONTEXT;
-    hint.seq = forged.seq;
-    hint.digest = TreeCommits::digest(forged);
-    planted.tree[groupId] = hint;
-    plantSlot(*store, previous, bridge.users.at("bob"), planted);
-    EXPECT_THROW(clientAdopting("alice", previous).getGroup(groupId), GroupHistoryForkException);
 }
 
 TEST_F(GroupApiLyingBridge, SECURITY_AChainFromTheUnresolvedRemovalThatEndsAtAnotherDigestIsNotItsLanding) {

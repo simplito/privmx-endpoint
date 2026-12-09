@@ -52,7 +52,8 @@ struct GroupRoleChange {
 };
 
 /**
- * Who may do what in a Group, as the Group's signed statements bind it. Every rule is "managers", "members" or
+ * Who may do what in a Group. Kept and enforced by the Bridge, not signed: the client takes them, and the members'
+ * roles, on the Bridge's word. Every rule is "managers", "members" or
  * "nobody", and defaults to "managers". An operation needs every rule it touches: adding a manager needs `addMembers`
  * and `changeRoles`, removing one `removeMembers` and `changeRoles`. Fixed, with no rule: any member
  * may rotate the Group key (GroupApi::rotateGroupKey) and renew its own leaf; nobody removes themselves (another
@@ -114,8 +115,8 @@ struct GroupLogEntry {
     /** 1 for the creation, one more for each later statement. */
     int64_t seq;
     /**
-     * "create", "add", "remove", "reseat" (a member's key replaced, see GroupApi::replaceGroupMemberKeys), "roles",
-     * "rotate", "policy" (a change of the Group's rules) or "selfUpdate".
+     * "create", "add", "remove", "reseat" (a member's key replaced, see GroupApi::replaceGroupMemberKeys), "rotate"
+     * or "selfUpdate". Role and rule changes are not in the log: they are the Bridge's, not signed statements.
      */
     std::string kind;
     /** The member who signed it, and the identity key it was signed with. */
@@ -126,9 +127,8 @@ struct GroupLogEntry {
     /** The Group's key epoch and roster version after it. */
     int64_t keyVersion;
     int64_t rosterVersion;
-    /** For "add": who joined as a user or as a manager. For "roles": who became one. */
-    std::vector<std::string> addedUsers;
-    std::vector<std::string> addedManagers;
+    /** For "add": who joined (in whichever role: roles are not signed). */
+    std::vector<std::string> added;
     /** For "remove": who left. For "reseat": whose key was replaced. */
     std::vector<std::string> removed;
 };
@@ -234,7 +234,8 @@ struct Group {
     std::string visibleTo;
 
     /**
-     * the Group's signed rules (GroupRules). Empty strings when the rules served do not parse
+     * the Group's rules (GroupRules), as the Bridge serves them: enforced by the Bridge, not verified by the client.
+     * Empty strings when the rules served do not parse
      */
     GroupRules rules;
 };
@@ -305,7 +306,7 @@ struct GroupSummary {
     int64_t rosterVersion;
 
     /**
-     * Group's rules as the listing serves them, unverified (a listing carries no signed statement). Empty strings
+     * Group's rules as the listing serves them: the Bridge's, never signed (see GroupRules). Empty strings
      * when they do not parse
      */
     GroupRules rules;
@@ -498,8 +499,7 @@ struct GroupPublicKey {
     /** Base58-DER. */
     std::string pubKey;
     /**
-     * Who created the Group. The Bridge's field, held to the Group's latest signed statement: the creator is
-     * part of the rules every statement signs.
+     * Who created the Group, as the Bridge serves it. Not signed: the creator holds no privilege of its own.
      */
     std::string creator;
 };
