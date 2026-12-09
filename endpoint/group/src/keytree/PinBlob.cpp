@@ -58,6 +58,7 @@ std::string PinBlob::encodeRecord(const std::string& groupId, const Pin& pin, co
     be::putLp(out, pin.groupPubKey);
     be::putU64(out, pin.rosterVersion);
     be::putLp(out, pin.roster.hash);
+    be::putLp(out, pin.creator);
     be::putLp(out, pin.treeHash);
     be::putU64(out, pin.refusedSeq);
     be::putU64(out, pin.seenAt);
@@ -177,6 +178,7 @@ std::optional<PinSet> PinBlob::decode(const std::string& body) {
             pin.groupPubKey = in.lp();
             pin.rosterVersion = in.u64();
             pin.roster.hash = in.lp();
+            pin.creator = in.lp();
             pin.treeHash = in.lp();
             pin.refusedSeq = in.u64();
             pin.seenAt = in.u64();

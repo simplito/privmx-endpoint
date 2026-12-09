@@ -1738,6 +1738,31 @@ TEST_F(TreeVerification, SECURITY_RolesAndRulesAreTheBridgesWord) {
     EXPECT_TRUE(refuses([&] { TreeVerifier().verifyListed(served, environment()); }));
 }
 
+TEST_F(TreeVerification, SECURITY_TheServedCreatorIsTheGenesisCommitter) {
+    create(40, 0);
+    remove(id(35), {id(5)});
+    server::GroupInfo served = bridge.serve(id(9), false);
+    EXPECT_NO_THROW(TreeVerifier().verify(served, TreeVerifier::Scope::Path, environment()));
+    EXPECT_NO_THROW(verify(id(9), false));
+    served.creator = id(9);
+    EXPECT_TRUE(refuses([&] { TreeVerifier().verify(served, TreeVerifier::Scope::Path, environment()); }))
+        << "a first contact";
+    EXPECT_TRUE(refuses([&] { TreeVerifier().verifyListed(served, environment()); })) << "a listing";
+    EXPECT_TRUE(refuses([&] { verifierOf(id(9)).verify(served, TreeVerifier::Scope::Path, environment()); }))
+        << "a pinned client";
+    // The pin keeps it, and a replay from genesis holds a pin to it.
+    TreeVerifier own;
+    own.pinCommitted(GROUP_ID, "ctx", TreeCommits::fromWire(bridge.commits.back()), members());
+    EXPECT_NO_THROW(own.verify(bridge.serve(id(9), false), TreeVerifier::Scope::Path, environment()));
+    TreeVerifier::PinSet pins;
+    pins.tree = verifierOf(id(9)).exportPins(true);
+    pins.tree.at(GROUP_ID).creator = id(9);
+    pins.tree.at(GROUP_ID).hasRoster = false;
+    TreeVerifier lied;
+    lied.mergeStored(pins.tree);
+    EXPECT_TRUE(refuses([&] { lied.epochOpeners(GROUP_ID, "ctx", environment()); }));
+}
+
 TEST_F(TreeVerification, SECURITY_ARemovalRelabelledAsSelfUpdateIsRefused) {
     // A selfUpdate may move nothing but the tree: a removal signed as one is refused.
     create(40, 0);

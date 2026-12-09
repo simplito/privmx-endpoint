@@ -499,7 +499,8 @@ struct GroupPublicKey {
     /** Base58-DER. */
     std::string pubKey;
     /**
-     * Who created the Group, as the Bridge serves it. Not signed: the creator holds no privilege of its own.
+     * Who created the Group: the member who signed its first statement, held to it (and pinned). It holds no
+     * privilege of its own; an app checks it before trusting a Group found under a derived id.
      */
     std::string creator;
 };

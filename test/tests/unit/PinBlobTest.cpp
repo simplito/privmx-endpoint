@@ -42,6 +42,7 @@ Pin pinAt(std::uint64_t seq, const std::string& digest, std::uint64_t seenAt = 1
     pin.keyVersion = 2;
     pin.groupPubKey = "GPK";
     pin.rosterVersion = 3;
+    pin.creator = "carol";
     pin.treeHash = "TH" + digest;
     pin.contextId = "ctx";
     pin.generations = {{1, 4}, {3, 7}};
@@ -65,6 +66,7 @@ void expectSameRecord(const Pin& a, const Pin& b, bool full) {
     EXPECT_EQ(a.groupPubKey, b.groupPubKey);
     EXPECT_EQ(a.rosterVersion, b.rosterVersion);
     EXPECT_EQ(a.roster.hash, b.roster.hash);
+    EXPECT_EQ(a.creator, b.creator);
     EXPECT_EQ(a.treeHash, b.treeHash);
     EXPECT_EQ(a.refusedSeq, b.refusedSeq);
     EXPECT_EQ(a.seenAt, b.seenAt);

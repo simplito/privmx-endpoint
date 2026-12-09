@@ -51,6 +51,42 @@ std::set<std::string> TreeVerifier::asSet(const std::vector<std::string>& values
     return std::set<std::string>(values.begin(), values.end());
 }
 
+std::string TreeVerifier::assertCreator(
+    const std::string& groupId,
+    const std::string& contextId,
+    const std::string& served,
+    const CommitStatement& latest,
+    const Environment& environment
+) {
+    std::string creator;
+    {
+        std::lock_guard lock(_mutex);
+        const auto it = _pins.find(groupId);
+        if (it != _pins.end() && it->second.contextId == contextId) {
+            creator = it->second.creator;
+        }
+    }
+    if (creator.empty()) {
+        // ponytail: one extra request per first contact; serve seq 1 beside the latest if listings feel it.
+        const server::GroupGetTreeCommitsResult answer = environment.commitsBetween(0, 1);
+        if (answer.commits.size() != 1) {
+            throw GroupDataIntegrityException("no genesis statement served");
+        }
+        const CommitStatement genesis = parse(answer.commits.front());
+        if (genesis.seq != 1 ||
+            genesis.op != CommitOp::Create ||
+            (latest.seq == 1 && TreeCommits::signedBytes(genesis) != TreeCommits::signedBytes(latest))) {
+            throw GroupDataIntegrityException("a genesis statement that is not this group's creation");
+        }
+        verifyStatements(groupId, contextId, {genesis}, environment);
+        creator = genesis.committer;
+    }
+    if (served != creator) {
+        throw GroupDataIntegrityException("the served creator is not the committer of the group's genesis");
+    }
+    return creator;
+}
+
 std::vector<std::string> TreeVerifier::membersOf(const server::GroupInfo& group) {
     std::vector<std::string> members = group.users;
     members.insert(members.end(), group.managers.begin(), group.managers.end());
@@ -330,6 +366,9 @@ void TreeVerifier::step(
     if (!newEpoch && statement.groupPubKey != head.groupPubKey) {
         throw GroupDataIntegrityException("a grant key moved outside a new epoch");
     }
+    if (create) {
+        head.creator = statement.committer;
+    }
     if (op == CommitOp::Rotate && (!statement.path.empty() || (adjacent && statement.treeHash != head.treeHash))) {
         throw GroupDataIntegrityException("a rotation that moves the tree");
     }
@@ -507,8 +546,10 @@ void TreeVerifier::verify(const server::GroupInfo& group, Scope scope, const Env
                 throw GroupHistoryForkException(); // a node served at a generation older than one already seen
             }
         }
+        // After the history: a different genesis under the pinned id is a fork, reported as one.
+        const std::string creator = assertCreator(group.id, group.contextId, group.creator, latest, environment);
         // Everything passed; only now does this state become the reference for the next read.
-        if (storeIfPinned(group.id, pin, group.contextId, latest, membersOf(group), state.nodes)) {
+        if (storeIfPinned(group.id, pin, group.contextId, latest, membersOf(group), creator, state.nodes)) {
             return;
         }
     }
@@ -535,6 +576,7 @@ bool TreeVerifier::storeIfPinned(
     const std::string& contextId,
     const CommitStatement& latest,
     const std::vector<std::string>& members,
+    const std::string& creator,
     const std::vector<TreeNodeState>& nodes
 ) {
     std::optional<bool> moved;
@@ -546,7 +588,7 @@ bool TreeVerifier::storeIfPinned(
             return false;
         }
         const Snapshot before = snapshotOf(stored);
-        storeLocked(stored, contextId, latest, members);
+        storeLocked(stored, contextId, latest, members, creator);
         bool raised = false;
         for (const TreeNodeState& node : nodes) {
             raised = raiseGeneration(stored.generations, node.nodeIndex, node.generation) || raised;
@@ -564,6 +606,7 @@ TreeVerifier::Snapshot TreeVerifier::snapshotOf(const Pin& pin) {
         .digest = pin.digest,
         .keyVersion = pin.keyVersion,
         .rosterHash = pin.roster.hash,
+        .creator = pin.creator,
         .refusedSeq = pin.refusedSeq,
         .hasRoster = pin.hasRoster
     };
@@ -578,6 +621,7 @@ std::optional<bool> TreeVerifier::movedLocked(
     const bool major = before.contextId != after.contextId ||
         before.keyVersion != after.keyVersion ||
         before.rosterHash != after.roster.hash ||
+        before.creator != after.creator ||
         after.refusedSeq > before.refusedSeq;
     const bool minor = before.seq != after.seq ||
         before.digest != after.digest ||
@@ -656,8 +700,15 @@ void TreeVerifier::storeLocked(
     Pin& stored,
     const std::string& contextId,
     const CommitStatement& latest,
-    const std::vector<std::string>& members
+    const std::vector<std::string>& members,
+    const std::string& creator
 ) {
+    if (!creator.empty() && !stored.creator.empty() && stored.creator != creator) {
+        throw GroupDataIntegrityException("a creator other than the pinned one");
+    }
+    if (!creator.empty()) {
+        stored.creator = creator;
+    }
     stored.contextId = contextId;
     stored.seq = latest.seq;
     stored.digest = TreeCommits::digest(latest);
@@ -681,6 +732,9 @@ void TreeVerifier::verifyListed(const server::GroupInfo& summary, const Environm
     }
     bool checkedNow = movesPin(summary.id, latest);
     verifyStatements(summary.id, summary.contextId, {latest}, environment, checkedNow);
+    const auto creator = [&] {
+        return assertCreator(summary.id, summary.contextId, summary.creator, latest, environment);
+    };
 
     // A group this process has verified is taken only as a continuation of that state; below the pin is the caller's.
     // Against the pin as it stands when this one is stored, as in `verify`.
@@ -691,12 +745,14 @@ void TreeVerifier::verifyListed(const server::GroupInfo& summary, const Environm
         }
         if (pin.seq != 0) {
             if (latest.seq < pin.seq) {
+                creator();
                 return; // `pinnedSeq` tells the caller
             }
             if (latest.seq == pin.seq) {
                 if (TreeCommits::digest(latest) != pin.digest) {
                     throw GroupHistoryForkException(); // at the pinned seq, only the pinned statement
                 }
+                creator();
                 return;
             } else {
                 assertValidNow(summary.id, summary.contextId, latest, environment, checkedNow);
@@ -705,7 +761,7 @@ void TreeVerifier::verifyListed(const server::GroupInfo& summary, const Environm
         }
         // Pinned like a member's read, so the next listing cannot go back to a state from before a removal. No tree
         // was checked, so no generations: those stay whatever a member's read pinned.
-        if (storeIfPinned(summary.id, pin, summary.contextId, latest, membersOf(summary), {})) {
+        if (storeIfPinned(summary.id, pin, summary.contextId, latest, membersOf(summary), creator(), {})) {
             return;
         }
     }
@@ -732,7 +788,7 @@ void TreeVerifier::pinCommitted(
             throw GroupHistoryForkException(); // the bridge took this commit at a seq it has served another one at
         }
         const Snapshot before = snapshotOf(stored);
-        storeLocked(stored, contextId, statement, members);
+        storeLocked(stored, contextId, statement, members, statement.seq == 1 ? statement.committer : std::string());
         bool raised = false;
         for (const StatementNode& node : statement.path) {
             raised = raiseGeneration(stored.generations, node.nodeIndex, node.generation) || raised;
@@ -850,6 +906,11 @@ TreeVerifier::Openers TreeVerifier::openersAt(
     }
     chainFromGenesis(groupId, contextId, known, pinSeq, pinDigest, environment);
     std::lock_guard lock(_mutex);
+    // The chain from genesis names the creator: a pinned one taken off a first contact must be that one.
+    const auto pinned = _pins.find(groupId);
+    if (pinned != _pins.end() && !pinned->second.creator.empty() && pinned->second.creator != known.head.creator) {
+        throw GroupDataIntegrityException("the pinned creator is not the committer of the group's genesis");
+    }
     const auto stored = _openers.get(groupId);
     if (stored.isNull() || stored->head.seq < known.head.seq) {
         _openers.add(groupId, known);

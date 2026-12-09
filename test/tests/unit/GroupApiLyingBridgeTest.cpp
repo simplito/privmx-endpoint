@@ -2453,6 +2453,36 @@ TEST_F(GroupApiLyingBridge, ASeatStrippedReadServingAWiderPolicyIsTheBridgesWord
     EXPECT_TRUE(client("carol").getGroup(groupId).error.has_value()) << "the honest policy refuses bob's plane";
 }
 
+TEST_F(GroupApiLyingBridge, SECURITY_AServedCreatorOtherThanTheGenesisCommitterIsRefused) {
+    // The creator is the committer of the seq-1 statement: an app trusts a group found under a derived id by it, so
+    // neither a pinned client nor a fresh one takes another name for it.
+    const std::string groupId = createGroup({"alice", "bob", "carol"});
+    client("carol").getGroup(groupId); // pinned with its creator
+    EXPECT_EQ(client("carol").getGroupPublicKey(CONTEXT, groupId).creator, "alice");
+    bridge.onRead = [&](const std::string&, server::GroupInfo& info) { info.creator = "bob"; };
+    const auto notBob = [&](const std::string& caller) {
+        try {
+            const Group read = client(caller).getGroup(groupId);
+            return read.creator != "bob" || read.error.has_value();
+        } catch (const GroupDataIntegrityException&) {
+            return true;
+        }
+    };
+    EXPECT_TRUE(notBob("carol")) << "a pinned client";
+    EXPECT_TRUE(notBob("bob")) << "a first contact fetches the genesis statement";
+    const auto publicCreator = [&](const std::string& caller) -> std::string {
+        try {
+            return client(caller).getGroupPublicKey(CONTEXT, groupId).creator;
+        } catch (const GroupDataIntegrityException&) {
+            return "refused";
+        }
+    };
+    EXPECT_NE(publicCreator("carol"), "bob");
+    EXPECT_NE(publicCreator("bob"), "bob");
+    bridge.onRead = [](const std::string&, server::GroupInfo&) {};
+    EXPECT_EQ(client("bob").getGroupPublicKey(CONTEXT, groupId).creator, "alice");
+}
+
 TEST_F(GroupApiLyingBridge, SECURITY_AnUnattestedReadMovesNoVersionPin) {
     // getGroup refuses an unseated answer whose statement is behind the pin as not attested; its metadata planes must
     // not move the version pins on the way (base: stored before the refusal, so a pin rose on a refused answer).

@@ -44,6 +44,8 @@ namespace keytree {
 //   - The bridge may withhold or delay commits.
 //   - Roles (users vs managers) and the group's rules are not signed: they grant no key, so the bridge keeps and
 //     enforces them and they are taken on its word. Only who is a member is verified.
+// The creator is: the committer of the seq-1 statement. The served `creator` must be that member (an app trusts
+// a group found under a derived id by its creator), and the pin keeps it.
 // Failures throw GroupDataIntegrityException, rollbacks GroupHistoryForkException.
 class TreeVerifier {
 public:
@@ -175,6 +177,8 @@ public:
         std::string groupPubKey;
         std::uint64_t rosterVersion = 0;
         std::string treeHash;
+        // The committer of the seq-1 statement; empty until the chain from genesis, or its seq-1 statement, is read.
+        std::string creator;
     };
 
     // What a verified state leaves behind for the next read of the same group: the head at its latest statement.
@@ -247,6 +251,17 @@ private:
     // The latest statement, refused when it is read ahead of this clock: that bounds how far a member and a
     // misbehaving bridge can push the dates the UserVerifier is asked at. Twice the bridge's own tolerance.
     static CommitStatement parseLatest(const server::GroupTreeCommit& wire);
+
+    // The group's creator: the pinned one, else the committer of the seq-1 statement, fetched and checked as
+    // genuine and as this group's creation (TOFU, like the rest of a first contact; a later replay from genesis
+    // holds the pin to it). Throws GroupDataIntegrityException when `served` is someone else.
+    std::string assertCreator(
+        const std::string& groupId,
+        const std::string& contextId,
+        const std::string& served,
+        const CommitStatement& latest,
+        const Environment& environment
+    );
 
     // The served members: users and managers, whatever their role.
     static std::vector<std::string> membersOf(const server::GroupInfo& group);
@@ -361,6 +376,7 @@ private:
         const std::string& contextId,
         const CommitStatement& latest,
         const std::vector<std::string>& members,
+        const std::string& creator,
         const std::vector<TreeNodeState>& nodes
     );
     // What `movedLocked` compares: a pin's persisted scalars, without its roster (a 16k roster is not copied per read).
@@ -370,6 +386,7 @@ private:
         std::string digest;
         std::uint64_t keyVersion = 0;
         std::string rosterHash;
+        std::string creator;
         std::uint64_t refusedSeq = 0;
         bool hasRoster = true;
     };
@@ -385,12 +402,14 @@ private:
     // Never under `_mutex`.
     void notifyPinsMoved(std::optional<bool> major);
 
-    // `stored` moved to `latest` and the members it signed; under `_mutex`. Generations are the caller's.
+    // `stored` moved to `latest` and the members it signed, and `creator` when not empty; under `_mutex`. Throws
+    // GroupDataIntegrityException for a creator other than the pinned one. Generations are the caller's.
     static void storeLocked(
         Pin& stored,
         const std::string& contextId,
         const CommitStatement& latest,
-        const std::vector<std::string>& members
+        const std::vector<std::string>& members,
+        const std::string& creator
     );
 
     // `epochOpeners`' last answer per group, extended by the statements since rather than fetched again from seq 1.
