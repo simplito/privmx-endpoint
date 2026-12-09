@@ -521,3 +521,60 @@ TEST_F(GroupSpaceTest, a_deleted_spaces_id_is_never_taken_again) {
         privmx::endpoint::server::DuplicateResourceIdException
     );
 }
+
+TEST_F(GroupSpaceTest, public_meta_in_json_reaches_the_bridge_as_an_object_too) {
+    // The object copy is what the Bridge filters on; the bytes are what a reader gets back, JSON or not.
+    const std::string created = R"({"name":"crm","tags":["a","b"]})";
+    const std::string updated = R"({"name":"crm","tags":[]})";
+    const std::string spaceId =
+        groupApi->createSpace(contextId(), {person(1, "manager")}, text(created), text("q"));
+    EXPECT_EQ(groupApi->getSpace(spaceId).publicMeta.stdString(), created);
+    ASSERT_NO_THROW({ groupApi->updateSpacePublicMeta(spaceId, text(updated), 1); });
+    EXPECT_EQ(groupApi->getSpace(spaceId).publicMeta.stdString(), updated);
+    ASSERT_NO_THROW({ groupApi->updateSpacePublicMeta(spaceId, text("not json"), 2); });
+    EXPECT_EQ(groupApi->getSpace(spaceId).publicMeta.stdString(), "not json");
+}
+
+TEST_F(GroupSpaceTest, a_space_is_listed_by_a_field_of_the_public_meta_it_holds_now) {
+    // The other half of the object copy: a Bridge that filters Spaces answers `queryAsJson` with the Space whose
+    // current public meta holds the field. A Space whose public meta is not JSON answers no such query.
+    const std::string crm =
+        groupApi->createSpace(contextId(), {person(1, "manager")}, text(R"({"name":"crm"})"), text("q"));
+    const std::string docs =
+        groupApi->createSpace(contextId(), {person(1, "manager")}, text(R"({"name":"docs"})"), text("q"));
+    const std::string plain = groupApi->createSpace(contextId(), {person(1, "manager")}, text("plain"), text("q"));
+    const auto named = [&](const std::string& query) {
+        std::vector<std::string> ids;
+        for (const SpaceState& space : groupApi
+                 ->listSpaces(
+                     contextId(),
+                     core::PagingQuery{
+                         .skip = 0, .limit = 100, .sortOrder = "asc", .lastId = std::nullopt,
+                         .sortBy = std::nullopt, .queryAsJson = query
+                     }
+                 )
+                 .readItems) {
+            ids.push_back(space.spaceId);
+        }
+        return ids;
+    };
+    EXPECT_EQ(named(R"({"name":"crm"})"), std::vector<std::string>{crm});
+    EXPECT_EQ(named(R"({"name":"docs"})"), std::vector<std::string>{docs});
+    EXPECT_TRUE(named(R"({"name":"plain"})").empty());
+
+    // The plane is written over, so a renamed Space answers to its new name and to nothing else.
+    ASSERT_NO_THROW({ groupApi->updateSpacePublicMeta(crm, text(R"({"name":"sales"})"), 1); });
+    EXPECT_TRUE(named(R"({"name":"crm"})").empty());
+    EXPECT_EQ(named(R"({"name":"sales"})"), std::vector<std::string>{crm});
+    // Every Space is still listed unfiltered, `plain` included.
+    EXPECT_EQ(
+        groupApi
+            ->listSpaces(
+                contextId(),
+                core::PagingQuery{.skip = 0, .limit = 100, .sortOrder = "asc", .lastId = std::nullopt}
+            )
+            .readItems.size(),
+        3u
+    );
+    EXPECT_EQ(groupApi->getSpace(plain).publicMeta.stdString(), "plain");
+}
