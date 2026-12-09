@@ -26,8 +26,9 @@ class GroupApiImpl;
  * key material, so the Bridge keeps and enforces them, and this client takes them on the Bridge's word (as
  * Signal and Matrix do for admin rights). Confidentiality is unchanged, since a member already holds the Group's key
  * and could pass on the data; what a member colluding with the Bridge gains is control over membership (add, remove,
- * reseat, metadata edits) regardless of the rules, and every such change is still signed by that member and
- * attributable in the group log (getGroupLog), while the Bridge alone cannot add, remove or reseat anyone. The
+ * reseat, metadata edits) regardless of the rules. Every such change is still signed by that member: membership
+ * changes are attributable in the group log (getGroupLog), metadata edits by their author. The Bridge alone cannot
+ * add, remove or reseat anyone. The
  * creator is signed (it signs the Group's first statement) and verified.
  *
  * A Group created before group rules existed (Bridge 3.1.0) is refused with server::GroupRulesUnsupportedException
