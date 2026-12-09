@@ -24,8 +24,11 @@ class GroupApiImpl;
  * Trust model: who is a member of a Group, its keys and their history are signed by the members and verified by
  * this client. The members' roles ("user" or "manager") and the Group's rules (GroupRules) are not: they grant no
  * key material, so the Bridge keeps and enforces them, and this client takes them on the Bridge's word (as
- * Signal and Matrix do for admin rights). A Bridge that lies about roles or rules can let somebody do what the rules
- * forbid, but never read what the members' keys protect.
+ * Signal and Matrix do for admin rights). Confidentiality is unchanged, since a member already holds the Group's key
+ * and could pass on the data; what a member colluding with the Bridge gains is control over membership (add, remove,
+ * reseat, metadata edits) regardless of the rules, and every such change is still signed by that member and
+ * attributable in the group log (getGroupLog), while the Bridge alone cannot add, remove or reseat anyone. The
+ * creator is signed (it signs the Group's first statement) and verified.
  *
  * A Group created before group rules existed (Bridge 3.1.0) is refused with server::GroupRulesUnsupportedException
  * on every commit: it must be recreated.
