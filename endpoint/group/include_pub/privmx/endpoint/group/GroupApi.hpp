@@ -21,6 +21,12 @@ class GroupApiImpl;
 /**
  * 'GroupApi' is a class representing Endpoint's API for Groups.
  *
+ * Trust model: who is a member of a Group, its keys and their history are signed by the members and verified by
+ * this client. The members' roles ("user" or "manager") and the Group's rules (GroupRules) are not: they grant no
+ * key material, so the Bridge keeps and enforces them, and this client takes them on the Bridge's word (as
+ * Signal and Matrix do for admin rights). A Bridge that lies about roles or rules can let somebody do what the rules
+ * forbid, but never read what the members' keys protect.
+ *
  * A Group created before group rules existed (Bridge 3.1.0) is refused with server::GroupRulesUnsupportedException
  * on every commit: it must be recreated.
  *
@@ -65,7 +71,7 @@ public:
      * rights) to the created Group
      * @param publicMeta public (unencrypted) metadata
      * @param privateMeta private (encrypted) metadata
-     * @param rules Group's rules (GroupRules), signed into the Group's state with the creator; an unset one takes
+     * @param rules Group's rules (GroupRules), kept and enforced by the Bridge (not signed); an unset one takes
      * its default ("managers"). GroupRulesUpdate::createImmutable is the preset of a Group
      * whose membership, roles and rules never change. The creator must hold `editPublicMeta` and `editPrivateMeta`
      * under them, or it could not write the Group's metadata.
@@ -205,10 +211,11 @@ public:
     int64_t replaceGroupMemberKeys(const std::string& groupId, const std::vector<std::string>& userIds);
 
     /**
-     * Changes the role of members already in the Group. No key moves: a role decides what the Bridge and the other
-     * members accept from somebody, not what they can read.
+     * Changes the role of members already in the Group. No key moves and nothing is signed: a role decides what the
+     * Bridge accepts from somebody, not what they can read. Roles are the Bridge's state, enforced by it and not
+     * verified by the client.
      *
-     * Allowed by the `changeRoles` rule. Refused when it would leave a Group that has managers with none. A failed
+     * Allowed by the `changeRoles` rule (enforced by the Bridge). Refused when it would leave a Group that has managers with none. A failed
      * call may still take effect (see the class note).
      *
      * A demotion refuses a metadata plane written by an author who loses that plane's rule with it: carried
@@ -220,15 +227,14 @@ public:
     void setGroupRoles(const std::string& groupId, const std::vector<GroupRoleChange>& changes);
 
     /**
-     * Changes the Group's rules (GroupRules), as a signed commit by a member the current rules allow `changeRules`.
+     * Changes the Group's rules (GroupRules), by a member the current rules allow `changeRules`.
      *
-     * The rules and the creator are part of the Group's signed state; every member follows the change along the
-     * commit chain. The call is refused for non-members and, before anything is signed, for a member without
-     * `changeRules`. It may be retried internally when another commit lands concurrently. No key, epoch or roster
+     * The rules are the Bridge's state, enforced by it and not verified by the client: nothing is signed. The call
+     * is refused for non-members, and by the Bridge for a member without `changeRules`. No key, epoch or roster
      * moves, and neither metadata version moves.
      *
      * A narrowing of `editPublicMeta` or `editPrivateMeta` refuses that plane when its author loses the rule: this
-     * call carries such a plane forward under the caller's name, and is refused before signing when the caller itself
+     * call carries such a plane forward under the caller's name, and is refused before sending when the caller itself
      * would lose that plane's rule while such a plane exists. Until that carry-forward completes (it is retried by
      * this client's next call on the Group if it fails), `getGroup` returns a set `error` for such a plane,
      * also to concurrent readers; any write of the plane by a member holding its rule repairs it.
@@ -240,7 +246,8 @@ public:
 
     /**
      * The Group's history: every signed statement since its creation, verified from the first to the one the Group
-     * is at now (the chain, what each kind of statement may change, the role of whoever signed it).
+     * is at now (the chain, what each kind of statement may change, that whoever signed it was a member). Role and
+     * rules changes are not statements: they are the Bridge's state and not in the log.
      *
      * Reads the whole chain on every call, so its cost grows with the Group's age, not with `limit`.
      *

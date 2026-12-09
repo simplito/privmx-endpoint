@@ -87,6 +87,8 @@ DECLARE_ENDPOINT_EXCEPTION(EndpointGroupException, GroupPublicDataMismatchExcept
 DECLARE_ENDPOINT_EXCEPTION(EndpointGroupException, GroupDataIntegrityException, "Failed group data integrity check", 0x000A)
 // 0x000B: reserved, no longer thrown; kept so the code is not reused.
 DECLARE_ENDPOINT_EXCEPTION(EndpointGroupException, GroupChainBrokenException, "Group version chain link broken", 0x000B)
+// A Space statement by somebody its rules do not allow, or a Group call refused before sending because the caller
+// lacks a rule as the Bridge serves it. Group commit statements no longer carry roles or rules.
 DECLARE_ENDPOINT_EXCEPTION(EndpointGroupException, GroupUnauthorizedSignerException, "Group commit signer not allowed by group policy", 0x000C)
 DECLARE_ENDPOINT_EXCEPTION(EndpointGroupException, GroupMembershipMismatchException, "Group membership in signed data does not match bridge-served fields", 0x000D)
 DECLARE_ENDPOINT_EXCEPTION(EndpointGroupException, InvalidSubscriptionQueryException, "Invalid subscriptionQuery", 0x000E)
