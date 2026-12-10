@@ -222,6 +222,14 @@ public:
      * and for nothing dated later. The knowledge lives in this connection's memory, and in its PinStore when it has
      * one.
      *
+     * The change is checked, not taken on the application's word: `newPubKey` must be the key the Bridge lists for
+     * `userId` in that Context right now (the call asks the Bridge, so it is not free), `previousPubKey` must be the
+     * key this connection knows the user by, and neither key may already be pinned to another user of that Context.
+     * Pass a pair the application has checked for itself: the pair a failed decryption reports in its details names
+     * the author the envelope claims, which is the writer's word, so a member of the Context could otherwise have
+     * their own key pinned as another user's by handing those details straight to this call. A user the Bridge no
+     * longer lists in the Context has no key change to accept here.
+     *
      * A GroupApi envelope is checked as of now, not as of the date it claims (that date is the signer's word, and a
      * stolen retired key could backdate it): an envelope signed with `previousPubKey` is refused once this call
      * retired it, as it is after Connection::renewIdentity. Re-encrypt what must stay readable before the change.
@@ -230,8 +238,10 @@ public:
      * @param userId ID of the user
      * @param previousPubKey the key the user had, in Base58DER
      * @param newPubKey the key the user has now, in Base58DER
-     * @throws InvalidParamsException when `previousPubKey` is not the key this connection knows the user by, or when
-     * key continuity is not on: the application's own UserVerifier decides then, and is the thing to update
+     * @throws InvalidParamsException when `newPubKey` is not the key the Bridge lists for `userId` there, when
+     * `previousPubKey` is not the key this connection knows the user by, when either key is pinned to another user
+     * of that Context, or when key continuity is not on: the application's own UserVerifier decides then, and is
+     * the thing to update
      */
     void acceptKeyChange(
         const std::string& contextId,
