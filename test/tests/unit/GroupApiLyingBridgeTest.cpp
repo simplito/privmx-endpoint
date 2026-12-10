@@ -4911,6 +4911,7 @@ TEST_F(GroupApiLyingBridge, SECURITY_OnlyAReadThatReturnsTheCreatorReplaysTheCha
     // only, no walk from genesis. A later read that returns the creator still holds it to the chain's genesis.
     quiet = true;
     const std::string groupId = createGroup({"alice", "bob"});
+    bridge.visibleToContext = true; // carol reads and writes to it from outside
     selfUpdateBy("bob"); // seq 2: the creator is no longer the latest statement's committer
     client("carol").encryptAsOutsider(CONTEXT, groupId, message("m1"), core::Buffer::from("x"), {});
     EXPECT_EQ(count("carol", "context.groupGetTreeCommits"), 0u) << "no genesis walk for a seal";
