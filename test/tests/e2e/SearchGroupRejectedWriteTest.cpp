@@ -115,7 +115,7 @@ protected:
     }
 
     // A Group holding alice and bob, and an Index alice alone is a direct member of, granted to that Group at
-    // "manager" - so bob's only route is the grant. Opening an Index writes to it, so "user" is not enough.
+    // "manager" - so bob's only route is the grant, and it covers the re-key an epoch change calls for.
     void createGroupAndIndex(std::string& groupId, std::string& indexId) {
         ASSERT_NO_THROW({
             groupId = alice.groupApi->createGroup(

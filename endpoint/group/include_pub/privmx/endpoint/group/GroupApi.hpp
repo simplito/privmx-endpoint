@@ -223,6 +223,11 @@ public:
      * A demotion refuses a metadata plane written by an author who loses that plane's rule with it: carried
      * forward under the caller's name as for updateGroupRules.
      *
+     * A manager that wrote the Group's metadata cannot take its own role away, even with another manager in the
+     * Group: it would leave that metadata with an author the rules no longer let write it, and the caller would
+     * have lost the rule to carry it forward. Such a call throws GroupChangeNeedsAnotherManagerException before
+     * anything is sent; another manager has to make the change.
+     *
      * @param groupId ID of the Group
      * @param changes the members and the role each takes ("user" or "manager")
      */
@@ -234,10 +239,11 @@ public:
      * `changeRules` rule; refused for non-members, and for an update that names no rule.
      *
      * A narrowing of `editPublicMeta` or `editPrivateMeta` refuses that plane when its author loses the rule: this
-     * call carries such a plane forward under the caller's name, and is refused before sending when the caller itself
-     * would lose that plane's rule while such a plane exists. Until that carry-forward completes (it is retried by
-     * this client's next call on the Group if it fails), `getGroup` returns a set `error` for such a plane,
-     * also to concurrent readers; any write of the plane by a member holding its rule repairs it.
+     * call carries such a plane forward under the caller's name, and throws GroupChangeNeedsAnotherManagerException
+     * before sending when the caller itself would lose that plane's rule while such a plane exists — a member that
+     * keeps the rule, a manager under the default rules, has to make the change. Until that carry-forward completes
+     * (it is retried by this client's next call on the Group if it fails), `getGroup` returns a set `error` for such
+     * a plane, also to concurrent readers; any write of the plane by a member holding its rule repairs it.
      *
      * @param groupId ID of the Group
      * @param rules the rules to change; an unset one stays as it is

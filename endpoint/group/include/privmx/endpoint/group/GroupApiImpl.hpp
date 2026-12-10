@@ -3,6 +3,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <exception>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -96,10 +97,23 @@ public:
     Group getGroup(const std::string& groupId);
     core::PagingList<GroupSummary> listGroups(const std::string& contextId, const core::PagingQuery& pagingQuery);
 
+    // The Bridge's own refusal of a public read, per group id: GROUP_DOES_NOT_EXIST or ACCESS_DENIED.
+    using BridgeRefusals = std::unordered_map<std::string, std::exception_ptr>;
+
     std::unordered_map<std::string, core::GroupEpochInfo> fetchGroupEpochs(
         const std::string& contextId,
         const std::vector<std::string>& groupIds
     );
+    // The same, and `refusals` takes the refusal of every group the Bridge would not show this caller.
+    std::unordered_map<std::string, core::GroupEpochInfo> fetchGroupEpochs(
+        const std::string& contextId,
+        const std::vector<std::string>& groupIds,
+        BridgeRefusals& refusals
+    );
+    // Throws the Bridge's own refusal of the group where it gave one; returns otherwise.
+    static void rethrowRefusal(const std::string& groupId, const BridgeRefusals& refusals);
+    // The same refusal, to hang another exception off as its cause.
+    static std::optional<core::Exception> refusalCause(const std::string& groupId, const BridgeRefusals& refusals);
 
     std::vector<std::string> subscribeFor(const std::vector<std::string>& subscriptionQueries);
     void unsubscribeFrom(const std::vector<std::string>& subscriptionIds);

@@ -161,9 +161,18 @@ void KeyContinuityVerifier::accept(
     if (previousPubKey == newPubKey) {
         throw InvalidParamsException("the new key is the previous key");
     }
+    // SECURITY: an accepted change is held to the Bridge's listing, as a first use is. On the application's word
+    // alone, the pair an envelope's failure reports would pin a member's own key to the user id that envelope names.
+    if (!listsKeyFor(contextId, userId, newPubKey)) {
+        throw InvalidParamsException("newPubKey is not the key the Bridge lists for this user in this Context");
+    }
     const std::int64_t now = nowMs();
     {
         std::lock_guard<std::mutex> lock(_mutex);
+        // SECURITY: neither key may be taken from another user here, current or retired: a key is one user's.
+        if (pinnedToAnother(contextId, userId, newPubKey) || pinnedToAnother(contextId, userId, previousPubKey)) {
+            throw InvalidParamsException("the key named is pinned to another user in this Context");
+        }
         std::vector<Known>& known = _keys[{contextId, userId}];
         for (const Known& key : known) {
             if (key.validUntil == CURRENT && key.pubKey != previousPubKey) {
@@ -313,6 +322,22 @@ bool KeyContinuityVerifier::isPinned(const std::string& contextId, const std::st
     std::lock_guard<std::mutex> lock(_mutex);
     const auto known = _keys.find({contextId, userId});
     return known != _keys.end() && !known->second.empty();
+}
+
+bool KeyContinuityVerifier::listsKeyFor(
+    const std::string& contextId,
+    const std::string& userId,
+    const std::string& pubKey
+) {
+    std::map<std::string, std::string> listing;
+    try {
+        if (!_listedKeys) {
+            return false;
+        }
+        listing = _listedKeys(contextId, {userId});
+    } catch (...) { return false; }
+    const auto user = listing.find(userId);
+    return user != listing.end() && user->second == pubKey;
 }
 
 bool KeyContinuityVerifier::pinnedToAnother(

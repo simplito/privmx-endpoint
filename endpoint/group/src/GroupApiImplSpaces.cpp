@@ -403,7 +403,8 @@ void GroupApiImpl::requireGroupKeyRefreshesHold(
     }
     // Verified and pinned here, chain caught up included; a group refused for a fork or a pin it is behind gets no
     // key, and every refresh of it is then refused.
-    const auto epochs = fetchGroupEpochs(contextId, groupIds);
+    BridgeRefusals refusals;
+    const auto epochs = fetchGroupEpochs(contextId, groupIds, refusals);
     // Each group's grant key per past epoch, off its verified chain (`epochOpeners`). A chain that fails to read
     // throws: a failed read is never "nothing to verify", which would take the refresh as signed.
     std::map<std::string, std::map<std::uint64_t, std::string>> chainKeys;
@@ -424,6 +425,9 @@ void GroupApiImpl::requireGroupKeyRefreshesHold(
     // Whether the group shows this caller nothing: the Bridge says outright that it may not see it (a members-only
     // group it is not in) or that there is none. Any other failure is thrown, for the same reason as above.
     const auto hiddenFromCaller = [&](const std::string& groupId) {
+        if (refusals.count(groupId) != 0) {
+            return true; // the read `fetchGroupEpochs` already made, refused
+        }
         try {
             _reader.readPublicKey(groupId);
         } catch (const core::Exception& e) {
@@ -1036,10 +1040,14 @@ std::vector<GroupApiImpl::SpaceTarget> GroupApiImpl::spaceTargets(
     std::vector<SpaceTarget> targets;
     if (!groupIds.empty()) {
         // Each group's key is its current one, read and verified now: one from before a removal cannot be used.
-        const auto epochs = fetchGroupEpochs(contextId, groupIds);
+        BridgeRefusals refusals;
+        const auto epochs = fetchGroupEpochs(contextId, groupIds, refusals);
         for (const std::string& groupId : groupIds) {
             const auto epoch = epochs.find(groupId);
             if (epoch == epochs.end()) {
+                if (const auto cause = refusalCause(groupId, refusals); cause.has_value()) {
+                    throw SpaceRecipientUnavailableException(groupId, cause.value());
+                }
                 throw SpaceRecipientUnavailableException(groupId);
             }
             targets.push_back(

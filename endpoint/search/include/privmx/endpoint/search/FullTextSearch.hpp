@@ -12,6 +12,7 @@ limitations under the License.
 #define _PRIVMXLIB_ENDPOINT_SEARCH_FULLTEXTSEARCH_HPP_
 
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -42,8 +43,26 @@ public:
     void close();
 
 private:
-    int64_t getCount(const std::string& query);
-    int64_t getCountOfAll();
+    // One page of documents, and how many the same filter matches in all. `matchQuery` unset lists everything;
+    // set, it is the fts5 MATCH expression. Both honour the paging query's sortOrder and lastId.
+    core::PagingList<Document> selectPage(
+        const std::optional<std::string>& matchQuery,
+        const core::PagingQuery& pagingQuery
+    );
+    // `cursorRow` is the paging query's `lastId` already parsed, and is read only when it carries one.
+    int64_t countMatching(
+        const std::optional<std::string>& matchQuery,
+        const core::PagingQuery& pagingQuery,
+        int64_t cursorRow
+    );
+
+    // The pieces a document SELECT is built from, none of them touching the database itself.
+    static bool isDescending(const core::PagingQuery& pagingQuery);
+    static bool isByRelevance(const core::PagingQuery& pagingQuery, bool hasMatch);
+    static std::string orderClause(const core::PagingQuery& pagingQuery, bool hasMatch);
+    static std::string cursorClause(const core::PagingQuery& pagingQuery, bool hasWhere);
+    static int64_t cursorRowId(const core::PagingQuery& pagingQuery);
+    static Document readDocument(sqlite3_stmt* stmt);
 
     std::shared_ptr<sqlite3> _db;
     IndexMode _mode;

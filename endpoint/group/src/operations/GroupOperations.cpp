@@ -121,9 +121,10 @@ std::optional<PendingCarry> GroupOperations::narrowing(
         return std::nullopt;
     }
     if ((carry.publicPlane && !keeps(self, true)) || (carry.privatePlane && !keeps(self, false))) {
-        throw core::InvalidParamsException(
-            "this change would strand metadata whose author loses the rule to write it, and the caller would lose it "
-            "too"
+        throw GroupChangeNeedsAnotherManagerException(
+            "this change would strand metadata whose author loses the rule to write it, and the caller loses that, "
+            "so nobody would carry the metadata forward: a member that keeps the rule, a manager under "
+            "the default rules, has to make the change"
         );
     }
     return carry;

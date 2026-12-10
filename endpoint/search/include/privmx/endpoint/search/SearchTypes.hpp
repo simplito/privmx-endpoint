@@ -23,6 +23,10 @@ namespace privmx {
 namespace endpoint {
 namespace search {
 
+// The `PagingQuery::sortBy` value that orders a search by how well each document matches. Part of the public
+// contract, so it is documented on SearchApi::searchDocuments; kept here so the two readers of it agree.
+inline constexpr const char* SORT_BY_RELEVANCE = "relevance";
+
 struct PrivmxSession {
     std::string id;
     privmx::endpoint::core::Connection connection;

@@ -9,15 +9,64 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-#include <stdexcept>
+#include <exception>
 
 #include "privmx/endpoint/search/FullTextSearch.hpp"
 #include "privmx/endpoint/search/PrivmxSqliteVFS.hpp"
 #include "privmx/endpoint/search/SearchException.hpp"
+#include "privmx/endpoint/search/SearchTypes.hpp"
 #include <privmx/utils/Logger.hpp>
 
 using namespace privmx::endpoint;
 using namespace privmx::endpoint::search;
+
+bool FullTextSearch::isDescending(const core::PagingQuery& pagingQuery) {
+    return pagingQuery.sortOrder == "desc";
+}
+
+// `rank` is only a column of a MATCH, so without one a relevance order is not refused here but simply not
+// available; SearchApi is where a caller asking for it on a plain listing is told so.
+bool FullTextSearch::isByRelevance(const core::PagingQuery& pagingQuery, bool hasMatch) {
+    return hasMatch && pagingQuery.sortBy.value_or("") == SORT_BY_RELEVANCE;
+}
+
+// Documents sort by their ID unless relevance was asked for: fts5 scores that in `rank`, more negative being
+// the better match, so "desc" - best first, the way any other score reads - takes the column ascending.
+std::string FullTextSearch::orderClause(const core::PagingQuery& pagingQuery, bool hasMatch) {
+    if (isByRelevance(pagingQuery, hasMatch)) {
+        return isDescending(pagingQuery) ? " ORDER BY rank ASC" : " ORDER BY rank DESC";
+    }
+    return isDescending(pagingQuery) ? " ORDER BY rowid DESC" : " ORDER BY rowid ASC";
+}
+
+// `lastId` names the document a page starts after, exclusive and in the query's own direction. Empty without
+// one; `hasWhere` says whether the statement being built already opened a WHERE.
+std::string FullTextSearch::cursorClause(const core::PagingQuery& pagingQuery, bool hasWhere) {
+    if (!pagingQuery.lastId.has_value()) {
+        return "";
+    }
+    return std::string(hasWhere ? " AND rowid" : " WHERE rowid") + (isDescending(pagingQuery) ? " < ?" : " > ?");
+}
+
+// Takes a `lastId` SearchApi has already checked is a document ID, so the conversion cannot fail here. Only
+// called once the caller has given one.
+int64_t FullTextSearch::cursorRowId(const core::PagingQuery& pagingQuery) {
+    return std::stoll(pagingQuery.lastId.value());
+}
+
+Document FullTextSearch::readDocument(sqlite3_stmt* stmt) {
+    Document document;
+    document.documentId = sqlite3_column_int64(stmt, 0);
+    const unsigned char* name = sqlite3_column_text(stmt, 1);
+    if (name) {
+        document.name = reinterpret_cast<const char*>(name);
+    }
+    const unsigned char* content = sqlite3_column_text(stmt, 2);
+    if (content) {
+        document.content = reinterpret_cast<const char*>(content);
+    }
+    return document;
+}
 
 std::shared_ptr<FullTextSearch> FullTextSearch::openDb(const std::string& filename, const IndexMode mode) {
     clearStashedVfsException();
@@ -88,19 +137,7 @@ Document FullTextSearch::getDocument(const int64_t documentId) {
 
     int stepStatus;
     while ((stepStatus = sqlite3_step(stmt)) == SQLITE_ROW) {
-        Document document;
-        sqlite3_int64 rowid = sqlite3_column_int64(stmt, 0);
-        document.documentId = rowid;
-        const unsigned char* text = sqlite3_column_text(stmt, 1);
-        if (text) {
-            document.name = reinterpret_cast<const char*>(text);
-        }
-        const unsigned char* text2 = sqlite3_column_text(stmt, 2);
-        if (text2) {
-            document.content = reinterpret_cast<const char*>(text2);
-        }
-
-        result = document;
+        result = readDocument(stmt);
     }
 
     sqlite3_finalize(stmt);
@@ -113,43 +150,7 @@ Document FullTextSearch::getDocument(const int64_t documentId) {
 }
 
 core::PagingList<Document> FullTextSearch::listDocuments(const core::PagingQuery& pagingQuery) {
-    clearStashedVfsException();
-    std::vector<Document> results;
-    const char* searchSql = "SELECT rowid, name, content FROM pmx.documents LIMIT ? OFFSET ?;";
-
-    sqlite3_stmt* stmt;
-    if (sqlite3_prepare_v2(_db.get(), searchSql, -1, &stmt, nullptr) != SQLITE_OK) {
-        rethrowStashedVfsException();
-        throw SelectPrepareException(sqlite3_errmsg(_db.get()));
-    }
-
-    sqlite3_bind_int64(stmt, 1, pagingQuery.limit);
-    sqlite3_bind_int64(stmt, 2, pagingQuery.skip);
-
-    int stepStatus;
-    while ((stepStatus = sqlite3_step(stmt)) == SQLITE_ROW) {
-        Document document;
-        sqlite3_int64 rowid = sqlite3_column_int64(stmt, 0);
-        document.documentId = rowid;
-        const unsigned char* text = sqlite3_column_text(stmt, 1);
-        if (text) {
-            document.name = reinterpret_cast<const char*>(text);
-        }
-        const unsigned char* text2 = sqlite3_column_text(stmt, 2);
-        if (text2) {
-            document.content = reinterpret_cast<const char*>(text2);
-        }
-
-        results.push_back(document);
-    }
-
-    sqlite3_finalize(stmt);
-    if (stepStatus != SQLITE_DONE) {
-        rethrowStashedVfsException();
-        throw SelectExecuteException(sqlite3_errmsg(_db.get()));
-    }
-
-    return {getCountOfAll(), results};
+    return selectPage(std::nullopt, pagingQuery);
 }
 
 void FullTextSearch::updateDocument(const Document& document) {
@@ -209,35 +210,45 @@ void FullTextSearch::deleteDocument(const int64_t documentId) {
 }
 
 core::PagingList<Document> FullTextSearch::search(const std::string& query, const core::PagingQuery& pagingQuery) {
+    return selectPage(query, pagingQuery);
+}
+
+// `skip` and `lastId` compose rather than override one another: the cursor picks where the matches start, and
+// skip then drops that many of them. Anything that can throw runs before the statement, finalized by hand.
+core::PagingList<Document> FullTextSearch::selectPage(
+    const std::optional<std::string>& matchQuery,
+    const core::PagingQuery& pagingQuery
+) {
     clearStashedVfsException();
-    std::vector<Document> results;
-    const char* searchSql = "SELECT rowid, name, content FROM pmx.documents WHERE documents MATCH ? LIMIT ? OFFSET ?;";
+    int64_t cursorRow = pagingQuery.lastId.has_value() ? cursorRowId(pagingQuery) : 0;
+    int64_t total = countMatching(matchQuery, pagingQuery, cursorRow);
+
+    std::string sql = std::string("SELECT rowid, name, content FROM pmx.documents") +
+        (matchQuery.has_value() ? " WHERE documents MATCH ?" : "") +
+        cursorClause(pagingQuery, matchQuery.has_value()) +
+        orderClause(pagingQuery, matchQuery.has_value()) +
+        " LIMIT ? OFFSET ?;";
 
     sqlite3_stmt* stmt;
-    if (sqlite3_prepare_v2(_db.get(), searchSql, -1, &stmt, nullptr) != SQLITE_OK) {
+    if (sqlite3_prepare_v2(_db.get(), sql.c_str(), -1, &stmt, nullptr) != SQLITE_OK) {
         rethrowStashedVfsException();
         throw SelectPrepareException(sqlite3_errmsg(_db.get()));
     }
 
-    sqlite3_bind_text(stmt, 1, query.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_int64(stmt, 2, pagingQuery.limit);
-    sqlite3_bind_int64(stmt, 3, pagingQuery.skip);
+    int parameter = 1;
+    if (matchQuery.has_value()) {
+        sqlite3_bind_text(stmt, parameter++, matchQuery.value().c_str(), -1, SQLITE_TRANSIENT);
+    }
+    if (pagingQuery.lastId.has_value()) {
+        sqlite3_bind_int64(stmt, parameter++, cursorRow);
+    }
+    sqlite3_bind_int64(stmt, parameter++, pagingQuery.limit);
+    sqlite3_bind_int64(stmt, parameter++, pagingQuery.skip);
 
+    std::vector<Document> results;
     int stepStatus;
     while ((stepStatus = sqlite3_step(stmt)) == SQLITE_ROW) {
-        Document document;
-        sqlite3_int64 rowid = sqlite3_column_int64(stmt, 0);
-        document.documentId = rowid;
-        const unsigned char* text = sqlite3_column_text(stmt, 1);
-        if (text) {
-            document.name = reinterpret_cast<const char*>(text);
-        }
-        const unsigned char* text2 = sqlite3_column_text(stmt, 2);
-        if (text2) {
-            document.content = reinterpret_cast<const char*>(text2);
-        }
-
-        results.push_back(document);
+        results.push_back(readDocument(stmt));
     }
 
     sqlite3_finalize(stmt);
@@ -246,7 +257,7 @@ core::PagingList<Document> FullTextSearch::search(const std::string& query, cons
         throw SelectExecuteException(sqlite3_errmsg(_db.get()));
     }
 
-    return {getCount(query), results};
+    return {total, results};
 }
 
 void FullTextSearch::beginTransaction() {
@@ -317,44 +328,30 @@ void FullTextSearch::close() {
     _db.reset();
 }
 
-int64_t FullTextSearch::getCount(const std::string& query) {
+// Counted behind the same cursor as the page, so totalAvailable is what is left to page through rather than
+// what the Index holds. This is how the Bridge counts a cursored list too.
+int64_t FullTextSearch::countMatching(
+    const std::optional<std::string>& matchQuery,
+    const core::PagingQuery& pagingQuery,
+    int64_t cursorRow
+) {
+    std::string sql = std::string("SELECT count(*) FROM pmx.documents") +
+        (matchQuery.has_value() ? " WHERE documents MATCH ?" : "") +
+        cursorClause(pagingQuery, matchQuery.has_value()) +
+        ";";
+
     sqlite3_stmt* stmt;
-
-    const char* sql = "SELECT count(*) "
-                      "FROM pmx.documents "
-                      "WHERE documents MATCH ?;";
-
-    if (sqlite3_prepare_v2(_db.get(), sql, -1, &stmt, nullptr) != SQLITE_OK) {
+    if (sqlite3_prepare_v2(_db.get(), sql.c_str(), -1, &stmt, nullptr) != SQLITE_OK) {
         rethrowStashedVfsException();
         throw SelectPrepareException(sqlite3_errmsg(_db.get()));
     }
 
-    sqlite3_bind_text(stmt, 1, query.c_str(), -1, SQLITE_TRANSIENT);
-
-    int64_t resultCount = 0;
-    int stepStatus = sqlite3_step(stmt);
-    if (stepStatus == SQLITE_ROW) {
-        resultCount = sqlite3_column_int64(stmt, 0);
+    int parameter = 1;
+    if (matchQuery.has_value()) {
+        sqlite3_bind_text(stmt, parameter++, matchQuery.value().c_str(), -1, SQLITE_TRANSIENT);
     }
-
-    sqlite3_finalize(stmt);
-    if (stepStatus != SQLITE_ROW && stepStatus != SQLITE_DONE) {
-        rethrowStashedVfsException();
-        throw SelectExecuteException(sqlite3_errmsg(_db.get()));
-    }
-
-    return resultCount;
-}
-
-int64_t FullTextSearch::getCountOfAll() {
-    sqlite3_stmt* stmt;
-
-    const char* sql = "SELECT count(*) "
-                      "FROM pmx.documents;";
-
-    if (sqlite3_prepare_v2(_db.get(), sql, -1, &stmt, nullptr) != SQLITE_OK) {
-        rethrowStashedVfsException();
-        throw SelectPrepareException(sqlite3_errmsg(_db.get()));
+    if (pagingQuery.lastId.has_value()) {
+        sqlite3_bind_int64(stmt, parameter++, cursorRow);
     }
 
     int64_t resultCount = 0;
