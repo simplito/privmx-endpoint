@@ -815,10 +815,11 @@ public:
      */
     void setSpaceRoles(const std::string& spaceId, const std::vector<SpaceRoleChange>& changes);
     /**
-     * Replaces the Space's rules (all seven). No new key and nothing signed: the rules are the Bridge's state,
-     * enforced by the Bridge (the `changeRules` rule) and not verified by the client.
+     * Changes the Space's rules named in `rules`; rules not named are unchanged. No new key and nothing signed: the
+     * rules are the Bridge's state, enforced by the Bridge (the `changeRules` rule) and not verified by the client.
+     * An update that names no rule, or a value a rule does not take, throws InvalidParamsException.
      */
-    void updateSpaceRules(const std::string& spaceId, const SpaceRules& rules);
+    void updateSpaceRules(const std::string& spaceId, const SpaceRulesUpdate& rules);
     void updateSpacePublicMeta(const std::string& spaceId, const core::Buffer& meta, int64_t version);
     void updateSpacePrivateMeta(const std::string& spaceId, const core::Buffer& meta, int64_t version);
 

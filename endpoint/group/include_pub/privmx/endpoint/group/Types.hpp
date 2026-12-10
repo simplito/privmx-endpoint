@@ -709,6 +709,18 @@ struct SpaceState {
     SpaceRules rules;
 };
 
+/** A change of some of a Space's rules (GroupApi::updateSpaceRules): a rule left unset stays as it is. */
+struct SpaceRulesUpdate {
+    std::optional<std::string> addGroupRecipients;
+    std::optional<std::string> addUserRecipients;
+    std::optional<std::string> removeRecipients;
+    std::optional<std::string> changeRoles;
+    std::optional<std::string> changeRules;
+    std::optional<std::string> rotateKey;
+    std::optional<std::string> editPublicMeta;
+    std::optional<std::string> editPrivateMeta;
+};
+
 /** How the author of a value in a Space had access to it. */
 struct SpaceOrigin {
     EnvelopeSender author;

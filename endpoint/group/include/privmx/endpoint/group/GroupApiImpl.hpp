@@ -260,9 +260,11 @@ public:
     int64_t removeSpaceRecipients(const std::string& spaceId, const std::vector<SpaceRecipientRef>& recipients);
     int64_t rotateSpaceKey(const std::string& spaceId);
     void setSpaceRoles(const std::string& spaceId, const std::vector<SpaceRoleChange>& changes);
-    void updateSpaceRules(const std::string& spaceId, const SpaceRules& rules);
+    void updateSpaceRules(const std::string& spaceId, const SpaceRulesUpdate& rules);
     // The rules as sent: each value checked, so a mistake is the caller's, never the Bridge's.
     static server::SpaceRules spaceRulesToWire(const SpaceRules& rules);
+    // The set fields only, each checked as by spaceRulesToWire. Throws InvalidParamsException when none is set.
+    static server::SpaceRulesUpdate spaceRulesUpdateToWire(const SpaceRulesUpdate& rules);
     void updateSpacePublicMeta(const std::string& spaceId, const core::Buffer& meta, int64_t version);
     void updateSpacePrivateMeta(const std::string& spaceId, const core::Buffer& meta, int64_t version);
     core::Buffer encryptInSpace(const std::string& spaceId, const Path& location, const core::Buffer& data);

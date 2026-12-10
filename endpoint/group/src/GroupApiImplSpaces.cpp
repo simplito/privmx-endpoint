@@ -1287,18 +1287,44 @@ core::PagingList<SpaceState> GroupApiImpl::listSpaces(
     return core::PagingList<SpaceState>({.totalAvailable = result.count, .readItems = spaces});
 }
 
-group::server::SpaceRules GroupApiImpl::spaceRulesToWire(const SpaceRules& rules) {
-    const auto who = [](const std::string& value, const char* field, bool nobodyToo) {
-        if (value != "managers" && value != "members" && (!nobodyToo || value != "nobody")) {
-            throw core::InvalidParamsException(
-                std::string("field:rules.") +
-                field +
-                " is \"managers\", \"members\"" +
-                (nobodyToo ? " or \"nobody\"" : "")
-            );
-        }
-        return value;
+namespace {
+
+std::string ruleValue(const std::string& value, const char* field, bool nobodyToo) {
+    if (value != "managers" && value != "members" && (!nobodyToo || value != "nobody")) {
+        throw core::InvalidParamsException(
+            std::string("field:rules.") + field + " is \"managers\", \"members\"" + (nobodyToo ? " or \"nobody\"" : "")
+        );
+    }
+    return value;
+}
+
+} // namespace
+
+group::server::SpaceRulesUpdate GroupApiImpl::spaceRulesUpdateToWire(const SpaceRulesUpdate& rules) {
+    bool named = false;
+    const auto who = [&](const std::optional<std::string>& value, const char* field, bool nobodyToo) {
+        named = named || value.has_value();
+        return value.has_value() ? std::optional<std::string>(ruleValue(value.value(), field, nobodyToo)) :
+                                   std::nullopt;
     };
+    group::server::SpaceRulesUpdate wire{
+        .addGroupRecipients = who(rules.addGroupRecipients, "addGroupRecipients", true),
+        .addUserRecipients = who(rules.addUserRecipients, "addUserRecipients", true),
+        .removeRecipients = who(rules.removeRecipients, "removeRecipients", true),
+        .changeRoles = who(rules.changeRoles, "changeRoles", true),
+        .changeRules = who(rules.changeRules, "changeRules", true),
+        .rotateKey = who(rules.rotateKey, "rotateKey", false),
+        .editPublicMeta = who(rules.editPublicMeta, "editPublicMeta", true),
+        .editPrivateMeta = who(rules.editPrivateMeta, "editPrivateMeta", true),
+    };
+    if (!named) {
+        throw core::InvalidParamsException("field:rules names no rule to change");
+    }
+    return wire;
+}
+
+group::server::SpaceRules GroupApiImpl::spaceRulesToWire(const SpaceRules& rules) {
+    const auto who = ruleValue;
     return group::server::SpaceRules{
         .addGroupRecipients = who(rules.addGroupRecipients, "addGroupRecipients", true),
         .addUserRecipients = who(rules.addUserRecipients, "addUserRecipients", true),
@@ -1340,8 +1366,10 @@ void GroupApiImpl::setSpaceRoles(const std::string& spaceId, const std::vector<S
     forgetSpace(spaceId);
 }
 
-void GroupApiImpl::updateSpaceRules(const std::string& spaceId, const SpaceRules& rules) {
-    _serverApi.spaceUpdateRules(group::server::SpaceUpdateRulesModel{.id = spaceId, .rules = spaceRulesToWire(rules)});
+void GroupApiImpl::updateSpaceRules(const std::string& spaceId, const SpaceRulesUpdate& rules) {
+    _serverApi.spaceUpdateRules(
+        group::server::SpaceUpdateRulesModel{.id = spaceId, .rules = spaceRulesUpdateToWire(rules)}
+    );
     forgetSpace(spaceId);
 }
 

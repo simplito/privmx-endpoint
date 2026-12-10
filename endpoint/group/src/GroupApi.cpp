@@ -503,7 +503,7 @@ void GroupApi::setSpaceRoles(const std::string& spaceId, const std::vector<Space
     impl->setSpaceRoles(spaceId, changes);
 }
 
-void GroupApi::updateSpaceRules(const std::string& spaceId, const SpaceRules& rules) {
+void GroupApi::updateSpaceRules(const std::string& spaceId, const SpaceRulesUpdate& rules) {
     auto impl = getImpl();
     core::Validator::validateId(spaceId, "field:spaceId ");
     impl->updateSpaceRules(spaceId, rules);

@@ -437,7 +437,29 @@ struct Bridge {
             return Poco::Dynamic::Var();
         }
         if (method == "spaceUpdateRules") {
-            space.info.rules = server::SpaceUpdateRulesModel::fromJSON(params).rules;
+            // Merged: only the rules named change; an empty update is refused, as the Bridge does.
+            const auto update = server::SpaceUpdateRulesModel::fromJSON(params).rules;
+            if (update.toJSON()->size() == 0) {
+                bridgeError<srv::InvalidParamsException>();
+            }
+            server::SpaceRules merged = space.info.rules.value_or(server::SpaceRules{
+                "managers", "managers", "managers", "managers", "managers", "members", "managers", "managers"
+            });
+            for (auto [field, value] : std::initializer_list<std::pair<const std::optional<std::string>*, std::string*>>{
+                     {&update.addGroupRecipients, &merged.addGroupRecipients},
+                     {&update.addUserRecipients, &merged.addUserRecipients},
+                     {&update.removeRecipients, &merged.removeRecipients},
+                     {&update.changeRoles, &merged.changeRoles},
+                     {&update.changeRules, &merged.changeRules},
+                     {&update.rotateKey, &merged.rotateKey},
+                     {&update.editPublicMeta, &merged.editPublicMeta},
+                     {&update.editPrivateMeta, &merged.editPrivateMeta},
+                 }) {
+                if (field->has_value()) {
+                    *value = field->value();
+                }
+            }
+            space.info.rules = merged;
             return Poco::Dynamic::Var();
         }
         throw std::runtime_error("the fake bridge has no " + method);
@@ -5562,18 +5584,25 @@ TEST_F(GroupApiLyingBridgeSpaces, RolesAndRulesAreTheBridgesStateAndNoStatement)
     const std::size_t statements = bridge.spaces.at(spaceId).statements.size();
 
     client("alice").setSpaceRoles(spaceId, {SpaceRoleChange{.groupId = {}, .userId = "bob", .role = "manager"}});
-    rules.editPublicMeta = "members";
-    client("alice").updateSpaceRules(spaceId, rules);
+    client("alice").updateSpaceRules(spaceId, SpaceRulesUpdate{.editPublicMeta = "members"});
     EXPECT_EQ(bridge.spaces.at(spaceId).statements.size(), statements) << "no statement, no new key";
     EXPECT_EQ(bridge.spaces.at(spaceId).info.keyVersion, 1);
     const SpaceState read = client("alice").getSpace(spaceId);
     EXPECT_EQ(read.rules.editPublicMeta, "members");
+    EXPECT_EQ(read.rules.addUserRecipients, "members") << "a rule not named stays";
+    EXPECT_EQ(read.rules.rotateKey, "managers") << "a rule not named stays";
+    const auto sent = std::find_if(bridge.calls.rbegin(), bridge.calls.rend(), [](const auto& call) {
+        return call.method == "context.spaceUpdateRules";
+    });
+    ASSERT_NE(sent, bridge.calls.rend());
+    EXPECT_EQ(sent->params->getObject("rules")->size(), 1u) << "only the rule named is sent";
     for (const SpaceUserRecipient& user : read.users) {
         EXPECT_EQ(user.role, "manager") << user.userId;
     }
     // Checked for shape before anything is sent.
-    rules.rotateKey = "nobody";
-    EXPECT_THROW(client("alice").updateSpaceRules(spaceId, rules), core::InvalidParamsException);
+    EXPECT_THROW(client("alice").updateSpaceRules(spaceId, SpaceRulesUpdate{.rotateKey = "nobody"}), core::InvalidParamsException);
+    EXPECT_THROW(client("alice").updateSpaceRules(spaceId, SpaceRulesUpdate{}), core::InvalidParamsException)
+        << "an update that names no rule";
     EXPECT_THROW(client("alice").setSpaceRoles(spaceId, {}), core::InvalidParamsException);
     EXPECT_THROW(
         client("alice").setSpaceRoles(spaceId, {SpaceRoleChange{.groupId = {}, .userId = "bob", .role = "owner"}}),
@@ -5593,8 +5622,7 @@ TEST_F(GroupApiLyingBridgeSpaces, AddingAUserIsTheAddUserRecipientsRule) {
         std::nullopt, rules
     );
     EXPECT_NO_THROW(client("bob").addSpaceRecipients(spaceId, {person("dave", "user")})) << "any recipient adds a user";
-    rules.addUserRecipients = "nobody";
-    client("alice").updateSpaceRules(spaceId, rules);
+    client("alice").updateSpaceRules(spaceId, SpaceRulesUpdate{.addUserRecipients = "nobody"});
     EXPECT_ANY_THROW(client("alice").addSpaceRecipients(spaceId, {person("erin", "user")})) << "nobody, a manager neither";
     EXPECT_EQ(client("alice").getSpace(spaceId).users.size(), 3u);
 }

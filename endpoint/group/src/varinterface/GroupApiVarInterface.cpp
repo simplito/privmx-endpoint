@@ -601,7 +601,7 @@ Poco::Dynamic::Var GroupApiVarInterface::setSpaceRoles(const Poco::Dynamic::Var&
 Poco::Dynamic::Var GroupApiVarInterface::updateSpaceRules(const Poco::Dynamic::Var& args) {
     auto argsArr = core::VarInterfaceUtil::validateAndExtractArray(args, 2);
     auto spaceId = _deserializer.deserialize<std::string>(argsArr->get(0), "spaceId");
-    auto rules = _deserializer.deserialize<SpaceRules>(argsArr->get(1), "rules");
+    auto rules = _deserializer.deserialize<SpaceRulesUpdate>(argsArr->get(1), "rules");
     _groupApi.updateSpaceRules(spaceId, rules);
     return {};
 }

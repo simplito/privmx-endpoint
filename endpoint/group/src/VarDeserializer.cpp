@@ -196,6 +196,29 @@ group::SpaceRules VarDeserializer::deserialize<group::SpaceRules>(
     return rules;
 }
 
+// A rule left out stays unset: an update changes only the rules it names.
+template<>
+group::SpaceRulesUpdate VarDeserializer::deserialize<group::SpaceRulesUpdate>(
+    const Poco::Dynamic::Var& val,
+    const std::string& name
+) {
+    core::TypeValidator::validateObject(val, name);
+    Poco::JSON::Object::Ptr obj = val.extract<Poco::JSON::Object::Ptr>();
+    const auto rule = [&](const char* field) {
+        return deserializeOptional<std::string>(obj->get(field), name + "." + field);
+    };
+    return {
+        .addGroupRecipients = rule("addGroupRecipients"),
+        .addUserRecipients = rule("addUserRecipients"),
+        .removeRecipients = rule("removeRecipients"),
+        .changeRoles = rule("changeRoles"),
+        .changeRules = rule("changeRules"),
+        .rotateKey = rule("rotateKey"),
+        .editPublicMeta = rule("editPublicMeta"),
+        .editPrivateMeta = rule("editPrivateMeta")
+    };
+}
+
 template<>
 group::EnvelopeRecipient VarDeserializer::deserialize<group::EnvelopeRecipient>(
     const Poco::Dynamic::Var& val,

@@ -407,7 +407,7 @@ TEST_F(GroupSpaceTest, a_recipient_is_told_when_the_space_changes_and_when_it_is
     // The event dropped the cached read, so this one is fresh and verified.
     EXPECT_EQ(groupApi2.getSpace(spaceId).keyVersion, 2);
 
-    groupApi->updateSpaceRules(spaceId, SpaceRules{});
+    groupApi->updateSpaceRules(spaceId, SpaceRulesUpdate{.rotateKey = "managers"});
     auto rules = awaitEvent([](const core::EventHolder& h) {
         return Events::isSpaceUpdatedEvent(h) && Events::extractSpaceUpdatedEvent(h).data.changeKind == "rulesUpdated";
     });
@@ -546,12 +546,13 @@ TEST_F(GroupSpaceTest, roles_and_rules_are_the_bridges_and_move_no_key) {
     // A user may rewrite the public metadata under these rules, not the private.
     ASSERT_NO_THROW({ groupApi->updateSpacePublicMeta(spaceId, text("p2"), 1); });
     EXPECT_ANY_THROW({ groupApi->updateSpacePrivateMeta(spaceId, text("q2"), 1); });
-    EXPECT_ANY_THROW({ groupApi->updateSpaceRules(spaceId, SpaceRules{}); }) << "changeRules is the managers'";
+    EXPECT_ANY_THROW({ groupApi->updateSpaceRules(spaceId, SpaceRulesUpdate{.editPublicMeta = "managers"}); })
+        << "changeRules is the managers'";
     switchTo(1);
     ASSERT_NO_THROW(
         { groupApi->setSpaceRoles(spaceId, {SpaceRoleChange{.groupId = {}, .userId = userId(2), .role = "manager"}}); }
     );
-    ASSERT_NO_THROW({ groupApi->updateSpaceRules(spaceId, SpaceRules{}); });
+    ASSERT_NO_THROW({ groupApi->updateSpaceRules(spaceId, SpaceRulesUpdate{.editPublicMeta = "managers"}); });
     state = groupApi->getSpace(spaceId);
     EXPECT_EQ(state.keyVersion, 1) << "no new key";
     EXPECT_EQ(state.rules.editPublicMeta, "managers");

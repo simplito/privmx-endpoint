@@ -70,6 +70,12 @@ group::SpaceRules VarDeserializer::deserialize<group::SpaceRules>(
 );
 
 template<>
+group::SpaceRulesUpdate VarDeserializer::deserialize<group::SpaceRulesUpdate>(
+    const Poco::Dynamic::Var& val,
+    const std::string& name
+);
+
+template<>
 group::EnvelopeRecipient VarDeserializer::deserialize<group::EnvelopeRecipient>(
     const Poco::Dynamic::Var& val,
     const std::string& name

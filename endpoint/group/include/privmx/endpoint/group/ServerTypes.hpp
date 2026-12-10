@@ -584,9 +584,21 @@ JSON_STRUCT(SpaceRoleChange, SPACE_ROLE_CHANGE_FIELDS);
     F(changes, std::vector<SpaceRoleChange>)
 JSON_STRUCT(SpaceSetRolesModel, SPACE_SET_ROLES_MODEL_FIELDS);
 
+// Only the rules named change: the Bridge merges them into the stored ones, and refuses an empty object.
+#define SPACE_RULES_UPDATE_FIELDS(F)                                                                                   \
+    F(addGroupRecipients, std::optional<std::string>)                                                                  \
+    F(addUserRecipients, std::optional<std::string>)                                                                   \
+    F(removeRecipients, std::optional<std::string>)                                                                    \
+    F(changeRoles, std::optional<std::string>)                                                                         \
+    F(changeRules, std::optional<std::string>)                                                                         \
+    F(rotateKey, std::optional<std::string>)                                                                           \
+    F(editPublicMeta, std::optional<std::string>)                                                                      \
+    F(editPrivateMeta, std::optional<std::string>)
+JSON_STRUCT(SpaceRulesUpdate, SPACE_RULES_UPDATE_FIELDS);
+
 #define SPACE_UPDATE_RULES_MODEL_FIELDS(F)                                                                             \
     F(id, std::string)                                                                                                 \
-    F(rules, SpaceRules)
+    F(rules, SpaceRulesUpdate)
 JSON_STRUCT(SpaceUpdateRulesModel, SPACE_UPDATE_RULES_MODEL_FIELDS);
 
 // Removing several at once is not a convenience: done one at a time each removal advances the epoch on its own,

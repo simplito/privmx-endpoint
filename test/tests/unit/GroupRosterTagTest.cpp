@@ -956,3 +956,12 @@ TEST(SpaceRulesVar, ARuleLeftOutTakesItsDefaultAndEveryRuleSurvives) {
     EXPECT_EQ(back->getValue<std::string>("addUserRecipients"), "nobody");
     EXPECT_FALSE(back->has("addRecipients"));
 }
+
+TEST(SpaceRulesVar, AnUpdateKeepsOnlyTheRulesItNames) {
+    const auto json = privmx::utils::Utils::parseJsonObject(R"({"changeRules": "nobody", "rotateKey": "members"})");
+    const SpaceRulesUpdate update = core::VarDeserializer().deserialize<SpaceRulesUpdate>(json, "rules");
+    EXPECT_EQ(update.changeRules, std::optional<std::string>("nobody"));
+    EXPECT_EQ(update.rotateKey, std::optional<std::string>("members"));
+    EXPECT_FALSE(update.addGroupRecipients.has_value()) << "no default for a rule left out";
+    EXPECT_FALSE(update.editPrivateMeta.has_value());
+}
