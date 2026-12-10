@@ -100,6 +100,8 @@ public:
         GetSpaceLog = 80,
         AbortFile = 81,
         // 82 was CutHistory (removed): reserved, never reused.
+        SetSpaceRoles = 83,
+        UpdateSpaceRules = 84,
     };
 
     GroupApiVarInterface(core::Connection connection, const core::VarSerializer& serializer)
@@ -162,6 +164,8 @@ public:
     Poco::Dynamic::Var closeSequence(const Poco::Dynamic::Var& args);
     Poco::Dynamic::Var peekSequenceItem(const Poco::Dynamic::Var& args);
     Poco::Dynamic::Var createSpace(const Poco::Dynamic::Var& args);
+    Poco::Dynamic::Var setSpaceRoles(const Poco::Dynamic::Var& args);
+    Poco::Dynamic::Var updateSpaceRules(const Poco::Dynamic::Var& args);
     Poco::Dynamic::Var deriveSpaceId(const Poco::Dynamic::Var& args);
     Poco::Dynamic::Var getSpace(const Poco::Dynamic::Var& args);
     Poco::Dynamic::Var listSpaces(const Poco::Dynamic::Var& args);

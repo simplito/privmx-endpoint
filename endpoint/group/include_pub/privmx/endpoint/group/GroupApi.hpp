@@ -719,7 +719,10 @@ public:
     // who is no recipient: a statement needs a recipient's own signature, or the key of a recipient Group.
     // A statement carries only what it changes (recipients added, removed, or a recipient Group's key moved to a
     // later epoch) and a hash of the whole list after it, so its size does not grow with the number of recipients;
-    // the list itself is what the verified statements add up to.
+    // the list itself is what the verified statements add up to. The recipients' roles and the Space's rules are not
+    // in the statements: they grant no key, so the Bridge keeps and enforces them and this client takes them on its
+    // word, as for a Group. Any recipient colluding with the Bridge can so change the recipients or the key whatever
+    // the rules say; each such change is still signed by that recipient and in the Space's log (getSpaceLog).
     //
     // A stale key. When a recipient Group removes a member, that member still holds the Space's key. The Bridge
     // marks the Space (SpaceState::keyIsStale), and the next write by someone who can reach every recipient
@@ -738,7 +741,7 @@ public:
     // Files and sequences use the chunk and item calls above with the handles returned here.
     //
     // ponytail: the Space is read from the Bridge at most every 5 seconds per Space, not on every write. A writer
-    // notices a stale key up to that much later, unless it is subscribed to the Space's events (SpaceChangedEvent):
+    // notices a stale key up to that much later, unless it is subscribed to the Space's events (SpaceUpdatedEvent):
     // each one drops the cached read, so the next write reads the Space again.
 
     /**
@@ -748,6 +751,8 @@ public:
      * @param publicMeta, privateMeta at most 64 KiB of content per plane (the Bridge's limit)
      * @param idSeed when set, the Space's ID is deriveSpaceId(contextId, idSeed) instead of random. The ID of a
      * deleted Space is never taken again: creating under its seed is refused (server::DuplicateResourceIdException).
+     * @param rules the Space's rules (SpaceRules); when unset, the defaults. Kept and enforced by the Bridge, not
+     * signed.
      * @return the Space's ID
      */
     std::string createSpace(
@@ -755,7 +760,8 @@ public:
         const std::vector<SpaceRecipient>& recipients,
         const core::Buffer& publicMeta,
         const core::Buffer& privateMeta,
-        const std::optional<core::Buffer>& idSeed = std::nullopt
+        const std::optional<core::Buffer>& idSeed = std::nullopt,
+        const std::optional<SpaceRules>& rules = std::nullopt
     );
     static std::string deriveSpaceId(const std::string& contextId, const core::Buffer& idSeed);
     /**
@@ -798,6 +804,17 @@ public:
      */
     int64_t rotateSpaceKey(const std::string& spaceId);
     /** `meta`: at most 64 KiB of content per plane (the Bridge's limit), here and for updateSpacePrivateMeta. */
+    /**
+     * Changes the roles of recipients already in the Space. No new key and nothing signed: roles are the Bridge's
+     * state, enforced by the Bridge (the `changeRoles` rule; a Space keeps a manager) and not verified by the client.
+     * @param changes each recipient at most once, by `groupId` or `userId`, with its new role
+     */
+    void setSpaceRoles(const std::string& spaceId, const std::vector<SpaceRoleChange>& changes);
+    /**
+     * Replaces the Space's rules (all seven). No new key and nothing signed: the rules are the Bridge's state,
+     * enforced by the Bridge (the `changeRules` rule) and not verified by the client.
+     */
+    void updateSpaceRules(const std::string& spaceId, const SpaceRules& rules);
     void updateSpacePublicMeta(const std::string& spaceId, const core::Buffer& meta, int64_t version);
     void updateSpacePrivateMeta(const std::string& spaceId, const core::Buffer& meta, int64_t version);
 

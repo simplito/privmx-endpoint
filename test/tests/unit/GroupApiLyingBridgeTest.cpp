@@ -198,7 +198,21 @@ struct Bridge {
 
     // The new state of a stored Space after a statement: its deltas applied to the stored recipients, which must
     // hash to the statement's rosterHash (as the Bridge refuses SPACE_STATEMENT_INVALID), its version and position.
-    static void applyStatement(StoredSpace& space, const server::SpaceStatement& statement, const std::string& caller) {
+    // The added recipients' roles come from the request (`recipients`), as the Bridge takes them: no statement has one.
+    static void applyStatement(
+        StoredSpace& space,
+        const server::SpaceStatement& statement,
+        const std::string& caller,
+        const std::vector<server::SpaceRecipient>& recipients = {}
+    ) {
+        const auto roleOf = [&](bool isGroup, const std::string& id) {
+            for (const auto& r : recipients) {
+                if ((isGroup ? r.groupId : r.userId) == std::optional<std::string>(id)) {
+                    return r.role;
+                }
+            }
+            return std::string("user");
+        };
         auto groups = space.info.groups;
         auto users = space.info.users;
         for (const auto& id : statement.removedGroups) {
@@ -217,20 +231,28 @@ struct Bridge {
                 }
             }
         }
-        groups.insert(groups.end(), statement.addedGroups.begin(), statement.addedGroups.end());
-        users.insert(users.end(), statement.addedUsers.begin(), statement.addedUsers.end());
+        for (const auto& g : statement.addedGroups) {
+            groups.push_back(server::SpaceGroup{
+                .groupId = g.groupId,
+                .role = roleOf(true, g.groupId),
+                .groupKeyVersion = g.groupKeyVersion,
+                .groupPubKey = g.groupPubKey,
+            });
+        }
+        for (const auto& u : statement.addedUsers) {
+            users.push_back(server::SpaceUser{.userId = u.userId, .pubKey = u.pubKey, .role = roleOf(false, u.userId)});
+        }
         std::vector<SpaceLogGroup> rosterGroups;
         for (const auto& g : groups) {
             rosterGroups.push_back(SpaceLogGroup{
                 .groupId = g.groupId,
-                .role = g.role,
                 .groupKeyVersion = static_cast<std::uint64_t>(g.groupKeyVersion),
                 .groupPubKey = g.groupPubKey.value_or(""),
             });
         }
         std::vector<SpaceLogUser> rosterUsers;
         for (const auto& u : users) {
-            rosterUsers.push_back(SpaceLogUser{.userId = u.userId, .pubKey = u.pubKey, .role = u.role});
+            rosterUsers.push_back(SpaceLogUser{.userId = u.userId, .pubKey = u.pubKey});
         }
         if (privmx::utils::Hex::from(SpaceLog::rosterHash(rosterGroups, rosterUsers)) != statement.rosterHash) {
             throw std::runtime_error("SPACE_STATEMENT_INVALID");
@@ -259,7 +281,8 @@ struct Bridge {
             space.info.privateMetaVersion = 1;
             space.info.keysPrunedBelow = 0;
             space.keys = model.keys;
-            applyStatement(space, model.statement, caller);
+            space.info.rules = model.rules;
+            applyStatement(space, model.statement, caller, model.recipients);
             return server::SpaceCreateResult{.spaceId = id}.toJSON();
         }
         const std::string id = params->getValue<std::string>("id");
@@ -355,7 +378,8 @@ struct Bridge {
                     throw std::runtime_error("SPACE_KEYS_INVALID");
                 }
             }
-            // Repair rungs and a prune only from a manager's statement; a manager's rotation prunes only when asked.
+            // Repair rungs and a prune only from a manager (the Bridge's roles); a manager's rotation prunes only when
+            // asked.
             const bool byManager = model.statement.via.empty() ?
                 std::any_of(space.info.users.begin(), space.info.users.end(), [&](const auto& u) {
                     return u.userId == model.statement.signer && u.role == "manager";
@@ -386,7 +410,22 @@ struct Bridge {
                 throw std::runtime_error("SPACE_KEYS_INVALID");
             }
             space.keys.insert(space.keys.end(), model.keys.begin(), model.keys.end());
-            applyStatement(space, model.statement, caller);
+            applyStatement(space, model.statement, caller, model.recipients);
+            return Poco::Dynamic::Var();
+        }
+        if (method == "spaceSetRoles") {
+            for (const auto& change : server::SpaceSetRolesModel::fromJSON(params).changes) {
+                for (auto& g : space.info.groups) {
+                    g.role = change.groupId == std::optional<std::string>(g.groupId) ? change.role : g.role;
+                }
+                for (auto& u : space.info.users) {
+                    u.role = change.userId == std::optional<std::string>(u.userId) ? change.role : u.role;
+                }
+            }
+            return Poco::Dynamic::Var();
+        }
+        if (method == "spaceUpdateRules") {
+            space.info.rules = server::SpaceUpdateRulesModel::fromJSON(params).rules;
             return Poco::Dynamic::Var();
         }
         throw std::runtime_error("the fake bridge has no " + method);
@@ -5495,6 +5534,60 @@ protected:
     }
 };
 
+TEST_F(GroupApiLyingBridgeSpaces, RolesAndRulesAreTheBridgesStateAndNoStatement) {
+    quiet = true;
+    SpaceRules rules;
+    rules.addRecipients = "members";
+    rules.rotateKey = "managers";
+    const std::string spaceId = client("alice").createSpace(
+        CONTEXT, {person("alice", "manager"), person("bob", "user")}, core::Buffer::from("pub"), core::Buffer::from("priv"),
+        std::nullopt, rules
+    );
+    ASSERT_TRUE(bridge.spaces.at(spaceId).info.rules.has_value());
+    EXPECT_EQ(bridge.spaces.at(spaceId).info.rules->addRecipients, "members");
+    EXPECT_EQ(client("bob").getSpace(spaceId).rules.rotateKey, "managers");
+    const std::size_t statements = bridge.spaces.at(spaceId).statements.size();
+
+    client("alice").setSpaceRoles(spaceId, {SpaceRoleChange{.groupId = {}, .userId = "bob", .role = "manager"}});
+    rules.editPublicMeta = "members";
+    client("alice").updateSpaceRules(spaceId, rules);
+    EXPECT_EQ(bridge.spaces.at(spaceId).statements.size(), statements) << "no statement, no new key";
+    EXPECT_EQ(bridge.spaces.at(spaceId).info.keyVersion, 1);
+    const SpaceState read = client("alice").getSpace(spaceId);
+    EXPECT_EQ(read.rules.editPublicMeta, "members");
+    for (const SpaceUserRecipient& user : read.users) {
+        EXPECT_EQ(user.role, "manager") << user.userId;
+    }
+    // Checked for shape before anything is sent.
+    rules.rotateKey = "nobody";
+    EXPECT_THROW(client("alice").updateSpaceRules(spaceId, rules), core::InvalidParamsException);
+    EXPECT_THROW(client("alice").setSpaceRoles(spaceId, {}), core::InvalidParamsException);
+    EXPECT_THROW(
+        client("alice").setSpaceRoles(spaceId, {SpaceRoleChange{.groupId = {}, .userId = "bob", .role = "owner"}}),
+        core::InvalidParamsException
+    );
+    EXPECT_EQ(count("alice", "context.spaceUpdateRules"), 1u);
+    EXPECT_EQ(count("alice", "context.spaceSetRoles"), 1u);
+}
+
+TEST_F(GroupApiLyingBridgeSpaces, TheServedRolesAreTakenButNotTheServedRecipients) {
+    const std::string spaceId = makeSpace();
+    // A role is the Bridge's word: taken as served.
+    bridge.spaces.at(spaceId).info.users[0].role = "user";
+    bridge.spaces.at(spaceId).info.users[1].role = "manager";
+    const SpaceState read = client("bob").getSpace(spaceId);
+    for (const SpaceUserRecipient& user : read.users) {
+        EXPECT_EQ(user.role, user.userId == "bob" ? "manager" : "user");
+    }
+    // Who is a recipient is signed: one the statements name but the Bridge serves no role for is refused, and one it
+    // serves that no statement names is not shown.
+    bridge.spaces.at(spaceId).info.users.push_back(server::SpaceUser{.userId = "dave", .pubKey = user("dave").pubKey, .role = "manager"});
+    const SpaceState padded = client("bob").getSpace(spaceId);
+    EXPECT_EQ(padded.users.size(), 2u);
+    bridge.spaces.at(spaceId).info.users.erase(bridge.spaces.at(spaceId).info.users.begin());
+    EXPECT_THROW(client("bob").getSpace(spaceId), GroupDataIntegrityException);
+}
+
 TEST_F(GroupApiLyingBridgeSpaces, EveryEarlierVersionIsReadDownTheLadderFromTheCurrentKey) {
     const std::string spaceId = makeSpace();
     constexpr std::int64_t VERSIONS = 9;
@@ -5897,7 +5990,11 @@ TEST_F(GroupApiLyingBridgeSpaces, AStoredStateOfTheEarlierBlobVersionIsAFirstCon
     ahead.keyCommits[1] = std::string(32, 'y');
     storedAs(2, SpaceLog::encodeStates({{spaceId, ahead}}));
     EXPECT_EQ(client("bob").getSpace(spaceId).keyVersion, 2) << "a version 2 blob is a first contact as well";
-    const auto body = core::LocalSeal(bridge.users.at("bob"), "privmx/space/pins", 3, slot).open(store->get(slot));
+    // Version 3: the states with roles (statements v2); the bytes differ, the version says so first.
+    clients.erase("bob");
+    storedAs(3, SpaceLog::encodeStates({{spaceId, ahead}}));
+    EXPECT_EQ(client("bob").getSpace(spaceId).keyVersion, 2) << "a version 3 blob is a first contact as well";
+    const auto body = core::LocalSeal(bridge.users.at("bob"), "privmx/space/pins", 4, slot).open(store->get(slot));
     ASSERT_TRUE(body.has_value()) << "rewritten in the current version";
     const auto states = SpaceLog::decodeStates(body.value());
     ASSERT_TRUE(states.has_value());

@@ -86,7 +86,9 @@ std::map<GroupApiVarInterface::METHOD, Poco::Dynamic::Var (GroupApiVarInterface:
         {GetSpaceSequenceOrigin, &GroupApiVarInterface::getSpaceSequenceOrigin},
         {EncodePath, &GroupApiVarInterface::encodePath},
         {GetSpaceLog, &GroupApiVarInterface::getSpaceLog},
-        {AbortFile, &GroupApiVarInterface::abortFile}
+        {AbortFile, &GroupApiVarInterface::abortFile},
+        {SetSpaceRoles, &GroupApiVarInterface::setSpaceRoles},
+        {UpdateSpaceRules, &GroupApiVarInterface::updateSpaceRules}
 };
 
 Poco::Dynamic::Var GroupApiVarInterface::create(const Poco::Dynamic::Var& args) {
@@ -574,7 +576,7 @@ Poco::Dynamic::Var GroupApiVarInterface::peekSequenceItem(const Poco::Dynamic::V
 }
 
 Poco::Dynamic::Var GroupApiVarInterface::createSpace(const Poco::Dynamic::Var& args) {
-    auto argsArr = core::VarInterfaceUtil::validateAndExtractArray(args, 4, 5);
+    auto argsArr = core::VarInterfaceUtil::validateAndExtractArray(args, 4, 6);
     auto contextId = _deserializer.deserialize<std::string>(argsArr->get(0), "contextId");
     auto recipients = _deserializer.deserializeVector<SpaceRecipient>(argsArr->get(1), "recipients");
     auto publicMeta = _deserializer.deserialize<core::Buffer>(argsArr->get(2), "publicMeta");
@@ -582,7 +584,26 @@ Poco::Dynamic::Var GroupApiVarInterface::createSpace(const Poco::Dynamic::Var& a
     auto idSeed = argsArr->size() > 4 && !argsArr->get(4).isEmpty() ?
         std::optional<core::Buffer>(_deserializer.deserialize<core::Buffer>(argsArr->get(4), "idSeed")) :
         std::optional<core::Buffer>();
-    return _serializer.serialize(_groupApi.createSpace(contextId, recipients, publicMeta, privateMeta, idSeed));
+    auto rules = argsArr->size() > 5 && !argsArr->get(5).isEmpty() ?
+        std::optional<SpaceRules>(_deserializer.deserialize<SpaceRules>(argsArr->get(5), "rules")) :
+        std::optional<SpaceRules>();
+    return _serializer.serialize(_groupApi.createSpace(contextId, recipients, publicMeta, privateMeta, idSeed, rules));
+}
+
+Poco::Dynamic::Var GroupApiVarInterface::setSpaceRoles(const Poco::Dynamic::Var& args) {
+    auto argsArr = core::VarInterfaceUtil::validateAndExtractArray(args, 2);
+    auto spaceId = _deserializer.deserialize<std::string>(argsArr->get(0), "spaceId");
+    auto changes = _deserializer.deserializeVector<SpaceRoleChange>(argsArr->get(1), "changes");
+    _groupApi.setSpaceRoles(spaceId, changes);
+    return {};
+}
+
+Poco::Dynamic::Var GroupApiVarInterface::updateSpaceRules(const Poco::Dynamic::Var& args) {
+    auto argsArr = core::VarInterfaceUtil::validateAndExtractArray(args, 2);
+    auto spaceId = _deserializer.deserialize<std::string>(argsArr->get(0), "spaceId");
+    auto rules = _deserializer.deserialize<SpaceRules>(argsArr->get(1), "rules");
+    _groupApi.updateSpaceRules(spaceId, rules);
+    return {};
 }
 
 Poco::Dynamic::Var GroupApiVarInterface::deriveSpaceId(const Poco::Dynamic::Var& args) {

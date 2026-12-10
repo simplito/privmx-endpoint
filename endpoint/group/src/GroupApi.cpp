@@ -443,11 +443,12 @@ std::string GroupApi::createSpace(
     const std::vector<SpaceRecipient>& recipients,
     const core::Buffer& publicMeta,
     const core::Buffer& privateMeta,
-    const std::optional<core::Buffer>& idSeed
+    const std::optional<core::Buffer>& idSeed,
+    const std::optional<SpaceRules>& rules
 ) {
     auto impl = getImpl();
     core::Validator::validateId(contextId, "field:contextId ");
-    return impl->createSpace(contextId, recipients, publicMeta, privateMeta, idSeed);
+    return impl->createSpace(contextId, recipients, publicMeta, privateMeta, idSeed, rules);
 }
 
 std::string GroupApi::deriveSpaceId(const std::string& contextId, const core::Buffer& idSeed) {
@@ -494,6 +495,18 @@ int64_t GroupApi::rotateSpaceKey(const std::string& spaceId) {
     auto impl = getImpl();
     core::Validator::validateId(spaceId, "field:spaceId ");
     return impl->rotateSpaceKey(spaceId);
+}
+
+void GroupApi::setSpaceRoles(const std::string& spaceId, const std::vector<SpaceRoleChange>& changes) {
+    auto impl = getImpl();
+    core::Validator::validateId(spaceId, "field:spaceId ");
+    impl->setSpaceRoles(spaceId, changes);
+}
+
+void GroupApi::updateSpaceRules(const std::string& spaceId, const SpaceRules& rules) {
+    auto impl = getImpl();
+    core::Validator::validateId(spaceId, "field:spaceId ");
+    impl->updateSpaceRules(spaceId, rules);
 }
 
 void GroupApi::updateSpacePublicMeta(const std::string& spaceId, const core::Buffer& meta, int64_t version) {

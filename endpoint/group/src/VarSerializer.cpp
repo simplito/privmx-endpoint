@@ -260,6 +260,23 @@ Poco::Dynamic::Var VarSerializer::serialize<group::SpaceState>(const group::Spac
     obj->set("privateMeta", serialize(val.privateMeta));
     obj->set("publicMetaVersion", serialize(val.publicMetaVersion));
     obj->set("privateMetaVersion", serialize(val.privateMetaVersion));
+    obj->set("rules", serialize(val.rules));
+    return obj;
+}
+
+template<>
+Poco::Dynamic::Var VarSerializer::serialize<group::SpaceRules>(const group::SpaceRules& val) {
+    Poco::JSON::Object::Ptr obj = new Poco::JSON::Object();
+    if (_options.addType) {
+        obj->set("__type", "group$SpaceRules");
+    }
+    obj->set("addRecipients", serialize(val.addRecipients));
+    obj->set("removeRecipients", serialize(val.removeRecipients));
+    obj->set("changeRoles", serialize(val.changeRoles));
+    obj->set("changeRules", serialize(val.changeRules));
+    obj->set("rotateKey", serialize(val.rotateKey));
+    obj->set("editPublicMeta", serialize(val.editPublicMeta));
+    obj->set("editPrivateMeta", serialize(val.editPrivateMeta));
     return obj;
 }
 
@@ -503,8 +520,29 @@ Poco::Dynamic::Var VarSerializer::serialize<group::SpaceChangedEventData>(const 
 }
 
 template<>
-Poco::Dynamic::Var VarSerializer::serialize<group::SpaceChangedEvent>(const group::SpaceChangedEvent& val) {
-    return serializeBaseWithData<Event>(val, "group$SpaceChangedEvent");
+Poco::Dynamic::Var VarSerializer::serialize<group::SpaceDeletedEventData>(const group::SpaceDeletedEventData& val) {
+    Poco::JSON::Object::Ptr obj = new Poco::JSON::Object();
+    if (_options.addType) {
+        obj->set("__type", "group$SpaceDeletedEventData");
+    }
+    obj->set("spaceId", serialize(val.spaceId));
+    obj->set("contextId", serialize(val.contextId));
+    return obj;
+}
+
+template<>
+Poco::Dynamic::Var VarSerializer::serialize<group::SpaceCreatedEvent>(const group::SpaceCreatedEvent& val) {
+    return serializeBaseWithData<Event>(val, "group$SpaceCreatedEvent");
+}
+
+template<>
+Poco::Dynamic::Var VarSerializer::serialize<group::SpaceUpdatedEvent>(const group::SpaceUpdatedEvent& val) {
+    return serializeBaseWithData<Event>(val, "group$SpaceUpdatedEvent");
+}
+
+template<>
+Poco::Dynamic::Var VarSerializer::serialize<group::SpaceDeletedEvent>(const group::SpaceDeletedEvent& val) {
+    return serializeBaseWithData<Event>(val, "group$SpaceDeletedEvent");
 }
 
 template<>

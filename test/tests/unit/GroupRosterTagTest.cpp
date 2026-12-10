@@ -49,7 +49,9 @@ limitations under the License.
 #include <privmx/endpoint/core/Connection.hpp>
 #include <privmx/endpoint/core/KeyProvider.hpp>
 #include <privmx/endpoint/core/UserVerifier.hpp>
+#include <privmx/endpoint/group/Events.hpp>
 #include <privmx/endpoint/group/GroupException.hpp>
+#include <privmx/endpoint/group/VarDeserializer.hpp>
 #include <privmx/endpoint/group/VarSerializer.hpp>
 #include <privmx/endpoint/group/encryptors/group/GroupDataEncryptorV5.hpp>
 #include <privmx/endpoint/group/encryptors/group/GroupDataSchemaMapper.hpp>
@@ -917,4 +919,35 @@ TEST(GroupListing, ASummaryCarriesNoRoster) {
     for (const char* growing : {"users", "managers", "treeCommit", "leafAssignment"}) {
         EXPECT_FALSE(served->has(growing)) << growing;
     }
+}
+
+TEST(SpaceEvents, OnePathOneEventType) {
+    // spaceCreated, spaceUpdated and spaceDeleted each arrive as an event type of their own, as the Group's do.
+    auto created = std::make_shared<SpaceCreatedEvent>();
+    auto updated = std::make_shared<SpaceUpdatedEvent>();
+    auto deleted = std::make_shared<SpaceDeletedEvent>();
+    updated->data.changeKind = "rolesChanged";
+    deleted->data = SpaceDeletedEventData{.spaceId = "s", .contextId = "c"};
+    const core::EventHolder createdHolder(created), updatedHolder(updated), deletedHolder(deleted);
+    EXPECT_TRUE(Events::isSpaceCreatedEvent(createdHolder));
+    EXPECT_FALSE(Events::isSpaceUpdatedEvent(createdHolder));
+    EXPECT_TRUE(Events::isSpaceUpdatedEvent(updatedHolder));
+    EXPECT_EQ(Events::extractSpaceUpdatedEvent(updatedHolder).data.changeKind, "rolesChanged");
+    EXPECT_TRUE(Events::isSpaceDeletedEvent(deletedHolder));
+    EXPECT_EQ(Events::extractSpaceDeletedEvent(deletedHolder).data.spaceId, "s");
+    EXPECT_THROW(Events::extractSpaceDeletedEvent(createdHolder), CannotExtractSpaceDeletedEventException);
+    const auto serialized = core::VarSerializer({}).serialize(*deleted).extract<Poco::JSON::Object::Ptr>();
+    EXPECT_EQ(serialized->getValue<std::string>("type"), "spaceDeleted");
+    EXPECT_FALSE(serialized->getObject("data")->has("changeKind")) << "a deletion carries the ids only";
+}
+
+TEST(SpaceRulesVar, ARuleLeftOutTakesItsDefaultAndEveryRuleSurvives) {
+    const auto json = privmx::utils::Utils::parseJsonObject(R"({"addRecipients": "members", "rotateKey": "managers"})");
+    const SpaceRules rules = core::VarDeserializer().deserialize<SpaceRules>(json, "rules");
+    EXPECT_EQ(rules.addRecipients, "members");
+    EXPECT_EQ(rules.rotateKey, "managers");
+    EXPECT_EQ(rules.removeRecipients, "managers");
+    const auto back = core::VarSerializer({}).serialize(rules).extract<Poco::JSON::Object::Ptr>();
+    EXPECT_EQ(back->size(), 7u);
+    EXPECT_EQ(back->getValue<std::string>("addRecipients"), "members");
 }

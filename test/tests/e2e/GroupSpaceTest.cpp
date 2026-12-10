@@ -213,7 +213,7 @@ TEST_F(GroupSpaceTest, an_added_recipient_reads_the_past_and_a_removed_one_gets_
     EXPECT_EQ(opened.origin.via, "user");
     EXPECT_EQ(opened.origin.authorAccess, "yes");
     EXPECT_EQ(groupApi->decryptInSpace(spaceId, note("n2"), second, by(userId(1))).data.stdString(), "second");
-    // Not a manager: the recipients are not theirs to change.
+    // Not a manager: the recipients are not theirs to change (the Bridge's rules, enforced by the Bridge).
     EXPECT_ANY_THROW({ groupApi->removeSpaceRecipients(spaceId, {SpaceRecipientRef{.groupId = {}, .userId = userId(2)}}); });
 
     switchTo(1);
@@ -381,14 +381,14 @@ TEST_F(GroupSpaceTest, a_recipient_is_told_when_the_space_changes_and_when_it_is
         groupApi2.buildSubscriptionQuery(EventType::SPACE_UPDATE, EventSelectorType::SPACE_ID, spaceId),
         groupApi2.buildSubscriptionQuery(EventType::SPACE_DELETE, EventSelectorType::SPACE_ID, spaceId),
     });
-    // Drains: connecting and subscribing put other events in front of the one waited for.
-    const auto awaitChange = [&]() -> std::optional<SpaceChangedEvent> {
+    // Drains: connecting and subscribing put other events in front of the one waited for. One event type per kind.
+    const auto awaitEvent = [&](const auto& is) -> std::optional<core::EventHolder> {
         for (int i = 0; i < 20; ++i) {
             auto holder = eventQueue.getEvent();
             if (!holder.has_value()) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(150));
-            } else if (Events::isSpaceChangedEvent(holder.value())) {
-                return Events::extractSpaceChangedEvent(holder.value());
+            } else if (is(holder.value())) {
+                return holder;
             }
         }
         return std::nullopt;
@@ -396,20 +396,30 @@ TEST_F(GroupSpaceTest, a_recipient_is_told_when_the_space_changes_and_when_it_is
 
     EXPECT_EQ(groupApi2.getSpace(spaceId).keyVersion, 1);
     groupApi->rotateSpaceKey(spaceId);
-    auto rotated = awaitChange();
-    ASSERT_TRUE(rotated.has_value());
-    EXPECT_EQ(rotated->data.spaceId, spaceId);
-    EXPECT_EQ(rotated->data.contextId, contextId());
-    EXPECT_EQ(rotated->data.changeKind, "keyRotated");
-    EXPECT_EQ(rotated->data.keyVersion, 2);
+    auto rotatedHolder = awaitEvent(Events::isSpaceUpdatedEvent);
+    ASSERT_TRUE(rotatedHolder.has_value());
+    const SpaceUpdatedEvent rotated = Events::extractSpaceUpdatedEvent(rotatedHolder.value());
+    EXPECT_EQ(rotated.type, "spaceUpdated");
+    EXPECT_EQ(rotated.data.spaceId, spaceId);
+    EXPECT_EQ(rotated.data.contextId, contextId());
+    EXPECT_EQ(rotated.data.changeKind, "keyRotated");
+    EXPECT_EQ(rotated.data.keyVersion, 2);
     // The event dropped the cached read, so this one is fresh and verified.
     EXPECT_EQ(groupApi2.getSpace(spaceId).keyVersion, 2);
 
+    groupApi->updateSpaceRules(spaceId, SpaceRules{});
+    auto rules = awaitEvent([](const core::EventHolder& h) {
+        return Events::isSpaceUpdatedEvent(h) && Events::extractSpaceUpdatedEvent(h).data.changeKind == "rulesUpdated";
+    });
+    EXPECT_TRUE(rules.has_value());
+
     groupApi->deleteSpace(spaceId);
-    auto deleted = awaitChange();
-    ASSERT_TRUE(deleted.has_value());
-    EXPECT_EQ(deleted->data.spaceId, spaceId);
-    EXPECT_EQ(deleted->data.changeKind, "deleted");
+    auto deletedHolder = awaitEvent(Events::isSpaceDeletedEvent);
+    ASSERT_TRUE(deletedHolder.has_value());
+    const SpaceDeletedEvent deleted = Events::extractSpaceDeletedEvent(deletedHolder.value());
+    EXPECT_EQ(deleted.type, "spaceDeleted");
+    EXPECT_EQ(deleted.data.spaceId, spaceId);
+    EXPECT_EQ(deleted.data.contextId, contextId());
 
     // A custom channel is a Group's thing; a Space query never names one.
     EXPECT_ANY_THROW({ groupApi2.subscribeFor({"context/spaces/custom/typing|containerId=" + spaceId}); });
@@ -520,4 +530,33 @@ TEST_F(GroupSpaceTest, a_deleted_spaces_id_is_never_taken_again) {
         { groupApi->createSpace(contextId(), {person(1, "manager")}, text(""), text(""), seed); },
         privmx::endpoint::server::DuplicateResourceIdException
     );
+}
+
+TEST_F(GroupSpaceTest, roles_and_rules_are_the_bridges_and_move_no_key) {
+    SpaceRules rules;
+    rules.editPublicMeta = "members";
+    const std::string spaceId = groupApi->createSpace(
+        contextId(), {person(1, "manager"), person(2, "user")}, text("p"), text("q"), std::nullopt, rules
+    );
+    SpaceState state = groupApi->getSpace(spaceId);
+    EXPECT_EQ(state.rules.editPublicMeta, "members");
+    EXPECT_EQ(state.rules.addRecipients, "managers");
+    switchTo(2);
+    // A user may rewrite the public metadata under these rules, not the private.
+    ASSERT_NO_THROW({ groupApi->updateSpacePublicMeta(spaceId, text("p2"), 1); });
+    EXPECT_ANY_THROW({ groupApi->updateSpacePrivateMeta(spaceId, text("q2"), 1); });
+    EXPECT_ANY_THROW({ groupApi->updateSpaceRules(spaceId, SpaceRules{}); }) << "changeRules is the managers'";
+    switchTo(1);
+    ASSERT_NO_THROW(
+        { groupApi->setSpaceRoles(spaceId, {SpaceRoleChange{.groupId = {}, .userId = userId(2), .role = "manager"}}); }
+    );
+    ASSERT_NO_THROW({ groupApi->updateSpaceRules(spaceId, SpaceRules{}); });
+    state = groupApi->getSpace(spaceId);
+    EXPECT_EQ(state.keyVersion, 1) << "no new key";
+    EXPECT_EQ(state.rules.editPublicMeta, "managers");
+    for (const SpaceUserRecipient& user : state.users) {
+        EXPECT_EQ(user.role, "manager");
+    }
+    EXPECT_EQ(groupApi->getSpaceLog(spaceId, {.skip = 0, .limit = 10, .sortOrder = "asc"}).totalAvailable, 1)
+        << "nor a statement";
 }

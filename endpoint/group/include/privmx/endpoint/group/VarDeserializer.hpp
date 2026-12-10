@@ -58,6 +58,18 @@ group::SpaceRecipientRef VarDeserializer::deserialize<group::SpaceRecipientRef>(
 );
 
 template<>
+group::SpaceRoleChange VarDeserializer::deserialize<group::SpaceRoleChange>(
+    const Poco::Dynamic::Var& val,
+    const std::string& name
+);
+
+template<>
+group::SpaceRules VarDeserializer::deserialize<group::SpaceRules>(
+    const Poco::Dynamic::Var& val,
+    const std::string& name
+);
+
+template<>
 group::EnvelopeRecipient VarDeserializer::deserialize<group::EnvelopeRecipient>(
     const Poco::Dynamic::Var& val,
     const std::string& name

@@ -157,6 +157,45 @@ group::SpaceRecipientRef VarDeserializer::deserialize<group::SpaceRecipientRef>(
 }
 
 template<>
+group::SpaceRoleChange VarDeserializer::deserialize<group::SpaceRoleChange>(
+    const Poco::Dynamic::Var& val,
+    const std::string& name
+) {
+    core::TypeValidator::validateObject(val, name);
+    Poco::JSON::Object::Ptr obj = val.extract<Poco::JSON::Object::Ptr>();
+    return {
+        .groupId = deserializeOptional<std::string>(obj->get("groupId"), name + ".groupId").value_or(std::string()),
+        .userId = deserializeOptional<std::string>(obj->get("userId"), name + ".userId").value_or(std::string()),
+        .role = deserialize<std::string>(obj->get("role"), name + ".role")
+    };
+}
+
+// A rule left out takes its default (SpaceRules), as for createSpace from C++.
+template<>
+group::SpaceRules VarDeserializer::deserialize<group::SpaceRules>(
+    const Poco::Dynamic::Var& val,
+    const std::string& name
+) {
+    core::TypeValidator::validateObject(val, name);
+    Poco::JSON::Object::Ptr obj = val.extract<Poco::JSON::Object::Ptr>();
+    group::SpaceRules rules;
+    for (auto [field, value] : std::initializer_list<std::pair<const char*, std::string*>>{
+             {"addRecipients", &rules.addRecipients},
+             {"removeRecipients", &rules.removeRecipients},
+             {"changeRoles", &rules.changeRoles},
+             {"changeRules", &rules.changeRules},
+             {"rotateKey", &rules.rotateKey},
+             {"editPublicMeta", &rules.editPublicMeta},
+             {"editPrivateMeta", &rules.editPrivateMeta},
+         }) {
+        if (const auto set = deserializeOptional<std::string>(obj->get(field), name + "." + field)) {
+            *value = set.value();
+        }
+    }
+    return rules;
+}
+
+template<>
 group::EnvelopeRecipient VarDeserializer::deserialize<group::EnvelopeRecipient>(
     const Poco::Dynamic::Var& val,
     const std::string& name

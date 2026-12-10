@@ -248,7 +248,8 @@ public:
         const std::vector<SpaceRecipient>& recipients,
         const core::Buffer& publicMeta,
         const core::Buffer& privateMeta,
-        const std::optional<core::Buffer>& idSeed
+        const std::optional<core::Buffer>& idSeed,
+        const std::optional<SpaceRules>& rules = std::nullopt
     );
     static std::string deriveSpaceId(const std::string& contextId, const core::Buffer& idSeed);
     static core::Buffer encodePath(const Path& path);
@@ -258,6 +259,10 @@ public:
     void addSpaceRecipients(const std::string& spaceId, const std::vector<SpaceRecipient>& recipients);
     int64_t removeSpaceRecipients(const std::string& spaceId, const std::vector<SpaceRecipientRef>& recipients);
     int64_t rotateSpaceKey(const std::string& spaceId);
+    void setSpaceRoles(const std::string& spaceId, const std::vector<SpaceRoleChange>& changes);
+    void updateSpaceRules(const std::string& spaceId, const SpaceRules& rules);
+    // The rules as sent: each value checked, so a mistake is the caller's, never the Bridge's.
+    static server::SpaceRules spaceRulesToWire(const SpaceRules& rules);
     void updateSpacePublicMeta(const std::string& spaceId, const core::Buffer& meta, int64_t version);
     void updateSpacePrivateMeta(const std::string& spaceId, const core::Buffer& meta, int64_t version);
     core::Buffer encryptInSpace(const std::string& spaceId, const Path& location, const core::Buffer& data);
@@ -524,10 +529,15 @@ private:
     void rememberSpaceLog(const keytree::SpaceLogState& state);
     std::map<std::string, keytree::SpaceLogState> storedSpacePins();
     void storeSpacePin(const keytree::SpaceLogState& state);
+    // `managers`: the recipients the Bridge names as managers ("g:" groupId, "u:" userId); a manager's standing is
+    // signed in first, so the Bridge's check of the caller's role finds it. Roles themselves are not signed.
     keytree::SpaceStatement signSpaceStatement(
         keytree::SpaceStatement statement,
-        const std::optional<keytree::SpaceLogState>& prior
+        const std::optional<keytree::SpaceLogState>& prior,
+        const std::set<std::string>& managers
     );
+    // The served roles as `signSpaceStatement` takes them.
+    static std::set<std::string> spaceManagers(const server::SpaceInfo& space);
     void appendRecipients(
         keytree::SpaceStatement& statement,
         const std::vector<SpaceRecipient>& recipients,

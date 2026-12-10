@@ -87,8 +87,10 @@ DECLARE_ENDPOINT_EXCEPTION(EndpointGroupException, GroupPublicDataMismatchExcept
 DECLARE_ENDPOINT_EXCEPTION(EndpointGroupException, GroupDataIntegrityException, "Failed group data integrity check", 0x000A)
 // 0x000B: reserved, no longer thrown; kept so the code is not reused.
 DECLARE_ENDPOINT_EXCEPTION(EndpointGroupException, GroupChainBrokenException, "Group version chain link broken", 0x000B)
-// A Space statement by somebody its rules do not allow, or a Group call refused before sending because the caller
-// lacks a rule as the Bridge serves it. Group commit statements no longer carry roles or rules.
+// A Space statement whose signer has no standing (no recipient, directly or through a recipient Group whose key
+// co-signs) or whose signature, signer key or Group key refresh does not verify; or a Group call refused before
+// sending because the caller lacks a rule as the Bridge serves it. Neither Group nor Space statements carry roles or
+// rules: who may do what is the Bridge's to enforce.
 DECLARE_ENDPOINT_EXCEPTION(EndpointGroupException, GroupUnauthorizedSignerException, "Group commit signer not allowed by group policy", 0x000C)
 DECLARE_ENDPOINT_EXCEPTION(EndpointGroupException, GroupMembershipMismatchException, "Group membership in signed data does not match bridge-served fields", 0x000D)
 DECLARE_ENDPOINT_EXCEPTION(EndpointGroupException, InvalidSubscriptionQueryException, "Invalid subscriptionQuery", 0x000E)
@@ -115,7 +117,10 @@ DECLARE_ENDPOINT_EXCEPTION(EndpointGroupException, SpaceRecipientUnavailableExce
 DECLARE_ENDPOINT_EXCEPTION(EndpointGroupException, GroupAlreadyExistsException, "A Group or Space already exists, or existed, under this subject", 0x0021)
 DECLARE_ENDPOINT_EXCEPTION(EndpointGroupException, GroupWrongCreatorException, "The Group or Space was created by someone other than the expected user", 0x0022)
 // 0x0023 was GroupSubjectReboundException (removed with pinGroupToSubject): reserved, never reused.
-DECLARE_ENDPOINT_EXCEPTION(EndpointGroupException, CannotExtractSpaceChangedEventException, "Cannot extract SpaceChangedEvent", 0x0024)
+// 0x0024 was CannotExtractSpaceChangedEventException (one event for every Space change): reserved, never reused.
+DECLARE_ENDPOINT_EXCEPTION(EndpointGroupException, CannotExtractSpaceCreatedEventException, "Cannot extract SpaceCreatedEvent", 0x0025)
+DECLARE_ENDPOINT_EXCEPTION(EndpointGroupException, CannotExtractSpaceUpdatedEventException, "Cannot extract SpaceUpdatedEvent", 0x0026)
+DECLARE_ENDPOINT_EXCEPTION(EndpointGroupException, CannotExtractSpaceDeletedEventException, "Cannot extract SpaceDeletedEvent", 0x0027)
 // clang-format on
 } // namespace group
 } // namespace endpoint

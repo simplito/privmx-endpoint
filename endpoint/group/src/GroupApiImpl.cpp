@@ -748,7 +748,7 @@ void GroupApiImpl::processNotificationEvent(const std::string& type, const core:
             auto data = Mapper::mapToGroupDeletedEventData(raw);
             auto event = core::EventBuilder::buildEvent<GroupDeletedEvent>("context", data, notification);
             _eventMiddleware->emitApiEvent(event);
-        } else if (type == "spaceCreated" || type == "spaceUpdated" || type == "spaceDeleted") {
+        } else if (type == "spaceCreated" || type == "spaceUpdated") {
             auto raw = server::SpaceChangedEventData::fromJSON(notification.data);
             // The cached read only. The pinned history stays: the event is the bridge's word alone, and the next
             // read of the Space verifies whatever it says against that pin.
@@ -759,9 +759,22 @@ void GroupApiImpl::processNotificationEvent(const std::string& type, const core:
                 .keyVersion = raw.keyVersion.value_or(0),
                 .publicMetaVersion = raw.publicMetaVersion.value_or(0),
                 .privateMetaVersion = raw.privateMetaVersion.value_or(0),
-                .changeKind = type == "spaceDeleted" ? "deleted" : raw.changeKind.value_or("")
+                .changeKind = raw.changeKind.value_or("")
             };
-            auto event = core::EventBuilder::buildEvent<SpaceChangedEvent>("context", data, notification);
+            if (type == "spaceCreated") {
+                _eventMiddleware->emitApiEvent(
+                    core::EventBuilder::buildEvent<SpaceCreatedEvent>("context", data, notification)
+                );
+            } else {
+                _eventMiddleware->emitApiEvent(
+                    core::EventBuilder::buildEvent<SpaceUpdatedEvent>("context", data, notification)
+                );
+            }
+        } else if (type == "spaceDeleted") {
+            auto raw = server::SpaceDeletedEventData::fromJSON(notification.data);
+            _spaces.erase(raw.spaceId);
+            SpaceDeletedEventData data{.spaceId = raw.spaceId, .contextId = raw.contextId};
+            auto event = core::EventBuilder::buildEvent<SpaceDeletedEvent>("context", data, notification);
             _eventMiddleware->emitApiEvent(event);
         } else {
             LOG_ERROR("UNRESOLVED EVENT in CPP layer: '", type, "'");

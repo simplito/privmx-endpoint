@@ -32,7 +32,7 @@ TAGS = [
     b"pmx-tree-commit-v2\0",
     b"pmx-tree-roster\0",
     b"pmx-space-id\0",
-    b"pmx-space-roster-v1\0",
+    b"pmx-space-roster-v2\0",
     b"pmx-space-key\0",
     b"pmx-space-statement\0",
     b"pmx-space-via\0",
@@ -134,14 +134,15 @@ ADDITION = dict(
 RESEAT = dict(REMOVAL, seq=10, prevDigest="55" * 32, op="reseat", date=1760000000003, keyVersion=5, rosterVersion=11)
 
 
-# -- a Space's statements (proposals/space-log-format.md), version 2: deltas + rosterHash ---------------------
+# -- a Space's statements (proposals/space-log-format.md), version 3: deltas + rosterHash, no roles ----------
 #
-#   RH = H("pmx-space-roster-v1\0" || u32(#groups) || (lp(groupId) || lp(role) || u64(groupKeyVersion) || lp(groupPubKey))*
-#          || u32(#users) || (lp(userId) || lp(pubKey) || lp(role))*)        the full roster after the statement
-#   SB = "pmx-space-statement\0" || u8(2) || lp(spaceId) || lp(contextId) || u64(seq) || lp(prevDigest) || u8(op)
+#   Roles and rules are the Bridge's state (they grant no key), so neither the roster hash nor the statement has them.
+#   RH = H("pmx-space-roster-v2\0" || u32(#groups) || (lp(groupId) || u64(groupKeyVersion) || lp(groupPubKey))*
+#          || u32(#users) || (lp(userId) || lp(pubKey))*)        the full roster after the statement
+#   SB = "pmx-space-statement\0" || u8(3) || lp(spaceId) || lp(contextId) || u64(seq) || lp(prevDigest) || u8(op)
 #        || u64(date) || u64(keyVersion) || keyCommit(32) || RH(32)
-#        || u32(#addedGroups) || (lp(groupId) || lp(role) || u64(groupKeyVersion) || lp(groupPubKey))*
-#        || u32(#addedUsers) || (lp(userId) || lp(pubKey) || lp(role))*
+#        || u32(#addedGroups) || (lp(groupId) || u64(groupKeyVersion) || lp(groupPubKey))*
+#        || u32(#addedUsers) || (lp(userId) || lp(pubKey))*
 #        || u32(#removedGroups) || lp(groupId)* || u32(#removedUsers) || lp(userId)*
 #        || u32(#refreshedGroups) || (lp(groupId) || u64(groupKeyVersion) || lp(groupPubKey))*
 #        || lp(signer) || lp(signerPubKey) || lp(via)
@@ -155,15 +156,15 @@ def by_id(entries, key):
 
 
 def space_group(g):
-    return lp(g["groupId"]) + lp(g["role"]) + u64(g["groupKeyVersion"]) + lp(g["groupPubKey"])
+    return lp(g["groupId"]) + u64(g["groupKeyVersion"]) + lp(g["groupPubKey"])
 
 
 def space_user(u):
-    return lp(u["userId"]) + lp(u["pubKey"]) + lp(u["role"])
+    return lp(u["userId"]) + lp(u["pubKey"])
 
 
 def space_roster_hash(groups, users):
-    b = tag("pmx-space-roster-v1") + u32(len(groups))
+    b = tag("pmx-space-roster-v2") + u32(len(groups))
     for g in by_id(groups, "groupId"):
         b += space_group(g)
     b += u32(len(users))
@@ -182,15 +183,13 @@ def space_signed_bytes(s):
     key_commit = bytes.fromhex(s["keyCommit"])
     roster_hash = bytes.fromhex(s["rosterHash"])
     assert len(key_commit) == 32 and len(roster_hash) == 32
-    b = tag("pmx-space-statement") + u8(2) + lp(s["spaceId"]) + lp(s["contextId"]) + u64(s["seq"]) + lp(prev)
+    b = tag("pmx-space-statement") + u8(3) + lp(s["spaceId"]) + lp(s["contextId"]) + u64(s["seq"]) + lp(prev)
     b += u8(SPACE_OPS[s["op"]]) + u64(s["date"]) + u64(s["keyVersion"]) + key_commit + roster_hash
     b += u32(len(s["addedGroups"])) + b"".join(space_group(g) for g in by_id(s["addedGroups"], "groupId"))
     b += u32(len(s["addedUsers"])) + b"".join(space_user(u) for u in by_id(s["addedUsers"], "userId"))
     b += u32(len(s["removedGroups"])) + b"".join(lp(x) for x in by_id(s["removedGroups"], None))
     b += u32(len(s["removedUsers"])) + b"".join(lp(x) for x in by_id(s["removedUsers"], None))
-    b += u32(len(s["refreshedGroups"])) + b"".join(
-        lp(g["groupId"]) + u64(g["groupKeyVersion"]) + lp(g["groupPubKey"]) for g in by_id(s["refreshedGroups"], "groupId")
-    )
+    b += u32(len(s["refreshedGroups"])) + b"".join(space_group(g) for g in by_id(s["refreshedGroups"], "groupId"))
     return b + lp(s["signer"]) + lp(s["signerPubKey"]) + lp(s["via"])
 
 
@@ -211,12 +210,12 @@ def space_apply(groups, users, s):
 SPACE_ID = "5a" * 32
 SPACE_KEY = "11" * 32
 SPACE_GROUPS = [
-    {"groupId": "sales", "role": "manager", "groupKeyVersion": 3, "groupPubKey": "SALES-PK"},
-    {"groupId": "Support", "role": "user", "groupKeyVersion": 1, "groupPubKey": "SUPPORT-PK"},
+    {"groupId": "sales", "groupKeyVersion": 3, "groupPubKey": "SALES-PK"},
+    {"groupId": "Support", "groupKeyVersion": 1, "groupPubKey": "SUPPORT-PK"},
 ]
 SPACE_USERS = [
-    {"userId": "bob", "pubKey": "BOB-PK", "role": "user"},
-    {"userId": "alice", "pubKey": "ALICE-PK", "role": "manager"},
+    {"userId": "bob", "pubKey": "BOB-PK"},
+    {"userId": "alice", "pubKey": "ALICE-PK"},
 ]
 NO_DELTAS = {"addedGroups": [], "addedUsers": [], "removedGroups": [], "removedUsers": [], "refreshedGroups": []}
 
@@ -236,8 +235,8 @@ def space_chain():
              removedGroups=["Support"], removedUsers=["bob"], signer="alice", signerPubKey="ALICE-PK", via=""),
         dict(NO_DELTAS, spaceId=SPACE_ID, contextId="ctx-1", seq=4, prevDigest="55" * 32, op="add",
              date=1760000000003, keyVersion=3, keyCommit=space_key_commit(SPACE_ID, 3, "33" * 32),
-             addedUsers=[{"userId": "dave", "pubKey": "DAVE-PK", "role": "user"}],
-             addedGroups=[{"groupId": "billing", "role": "user", "groupKeyVersion": 2, "groupPubKey": "BILLING-PK"}],
+             addedUsers=[{"userId": "dave", "pubKey": "DAVE-PK"}],
+             addedGroups=[{"groupId": "billing", "groupKeyVersion": 2, "groupPubKey": "BILLING-PK"}],
              signer="alice", signerPubKey="ALICE-PK", via=""),
     ]
     groups, users, out = [], [], []

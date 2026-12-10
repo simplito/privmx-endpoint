@@ -27,8 +27,10 @@ namespace endpoint {
 namespace group {
 namespace keytree {
 
-// A Space's history: signed statements chained by digest, each carrying the full list of recipients after it.
-// What a Space is, is what replaying them gives. Format: proposals/space-log-format.md.
+// A Space's history: signed statements chained by digest, each carrying its deltas and a hash of the recipients after
+// it. Which recipients there are, which key is current and who made the Space is what replaying them gives. The
+// recipients' roles and the Space's rules are not in it: they grant no key, so they are the Bridge's state, enforced
+// by the Bridge alone (statement version 3). Format: proposals/space-log-format.md.
 
 enum class SpaceOp : std::uint8_t {
     Create = 1,
@@ -39,7 +41,6 @@ enum class SpaceOp : std::uint8_t {
 
 struct SpaceLogGroup {
     std::string groupId;
-    std::string role;
     std::uint64_t groupKeyVersion = 0;
     std::string groupPubKey; // base58-DER
 };
@@ -47,7 +48,6 @@ struct SpaceLogGroup {
 struct SpaceLogUser {
     std::string userId;
     std::string pubKey; // base58-DER
-    std::string role;
 };
 
 // What a statement changes, and a hash of the whole roster after it (`rosterHash`): a statement carries only its
@@ -66,7 +66,7 @@ struct SpaceStatement {
     std::vector<SpaceLogUser> addedUsers;
     std::vector<std::string> removedGroups;
     std::vector<std::string> removedUsers;
-    std::vector<SpaceLogGroup> refreshedGroups; // a recipient group's later epoch and key; `role` unused
+    std::vector<SpaceLogGroup> refreshedGroups; // a recipient group's later epoch and key
     std::string signer;
     std::string signerPubKey; // base58-DER
     std::string via;          // empty: the signer is a recipient themselves; else the recipient group they act through
@@ -86,17 +86,17 @@ struct SpaceLogState {
     std::vector<SpaceLogUser> users;
     std::map<std::uint64_t, std::string> keyCommits; // by key version
 
-    // "manager", "user", or "" for someone who is no recipient themselves.
-    std::string roleOfUser(const std::string& userId) const;
+    const SpaceLogUser* user(const std::string& userId) const;
     const SpaceLogGroup* group(const std::string& groupId) const;
 };
 
 class SpaceLog {
 public:
-    // H("pmx-space-roster-v1\0" || u32(#groups) || groups by id || u32(#users) || users by id).
+    // H("pmx-space-roster-v2\0" || u32(#groups) || (lp(groupId) || u64(groupKeyVersion) || lp(groupPubKey))* by id
+    //   || u32(#users) || (lp(userId) || lp(pubKey))* by id): the recipients, not their roles.
     static std::string rosterHash(std::vector<SpaceLogGroup> groups, std::vector<SpaceLogUser> users);
     // Sets the deltas and the rosterHash that take `prior`'s recipients (none for a creation) to `groups` and
-    // `users`: a group whose epoch and key moved, in the same role, is refreshed.
+    // `users`: a group whose epoch and key moved is refreshed.
     static void setRoster(
         SpaceStatement& statement,
         const std::optional<SpaceLogState>& prior,
@@ -117,7 +117,9 @@ public:
     );
 
     // The state after `statement`, which must be the one that may follow `prior` (std::nullopt: it is the first).
-    // Throws GroupDataIntegrityException or GroupUnauthorizedSignerException.
+    // Its signer must be a recipient before it, directly or through a recipient group (whose key co-signs); which
+    // role that recipient has is the Bridge's to check. Throws GroupDataIntegrityException, or
+    // GroupUnauthorizedSignerException for a signature that is not the signer's or a signer with no such standing.
     static SpaceLogState apply(const std::optional<SpaceLogState>& prior, const SpaceStatement& statement);
 
     // A rung of the Space's key ladder: the key of version `target` sealed under the key of version `at`, AES-256-GCM

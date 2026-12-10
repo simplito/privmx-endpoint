@@ -619,7 +619,10 @@ struct SequenceMarkInfo {
 struct SpaceRecipient {
     std::string groupId;
     std::optional<core::UserWithPubKey> user;
-    /** "manager" may change the recipients and the meta. Everyone may write, read, and replace the key. */
+    /**
+     * "manager" or "user". What each may do is the Space's rules (SpaceRules); everyone may write and read. The
+     * Bridge's state, enforced by it and not signed.
+     */
     std::string role;
 };
 
@@ -629,8 +632,42 @@ struct SpaceRecipientRef {
     std::string userId;
 };
 
+/** A recipient's new role, for GroupApi::setSpaceRoles. Exactly one of `groupId` and `userId` is set. */
+struct SpaceRoleChange {
+    std::string groupId;
+    std::string userId;
+    /** "user" or "manager". */
+    std::string role;
+};
+
+/**
+ * Who of a Space's recipients may do what. Each rule is "managers" (a recipient whose role, its own or that of a
+ * recipient Group it acts through, is "manager"), "members" (any recipient) or "nobody"; `rotateKey` is never
+ * "nobody", so a stale key stays replaceable. Adding or removing a manager also takes `changeRoles`; deleting the
+ * Space is the managers'. The Bridge's state, enforced by the Bridge and not verified by the client: a recipient
+ * colluding with the Bridge can do what the rules forbid, though each change of recipients or key stays signed by
+ * that recipient.
+ */
+struct SpaceRules {
+    /** Who may add recipients. Default "managers". */
+    std::string addRecipients = "managers";
+    /** Who may remove recipients. Default "managers". */
+    std::string removeRecipients = "managers";
+    /** Who may change recipients' roles (GroupApi::setSpaceRoles). Default "managers". */
+    std::string changeRoles = "managers";
+    /** Who may change these rules (GroupApi::updateSpaceRules). Default "managers". */
+    std::string changeRules = "managers";
+    /** Who may move the Space to a new key without removing anybody: "managers" or "members". Default "members". */
+    std::string rotateKey = "members";
+    /** Who may rewrite the public metadata. Default "managers". */
+    std::string editPublicMeta = "managers";
+    /** Who may rewrite the private metadata. Default "managers". */
+    std::string editPrivateMeta = "managers";
+};
+
 struct SpaceGroupRecipient {
     std::string groupId;
+    /** The Bridge's word, not signed. In SpaceLogEntry::refreshedGroups, the Group's role now ("" when it is gone). */
     std::string role;
     /** The Group's epoch the current key is wrapped for. */
     int64_t keyVersion;
@@ -639,6 +676,7 @@ struct SpaceGroupRecipient {
 struct SpaceUserRecipient {
     std::string userId;
     std::string pubKey;
+    /** The Bridge's word, not signed. */
     std::string role;
 };
 
@@ -664,6 +702,8 @@ struct SpaceState {
     core::Buffer privateMeta;
     int64_t publicMetaVersion;
     int64_t privateMetaVersion;
+    /** The Space's rules, as the Bridge serves them (not signed). Empty strings for a Space that has none. */
+    SpaceRules rules;
 };
 
 /** How the author of a value in a Space had access to it. */
