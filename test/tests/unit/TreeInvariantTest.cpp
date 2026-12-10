@@ -1768,6 +1768,35 @@ TEST_F(TreeVerification, SECURITY_TheServedCreatorIsTheGenesisCommitter) {
     EXPECT_TRUE(refuses([&] { lied.epochOpeners(GROUP_ID, "ctx", environment()); }));
 }
 
+TEST_F(TreeVerification, SECURITY_AnAnswerBelowThePinTakesNoCreatorAndSeedsNoReplay) {
+    // Two branches after the genesis: the pinned one (seq 2 and 3), with no creator checked yet, and another seq 2,
+    // genuine and chained, that the bridge serves afterwards. Below the pin nothing is taken: no replay for its
+    // creator, and nothing of that branch left behind for the next replay of the pinned chain to start from.
+    create(40, 0);
+    const FakeBridge atGenesis = bridge;
+    remove(id(35), {id(5)});
+    const FakeBridge otherBranch = bridge; // seq 2
+    bridge = atGenesis;
+    remove(id(35), {id(6)});
+    selfUpdate(id(9)); // seq 3 on the pinned branch
+    TreeVerifier own;
+    own.verifyListed(bridge.serve(id(9), false), environment(), false);
+    ASSERT_EQ(own.pinnedSeq(GROUP_ID), 3u);
+    const FakeBridge pinnedBranch = bridge;
+    bridge = otherBranch;
+    std::size_t fetches = 0;
+    TreeVerifier::Environment counting = environment();
+    counting.commitsBetween = [&](std::uint64_t fromSeq, std::uint64_t toSeq) {
+        ++fetches;
+        return bridge.commitsBetween(fromSeq, toSeq);
+    };
+    EXPECT_NO_THROW(own.verifyListed(bridge.serve(id(9), false), counting, true))
+        << "below the pin: the caller is told by pinnedSeq";
+    EXPECT_EQ(fetches, 0u) << "no replay for a creator below the pin";
+    bridge = pinnedBranch;
+    EXPECT_NO_THROW(own.epochOpeners(GROUP_ID, "ctx", environment())) << "the pinned chain replays from genesis";
+}
+
 TEST_F(TreeVerification, SECURITY_AForeignGenesisUnderTheSameIdNamesNoCreator) {
     // A genuine genesis of an earlier group under the same derived id (deleted, recreated by someone else), served
     // beside this group's chain: it does not chain to the latest statement, so its committer is never taken.
