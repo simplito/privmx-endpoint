@@ -136,6 +136,18 @@ private:
     dynamic::IndexData getIndexData(const std::string& indexId);
     int64_t storeVersionGuard(const std::string& storeId, bool force);
     void setIndexData(const std::string& indexId, const std::string& storeId, const IndexMode mode);
+    // Drops what createSearchIndex managed to create before it failed; `storeId` empty means it got no further
+    // than the KVDB. Never throws: the failure being unwound is the one the caller has to see.
+    void discardPartialIndex(const std::string& indexId, const std::string& storeId) noexcept;
+
+    static core::Buffer serializeIndexData(const dynamic::IndexData& indexData);
+    static dynamic::IndexData deserializeIndexData(const core::Buffer& buf);
+
+    // The item policy an Index needs on both containers backing it, over whatever the caller asked for.
+    static core::ContainerPolicy withSharedItemWriteAccess(const core::ContainerPolicy& policies);
+    static std::optional<core::ContainerPolicy> indexPoliciesForUpdate(
+        const std::optional<core::ContainerPolicy>& policies
+    );
     SearchIndex mapSearchIndex(const kvdb::Kvdb& kvdb);
     std::vector<SearchIndex> mapSearchIndexes(const std::vector<kvdb::Kvdb>& kvdbs);
 

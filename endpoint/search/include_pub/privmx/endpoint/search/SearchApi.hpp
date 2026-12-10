@@ -33,6 +33,23 @@ class SearchApiImpl;
 
 /**
  * 'SearchApi' is a class representing Endpoint's API for Search Indexes and their Documents.
+ *
+ * A Search Index is not a container of one item per document: it is a single SQLite database living in one
+ * Store file, with a KVDB holding its metadata. Every document write - addDocument, updateDocument,
+ * deleteDocument - is therefore a write to that one shared file, and is governed by the item policy of the two
+ * containers rather than by anything per-document.
+ *
+ * Because of that, createSearchIndex sets `item.update` and `item.delete` to "user" on both containers unless
+ * the caller sets them itself. The Bridge's own default, "itemOwner&user,manager", names the creator of the
+ * item - here the one member who happened to open the Index first - and would leave every other member able to
+ * search the Index but not to write to it. `item.delete` is part of that because SQLite writes through a
+ * journal/WAL file, itself a Store file, which it removes once the transaction closes.
+ *
+ * The consequence to weigh: under that default any member of the Index can change or remove any document,
+ * whoever added it, and can in principle empty the Index. An Index that only its managers may write to needs
+ * `item.update` and `item.delete` passed explicitly - "manager", or the Bridge's "itemOwner&user,manager".
+ * These defaults are set on the container, so they also override a stricter item policy set on the Context:
+ * an Index is exempt from a Context-wide tightening of Store and KVDB item policies unless it is passed one.
  */
 class SearchApi : public privmx::endpoint::core::BaseApiClass<SearchApiImpl> {
 public:
@@ -75,7 +92,9 @@ public:
      * @param publicMeta public (unencrypted) metadata
      * @param privateMeta private (encrypted) metadata
      * @param mode mode the operational mode of the Serach Index
-     * @param policies Index's policies
+     * @param policies Index's policies, applied to both containers backing it. `item.update` and `item.delete`
+     * default to "user" here rather than to the Bridge's "itemOwner&user,manager", so that every member can
+     * write to the Index and not only the one who opened it first; pass them to override that
      * @param groups groups granted access to the Index, with their verified epoch public keys; the same grants
      * are applied to both containers backing the Index
      * @return ID of the created Search Index
@@ -103,7 +122,9 @@ public:
      * @param version current version of the updated Index
      * @param force force update (without checking version)
      * @param forceGenerateNewKey force to regenerate a key for the Index
-     * @param policies Index's policies
+     * @param policies Index's policies; left unset the stored policies are kept untouched, and a policy passed
+     * here gets the same `item.update` and `item.delete` defaults createSearchIndex applies. Passing one at all
+     * needs the separate updatePolicy right, so a caller who may update the Index but not its policy must omit it
      * @param groups groups granted access to the Index, with their verified epoch public keys; the list is
      * authoritative — an empty list revokes every group grant the Index had
      */
@@ -214,6 +235,9 @@ public:
     /**
      * Adds a new document to the Search Index.
      *
+     * Writes to the one Store file backing the Index, so it is the Index's `item.update` policy that decides
+     * who may call it, not `item.create`. Throws `AccessDeniedException` when that policy is not met.
+     *
      * @param indexHandle Handle of the Index to add the document to
      * @param name name of the document
      * @param content content of the document
@@ -224,6 +248,9 @@ public:
     /**
      * Updates an existing document in the Search Index.
      *
+     * Governed by the Index's `item.update` policy, which covers the whole database and not the one document:
+     * a caller who may update any document may update them all. Throws `AccessDeniedException` if not met.
+     *
      * @param indexHandle Handle of the Index containing the document
      * @param document Document struct with data for update
      */
@@ -231,6 +258,10 @@ public:
 
     /**
      * Deletes a document by given document ID from the Search Index.
+     *
+     * Removing a row rewrites the database file, so this is governed by the Index's `item.update` policy.
+     * `item.delete` is needed as well: SQLite writes through a journal/WAL file, itself a Store file, and
+     * removes it once the transaction closes. Throws `AccessDeniedException` if either policy is not met.
      *
      * @param indexHandle Handle of the Index to delete the document from
      * @param documentId ID of the document to delete
@@ -249,14 +280,35 @@ public:
     /**
      * Gets a list of documents (e.g., messages, threads, or custom documents) from a Search Index.
      *
+     * Documents come back ordered by `documentId`, ascending or descending as `pagingQuery.sortOrder` says.
+     * That is the only order available: `sortBy` may name `documentId` or be left unset, and nothing else.
+     * `queryAsJson` is not supported here and is ignored.
+     *
      * @param indexId Handle of the Index containing documents
-     * @param pagingQuery struct with list query parameters (can include search terms)
+     * @param pagingQuery struct with list query parameters. `lastId` is the ID of the document the page starts
+     * after, exclusive and read in `sortOrder`'s direction; `skip` still applies on top of it, dropping that
+     * many of the documents behind the cursor, and `totalAvailable` counts what is left after the cursor
+     * rather than the whole Index. A `lastId` that is not a document ID raises `InvalidParamsException`, the
+     * same as any other malformed paging field; one naming a document that is gone is not an error
      * @return struct containing a list of documents
      */
     core::PagingList<Document> listDocuments(const int64_t indexHandle, const core::PagingQuery& pagingQuery);
 
     /**
      * Searches for documents in the Index.
+     *
+     * Matches come back ordered by `documentId` by default, the same way listDocuments orders them and under
+     * the same `sortOrder`, `skip` and `lastId` rules. `queryAsJson` is not supported here either and is
+     * ignored; `searchQuery` is where a search is expressed.
+     *
+     * `sortBy` set to "relevance" orders them by how well they match instead, using fts5's BM25 score: a
+     * document scores higher for containing the searched terms more often and for being shorter. `sortOrder`
+     * reads as it would for any score, so "desc" puts the best match first and "asc" the worst. Relevance
+     * ranks one search's matches against each other and is not a number comparable across searches.
+     *
+     * A relevance order cannot be paged with `lastId`, which is a document ID and says nothing about where a
+     * document falls in that order; the two together raise `LastIdWithRelevanceException`. Page a relevance
+     * search with `skip` and `limit`.
      *
      * @param indexHandle Handle of the Index to search
      * @param searchQuery Search query

@@ -8,13 +8,14 @@ This software is Licensed under the PrivMX Free License.
 See the License for the specific language governing permissions and
 limitations under the License.
 */
+#include <privmx/endpoint/core/CoreException.hpp>
 #include <privmx/endpoint/core/Exception.hpp>
 #include <privmx/endpoint/core/JsonSerializer.hpp>
 
 #include "privmx/endpoint/core/Validator.hpp"
 #include "privmx/endpoint/search/SearchApi.hpp"
 #include "privmx/endpoint/search/SearchApiImpl.hpp"
-#include "privmx/endpoint/search/SearchException.hpp"
+#include "privmx/endpoint/search/Validator.hpp"
 
 using namespace privmx::endpoint;
 using namespace privmx::endpoint::search;
@@ -115,7 +116,7 @@ core::PagingList<SearchIndex> SearchApi::listSearchIndexes(
 ) {
     auto impl = getImpl();
     core::Validator::validateId(contextId, "field:contextId ");
-    core::Validator::validatePagingQuery(pagingQuery, {}, "field:pagingQuery ");
+    Validator::validateSearchIndexPagingQuery(pagingQuery);
     return impl->listSearchIndexes(contextId, pagingQuery);
 }
 
@@ -167,7 +168,7 @@ Document SearchApi::getDocument(const int64_t indexHandle, const int64_t documen
 
 core::PagingList<Document> SearchApi::listDocuments(const int64_t indexHandle, const core::PagingQuery& pagingQuery) {
     auto impl = getImpl();
-    core::Validator::validatePagingQuery(pagingQuery, {}, "field:pagingQuery ");
+    Validator::validateListDocumentsPagingQuery(pagingQuery);
     return impl->listDocuments(indexHandle, pagingQuery);
 }
 
@@ -177,6 +178,6 @@ core::PagingList<Document> SearchApi::searchDocuments(
     const core::PagingQuery& pagingQuery
 ) {
     auto impl = getImpl();
-    core::Validator::validatePagingQuery(pagingQuery, {}, "field:pagingQuery ");
+    Validator::validateSearchDocumentsPagingQuery(pagingQuery);
     return impl->searchDocuments(indexHandle, searchQuery, pagingQuery);
 }

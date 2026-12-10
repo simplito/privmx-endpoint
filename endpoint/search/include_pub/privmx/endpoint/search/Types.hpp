@@ -22,7 +22,7 @@ namespace endpoint {
 namespace search {
 
 /**
- * Defines the mode in which the Search Index operates, specifically regarding 
+ * Defines the mode in which the Search Index operates, specifically regarding
  * the storage and retrieval of document content.
  */
 enum IndexMode : int64_t {
