@@ -34,10 +34,11 @@ class GroupApiImpl;
  * A Group created before group rules existed (Bridge 3.1.0) is refused with server::GroupRulesUnsupportedException
  * on every commit: it must be recreated.
  *
- * A membership, key or rules change that failed may still take effect: the Bridge may have applied it and lost or
+ * A membership or key change that failed may still take effect: the Bridge may have applied it and lost or
  * refused the answer. For a bounded time, or until the Group changes in some other way, this client resends that
  * change before it makes any other change to the Group: a retry of the same call resends it (and returns once it is
- * found applied), and a different call completes it first. Key refreshes never hold anything back.
+ * found applied), and a different call completes it first. Key refreshes never hold anything back. Role and rules
+ * changes are plain requests, not commits: neither resent nor waited for, and safe to retry.
  *
  * This client runs no thread of its own. Upkeep it finds due (key refreshes of its own path, repairs of the epoch
  * ladder) runs at the end of a later call on the same Group that succeeded (addGroupMembers, removeGroupMembers,
@@ -215,12 +216,10 @@ public:
     int64_t replaceGroupMemberKeys(const std::string& groupId, const std::vector<std::string>& userIds);
 
     /**
-     * Changes the role of members already in the Group. No key moves and nothing is signed: a role decides what the
-     * Bridge accepts from somebody, not what they can read. Roles are the Bridge's state, enforced by it and not
-     * verified by the client.
+     * Changes the role of members already in the Group: a plain request, nothing signed and no key moves.
      *
-     * Allowed by the `changeRoles` rule (enforced by the Bridge). Refused when it would leave a Group that has managers with none. A failed
-     * call may still take effect (see the class note).
+     * Allowed by the `changeRoles` rule. Refused when it would leave a Group that has managers with none. Naming
+     * members for the roles they have already succeeds and changes nothing, so a retry after a lost reply is safe.
      *
      * A demotion refuses a metadata plane written by an author who loses that plane's rule with it: carried
      * forward under the caller's name as for updateGroupRules.
@@ -231,11 +230,9 @@ public:
     void setGroupRoles(const std::string& groupId, const std::vector<GroupRoleChange>& changes);
 
     /**
-     * Changes the Group's rules (GroupRules), by a member the current rules allow `changeRules`.
-     *
-     * The rules are the Bridge's state, enforced by it and not verified by the client: nothing is signed. The call
-     * is refused for non-members, and by the Bridge for a member without `changeRules`. No key, epoch or roster
-     * moves, and neither metadata version moves.
+     * Changes the Group's rules (GroupRules) it names; the others stay as they are. A plain request: nothing
+     * signed, no key, epoch, roster or metadata version moves, and a retry after a lost reply is safe. Allowed by the
+     * `changeRules` rule; refused for non-members, and for an update that names no rule.
      *
      * A narrowing of `editPublicMeta` or `editPrivateMeta` refuses that plane when its author loses the rule: this
      * call carries such a plane forward under the caller's name, and is refused before sending when the caller itself
@@ -719,10 +716,9 @@ public:
     // who is no recipient: a statement needs a recipient's own signature, or the key of a recipient Group.
     // A statement carries only what it changes (recipients added, removed, or a recipient Group's key moved to a
     // later epoch) and a hash of the whole list after it, so its size does not grow with the number of recipients;
-    // the list itself is what the verified statements add up to. The recipients' roles and the Space's rules are not
-    // in the statements: they grant no key, so the Bridge keeps and enforces them and this client takes them on its
-    // word, as for a Group. Any recipient colluding with the Bridge can so change the recipients or the key whatever
-    // the rules say; each such change is still signed by that recipient and in the Space's log (getSpaceLog).
+    // the list itself is what the verified statements add up to. Roles and rules are the Bridge's, as for a Group
+    // (see the trust model above): a recipient colluding with the Bridge acts whatever the rules say, and each change
+    // of recipients or key stays signed by that recipient and in the Space's log (getSpaceLog).
     //
     // A stale key. When a recipient Group removes a member, that member still holds the Space's key. The Bridge
     // marks the Space (SpaceState::keyIsStale), and the next write by someone who can reach every recipient
@@ -809,15 +805,16 @@ public:
     int64_t rotateSpaceKey(const std::string& spaceId);
     /** `meta`: at most 64 KiB of content per plane (the Bridge's limit), here and for updateSpacePrivateMeta. */
     /**
-     * Changes the roles of recipients already in the Space. No new key and nothing signed: roles are the Bridge's
-     * state, enforced by the Bridge (the `changeRoles` rule; a Space keeps a manager) and not verified by the client.
+     * Changes the roles of recipients already in the Space: a plain request, nothing signed and no new key. Allowed
+     * by the `changeRoles` rule; a Space keeps a manager. Naming recipients for the roles they have already succeeds
+     * and changes nothing, so a retry after a lost reply is safe.
      * @param changes each recipient at most once, by `groupId` or `userId`, with its new role
      */
     void setSpaceRoles(const std::string& spaceId, const std::vector<SpaceRoleChange>& changes);
     /**
-     * Changes the Space's rules named in `rules`; rules not named are unchanged. No new key and nothing signed: the
-     * rules are the Bridge's state, enforced by the Bridge (the `changeRules` rule) and not verified by the client.
-     * An update that names no rule, or a value a rule does not take, throws InvalidParamsException.
+     * Changes the Space's rules named in `rules`; rules not named are unchanged. A plain request: nothing signed,
+     * no new key, and a retry after a lost reply is safe. Allowed by the `changeRules` rule. An update that names no
+     * rule, or a value a rule does not take, throws InvalidParamsException.
      */
     void updateSpaceRules(const std::string& spaceId, const SpaceRulesUpdate& rules);
     void updateSpacePublicMeta(const std::string& spaceId, const core::Buffer& meta, int64_t version);

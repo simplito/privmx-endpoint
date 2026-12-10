@@ -89,8 +89,7 @@ DECLARE_ENDPOINT_EXCEPTION(EndpointGroupException, GroupDataIntegrityException, 
 DECLARE_ENDPOINT_EXCEPTION(EndpointGroupException, GroupChainBrokenException, "Group version chain link broken", 0x000B)
 // A Space statement whose signer has no standing (no recipient, directly or through a recipient Group whose key
 // co-signs) or whose signature, signer key or Group key refresh does not verify; or a Group call refused before
-// sending because the caller lacks a rule as the Bridge serves it. Neither Group nor Space statements carry roles or
-// rules: who may do what is the Bridge's to enforce.
+// sending because the caller lacks a rule as the Bridge serves it.
 DECLARE_ENDPOINT_EXCEPTION(EndpointGroupException, GroupUnauthorizedSignerException, "Group commit signer not allowed by group policy", 0x000C)
 DECLARE_ENDPOINT_EXCEPTION(EndpointGroupException, GroupMembershipMismatchException, "Group membership in signed data does not match bridge-served fields", 0x000D)
 DECLARE_ENDPOINT_EXCEPTION(EndpointGroupException, InvalidSubscriptionQueryException, "Invalid subscriptionQuery", 0x000E)

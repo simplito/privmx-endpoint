@@ -957,6 +957,17 @@ TEST(SpaceRulesVar, ARuleLeftOutTakesItsDefaultAndEveryRuleSurvives) {
     EXPECT_FALSE(back->has("addRecipients"));
 }
 
+TEST(SpaceRulesVar, AnUnknownRuleIsRefused) {
+    core::VarDeserializer deserializer;
+    const auto misspelt = privmx::utils::Utils::parseJsonObject(R"({"addRecipients": "members"})");
+    EXPECT_THROW(deserializer.deserialize<SpaceRules>(misspelt, "rules"), core::InvalidParamsException);
+    EXPECT_THROW(deserializer.deserialize<SpaceRulesUpdate>(misspelt, "rules"), core::InvalidParamsException);
+    EXPECT_THROW(
+        deserializer.deserialize<GroupRulesUpdate>(privmx::utils::Utils::parseJsonObject(R"({"manage": "x"})"), "rules"),
+        core::InvalidParamsException
+    );
+}
+
 TEST(SpaceRulesVar, AnUpdateKeepsOnlyTheRulesItNames) {
     const auto json = privmx::utils::Utils::parseJsonObject(R"({"changeRules": "nobody", "rotateKey": "members"})");
     const SpaceRulesUpdate update = core::VarDeserializer().deserialize<SpaceRulesUpdate>(json, "rules");

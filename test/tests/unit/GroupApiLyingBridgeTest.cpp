@@ -140,6 +140,8 @@ struct Bridge {
     std::function<void()> onSelfUpdate = [] {};
     // Before a policy commit is applied; may release the lock (to let another client commit) and throw to refuse.
     std::function<void(std::unique_lock<std::mutex>&)> onPolicy = [](std::unique_lock<std::mutex>&) {};
+    // After a rules change is stored: a refusal here is a reply lost after the change landed.
+    std::function<void()> afterPolicy = [] {};
     // Every statement a client sent with an add, a removal, a rotation or a self-update, in order, applied or not.
     std::vector<server::GroupTreeCommit> received;
     int planReads = 0; // `groupGet`s in the "plan" scope
@@ -745,6 +747,7 @@ struct Bridge {
             const auto model = server::GroupUpdatePolicyModel::fromJSON(params);
             onPolicy(lock);
             tree.changePolicy(caller, model.policy);
+            afterPolicy();
             return Poco::Dynamic::Var();
         }
         if (group == "groupSetRoles") {
@@ -2277,6 +2280,34 @@ TEST_F(GroupApiLyingBridge, RolesAndRulesAreSentAsPlainRequests) {
     EXPECT_EQ(count("alice", "context.groupSetRoles"), 1u);
     EXPECT_EQ(count("alice", "context.groupUpdatePolicy"), 1u);
     EXPECT_NO_THROW(client("carol").getGroup(groupId)) << "the members still verify the chain";
+    // Only the rules named go out; one naming none is refused before sending.
+    const auto sent = std::find_if(bridge.calls.rbegin(), bridge.calls.rend(), [](const auto& call) {
+        return call.method == "context.groupUpdatePolicy";
+    });
+    ASSERT_NE(sent, bridge.calls.rend());
+    EXPECT_EQ(sent->params->getObject("policy")->size(), 1u);
+    EXPECT_THROW(client("alice").updateGroupRules(groupId, GroupRulesUpdate{}), core::InvalidParamsException);
+    EXPECT_EQ(count("alice", "context.groupUpdatePolicy"), 1u);
+}
+
+TEST_F(GroupApiLyingBridge, ANarrowingWhoseReplyIsLostIsStillCarriedByTheNextCall) {
+    // The carry is registered before the request: the change lands, its reply is lost, and the next call on the
+    // group carries bob's plane up all the same.
+    quiet = true;
+    const std::string groupId = createGroup({"alice", "bob", "carol"});
+    client("bob").updateGroupPublicMeta(groupId, core::Buffer::from("bob's"), 1);
+    bool lose = true;
+    bridge.afterPolicy = [&] {
+        if (std::exchange(lose, false)) {
+            refuse();
+        }
+    };
+    EXPECT_ANY_THROW(client("alice").updateGroupRules(groupId, METADATA_TO_MANAGERS));
+    EXPECT_EQ(bridge.tree.rules().editPublicMeta, "managers") << "the change landed";
+    EXPECT_EQ(bridge.rest.publicMeta.author, "bob");
+    client("alice").getGroup(groupId);
+    EXPECT_EQ(bridge.rest.publicMeta.author, "alice");
+    EXPECT_FALSE(client("carol").getGroup(groupId).error.has_value());
 }
 
 TEST_F(GroupApiLyingBridge, ANonMemberCannotChangeAGroupsPolicy) {
@@ -2577,7 +2608,9 @@ TEST_F(GroupApiLyingBridge, SECURITY_AnUnattestedReadMovesNoVersionPin) {
         info.ownLeafPosition.reset();
         info.treeCommit = atSeq1; // genuine, but behind carol's pin
     };
-    EXPECT_TRUE(client("carol").getGroup(groupId).error.has_value());
+    const Group unattested = client("carol").getGroup(groupId);
+    EXPECT_TRUE(unattested.error.has_value());
+    EXPECT_TRUE(unattested.creator.empty()) << "no unverified creator handed out";
     EXPECT_EQ(GroupApiImplTestAccess::versionPins(client("carol"), groupId), before);
     bridge.onRead = [](const std::string&, server::GroupInfo&) {};
     EXPECT_FALSE(client("carol").getGroup(groupId).error.has_value());

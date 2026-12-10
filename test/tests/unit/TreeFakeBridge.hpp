@@ -452,10 +452,19 @@ public:
     }
 
     // What `groupUpdatePolicy` stores: the rules, and nothing else. No statement, no counter.
+    // Merged: only the rules named change; an empty update is refused (INVALID_PARAMS).
     void changePolicy(const std::string& caller, const Poco::Dynamic::Var& rules) {
         ASSERT_TRUE(seatOf(state, caller).has_value()) << "only a member changes the rules";
-        ASSERT_NO_THROW(TreeCommits::parseRules(rules));
-        policy = rules;
+        const auto named = rules.extract<Poco::JSON::Object::Ptr>();
+        if (named->size() == 0) {
+            throw std::runtime_error("INVALID_PARAMS");
+        }
+        Poco::JSON::Object::Ptr merged = new Poco::JSON::Object(*policy.extract<Poco::JSON::Object::Ptr>());
+        for (const auto& [field, value] : *named) {
+            merged->set(field, value);
+        }
+        ASSERT_NO_THROW(TreeCommits::parseRules(merged));
+        policy = merged;
     }
 
     // What `groupSetRoles` stores: the roles, and nothing else. No statement, no counter.

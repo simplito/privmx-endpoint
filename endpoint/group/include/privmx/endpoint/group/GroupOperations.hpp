@@ -109,8 +109,8 @@ public:
         std::optional<PendingCarry>& carry
     ) const;
 
-    // The rules object a creator or a rules change sends: `update`'s set fields over `base` (nullptr: the defaults,
-    // "managers" for every rule).
+    // `update`'s set fields over `base` (nullptr: the defaults, "managers" for every rule): what a creator sends,
+    // and what a rules change is judged by.
     static Poco::Dynamic::Var rulesObject(const GroupRulesUpdate& update, const keytree::GroupRules* base);
     static std::vector<const std::optional<std::string>*> fieldsOf(const GroupRulesUpdate& update);
 
@@ -187,6 +187,9 @@ private:
         const PriorRole& prior,
         const std::string& self
     );
+
+    // `carry` into the session, so a lost reply still leaves it for `retryPendingCarry`.
+    void registerCarry(const std::string& groupId, const std::optional<PendingCarry>& carry) const;
 
     // An unseated read is refused here, at the point of the plan where the climb would be: a group without a key
     // tree, one with a tree this client does not support, or a caller without a seat.

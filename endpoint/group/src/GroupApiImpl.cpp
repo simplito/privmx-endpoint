@@ -294,11 +294,9 @@ void GroupApiImpl::setGroupRoles(const std::string& groupId, const std::vector<G
         }
     }
     _metadata.retryPendingCarry(groupId);
+    // A plain request, no commit: nothing to settle or retry against a chain.
     std::optional<PendingCarry> carry;
-    CommitEngine::commitWithRetry([&] {
-        carry.reset();
-        _ops.setRoles(groupId, changes, carry);
-    });
+    _ops.setRoles(groupId, changes, carry);
     // A plane whose author lost its rule with its role is refused from now on; carry it under the caller's name.
     if (carry.has_value()) {
         _metadata.runPolicyCarry(groupId, carry.value());
@@ -310,10 +308,7 @@ void GroupApiImpl::setGroupRoles(const std::string& groupId, const std::vector<G
 void GroupApiImpl::updateGroupRules(const std::string& groupId, const GroupRulesUpdate& rules) {
     _metadata.retryPendingCarry(groupId);
     std::optional<PendingCarry> carry;
-    CommitEngine::commitWithRetry([&] {
-        carry.reset();
-        _ops.updateRules(groupId, rules, carry);
-    });
+    _ops.updateRules(groupId, rules, carry);
     if (carry.has_value()) {
         _metadata.runPolicyCarry(groupId, carry.value());
     }
@@ -483,8 +478,10 @@ Group GroupApiImpl::getGroup(const std::string& groupId) {
         attested
     );
     if (!attested) {
-        // Outsiders seal anonymous envelopes to it: only as the latest statement vouches for it.
+        // Outsiders seal anonymous envelopes to it: only as the latest statement vouches for it. Nor is the creator
+        // handed out unverified.
         result.groupPubKey.clear();
+        result.creator.clear();
         if (!result.error.has_value()) {
             // Planes opened under keys the resolver found, on a policy and roster nobody signed: not handed out.
             result.error = core::toPublicError(GroupDataIntegrityException());

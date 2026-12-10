@@ -983,8 +983,7 @@ bool GroupOperations::selfUpdate(
     model.id = groupId;
     model.expectedKeyVersion = group.keyVersion;
     model.transition = keytree::TreeWire::toSelfUpdateTransition(plan, group.keyVersion);
-    std::vector<std::string> members = attestedUsers;
-    members.insert(members.end(), attestedManagers.begin(), attestedManagers.end());
+    const std::vector<std::string> members = RosterAfterChange::bare(attestedUsers, attestedManagers).memberIds();
     keytree::CommitStatement statement = keytree::TreeCommits::statementFor(
         plan, keytree::CommitOp::SelfUpdate, groupId, CommitEngine::commitDate(),
         static_cast<std::uint64_t>(group.keyVersion), group.groupPubKey,
@@ -1023,8 +1022,18 @@ void GroupOperations::updateRules(
     const GroupRulesUpdate& update,
     std::optional<PendingCarry>& carry
 ) const {
-    // The bridge's state, not a commit: nothing is signed and no counter moves. The read is for the rules in force and
-    // the planes a narrowing strands.
+    // Only the rules named go out; the Bridge merges them into its own.
+    Poco::JSON::Object::Ptr named = new Poco::JSON::Object();
+    const auto fields = fieldsOf(update);
+    for (std::size_t i = 0; i < fields.size(); ++i) {
+        if (fields[i]->has_value()) {
+            named->set(keytree::TreeCommits::ruleFields().at(i), fields[i]->value());
+        }
+    }
+    if (named->size() == 0) {
+        throw core::InvalidParamsException("field:rules names no rule to change");
+    }
+    // The read is for the rules in force and the planes a narrowing strands.
     GroupRead read = deps.facade.read(VerifiedGroup::pathRead(groupId), keytree::TreeVerifier::Scope::Path);
     if (!read.verified.has_value()) {
         throw core::InvalidParamsException("only a member of a group can change its rules");
@@ -1032,16 +1041,24 @@ void GroupOperations::updateRules(
     const VerifiedGroup& verified = read.verified.value();
     const server::GroupInfo& group = *verified;
     const keytree::GroupRules current = GroupDataSchemaMapper::rulesOf(verified);
-    const Poco::Dynamic::Var policy = rulesObject(update, &current);
-    const keytree::GroupRules newRules = requestedRules(policy);
-    // The planes as read, and whose authors the new rules leave without the plane's rule. Those planes would be
-    // refused once this lands; somebody who keeps the rule must carry them.
+    // Merged here only to judge the narrowing (and to check each value named).
+    const keytree::GroupRules newRules = requestedRules(rulesObject(update, &current));
     const PriorRole prior = GroupDataSchemaMapper::priorOf(verified);
     const Group mapped = mapper.validateDecryptAndConvertGroup(group, keyProvider, keys.resolverOver(&verified), prior);
     const std::string self = keytree::GroupKeyResolver::ownUserId(group).value();
-    const std::optional<PendingCarry> pending = narrowing(group, mapped, newRules, group.managers, prior, self);
-    deps.serverApi.groupUpdatePolicy(server::GroupUpdatePolicyModel{.id = groupId, .policy = policy});
-    carry = pending;
+    carry = narrowing(group, mapped, newRules, group.managers, prior, self);
+    registerCarry(groupId, carry);
+    deps.serverApi.groupUpdatePolicy(server::GroupUpdatePolicyModel{.id = groupId, .policy = named});
+}
+
+// Registered before the request goes out: a reply that is lost leaves it for `retryPendingCarry`. Should the
+// request not have landed, the carry re-signs only entries it read, which nothing refuses.
+void GroupOperations::registerCarry(const std::string& groupId, const std::optional<PendingCarry>& carry) const {
+    if (carry.has_value()) {
+        const auto session = deps.sessions.getOrCreate(groupId);
+        std::lock_guard<std::mutex> lock(session->mutex);
+        session->pendingCarry = carry;
+    }
 }
 
 void GroupOperations::setRoles(
@@ -1054,46 +1071,36 @@ void GroupOperations::setRoles(
             throw core::InvalidParamsException("a role is \"user\" or \"manager\"");
         }
     }
-    // The bridge's state, not a commit: no key, no statement, no roster entry, no counter. The read is for the planes
-    // a demotion strands.
+    // The read is for the planes a demotion strands (a demoted manager under the default rules).
     GroupRead read = deps.facade.read(VerifiedGroup::pathRead(groupId), keytree::TreeVerifier::Scope::Path);
     if (!read.verified.has_value()) {
         throw core::InvalidParamsException("only a member of a group can change roles in it");
     }
     const VerifiedGroup& verified = read.verified.value();
     const server::GroupInfo& group = *verified;
-    std::vector<std::string> users = group.users;
-    std::vector<std::string> managers = group.managers;
-    const auto drop = [](std::vector<std::string>& list, const std::string& id) {
-        list.erase(std::remove(list.begin(), list.end(), id), list.end());
-    };
-    const auto has = [](const std::vector<std::string>& list, const std::string& id) {
-        return std::find(list.begin(), list.end(), id) != list.end();
-    };
+    std::set<std::string> members(group.users.begin(), group.users.end());
+    members.insert(group.managers.begin(), group.managers.end());
+    std::set<std::string> managers(group.managers.begin(), group.managers.end());
     server::GroupSetRolesModel model{.id = groupId, .changes = {}};
     for (const GroupRoleChange& change : changes) {
-        const std::string& id = change.userId;
-        if (!has(users, id) && !has(managers, id)) {
-            throw core::InvalidParamsException("user '" + id + "' is not a member");
+        if (members.count(change.userId) == 0) {
+            throw core::InvalidParamsException("user '" + change.userId + "' is not a member");
         }
-        const bool manager = change.role == "manager";
-        // A member named ends on the one list it is named for.
-        drop(manager ? users : managers, id);
-        if (!has(manager ? managers : users, id)) {
-            (manager ? managers : users).push_back(id);
+        if (change.role == "manager") {
+            managers.insert(change.userId);
+        } else {
+            managers.erase(change.userId);
         }
-        model.changes.push_back(server::GroupAddMemberEntry{.userId = id, .role = change.role});
+        model.changes.push_back(server::GroupAddMemberEntry{.userId = change.userId, .role = change.role});
     }
-    // The planes as read, and whose authors the new roles leave without the plane's rule (a demoted manager under
-    // the default rules): refused once this lands unless somebody carries them.
     const PriorRole prior = GroupDataSchemaMapper::priorOf(verified);
     const Group mapped = mapper.validateDecryptAndConvertGroup(group, keyProvider, keys.resolverOver(&verified), prior);
     const std::string self = keytree::GroupKeyResolver::ownUserId(group).value();
-    const std::optional<PendingCarry> pending = narrowing(
-        group, mapped, GroupDataSchemaMapper::rulesOf(verified), managers, prior, self
+    carry = narrowing(
+        group, mapped, GroupDataSchemaMapper::rulesOf(verified), {managers.begin(), managers.end()}, prior, self
     );
+    registerCarry(groupId, carry);
     deps.serverApi.groupSetRoles(model);
     // A role can decide which containers' keys a member is handed: nothing cached outlives it.
     deps.facade.invalidateModuleKeys(groupId);
-    carry = pending;
 }

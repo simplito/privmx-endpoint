@@ -1,5 +1,7 @@
 #include "privmx/endpoint/group/VarDeserializer.hpp"
 
+#include <set>
+
 #include <Poco/JSON/Array.h>
 #include <Poco/JSON/Object.h>
 
@@ -7,6 +9,19 @@
 
 using namespace privmx::endpoint;
 using namespace privmx::endpoint::core;
+
+namespace {
+
+// A rules object names rules only: a misspelt one would otherwise be dropped, and the rule left as it was.
+void requireOnlyRules(const Poco::JSON::Object::Ptr& obj, const std::string& name, std::set<std::string> rules) {
+    for (const auto& [key, value] : *obj) {
+        if (rules.count(key) == 0) {
+            throw InvalidParamsException("field:" + name + "." + key + " is no rule");
+        }
+    }
+}
+
+} // namespace
 
 template<>
 group::GroupMemberToAdd VarDeserializer::deserialize<group::GroupMemberToAdd>(
@@ -41,6 +56,11 @@ group::GroupRulesUpdate VarDeserializer::deserialize<group::GroupRulesUpdate>(
 ) {
     core::TypeValidator::validateObject(val, name);
     Poco::JSON::Object::Ptr obj = val.extract<Poco::JSON::Object::Ptr>();
+    requireOnlyRules(
+        obj, name,
+        {"addMembers", "removeMembers", "replaceMemberKeys", "changeRoles", "changeRules", "changeVisibility",
+         "editPublicMeta", "editPrivateMeta"}
+    );
     return {
         .addMembers = deserializeOptional<std::string>(obj->get("addMembers"), name + ".addMembers"),
         .removeMembers = deserializeOptional<std::string>(obj->get("removeMembers"), name + ".removeMembers"),
@@ -170,32 +190,6 @@ group::SpaceRoleChange VarDeserializer::deserialize<group::SpaceRoleChange>(
     };
 }
 
-// A rule left out takes its default (SpaceRules), as for createSpace from C++.
-template<>
-group::SpaceRules VarDeserializer::deserialize<group::SpaceRules>(
-    const Poco::Dynamic::Var& val,
-    const std::string& name
-) {
-    core::TypeValidator::validateObject(val, name);
-    Poco::JSON::Object::Ptr obj = val.extract<Poco::JSON::Object::Ptr>();
-    group::SpaceRules rules;
-    for (auto [field, value] : std::initializer_list<std::pair<const char*, std::string*>>{
-             {"addGroupRecipients", &rules.addGroupRecipients},
-             {"addUserRecipients", &rules.addUserRecipients},
-             {"removeRecipients", &rules.removeRecipients},
-             {"changeRoles", &rules.changeRoles},
-             {"changeRules", &rules.changeRules},
-             {"rotateKey", &rules.rotateKey},
-             {"editPublicMeta", &rules.editPublicMeta},
-             {"editPrivateMeta", &rules.editPrivateMeta},
-         }) {
-        if (const auto set = deserializeOptional<std::string>(obj->get(field), name + "." + field)) {
-            *value = set.value();
-        }
-    }
-    return rules;
-}
-
 // A rule left out stays unset: an update changes only the rules it names.
 template<>
 group::SpaceRulesUpdate VarDeserializer::deserialize<group::SpaceRulesUpdate>(
@@ -204,6 +198,11 @@ group::SpaceRulesUpdate VarDeserializer::deserialize<group::SpaceRulesUpdate>(
 ) {
     core::TypeValidator::validateObject(val, name);
     Poco::JSON::Object::Ptr obj = val.extract<Poco::JSON::Object::Ptr>();
+    requireOnlyRules(
+        obj, name,
+        {"addGroupRecipients", "addUserRecipients", "removeRecipients", "changeRoles", "changeRules", "rotateKey",
+         "editPublicMeta", "editPrivateMeta"}
+    );
     const auto rule = [&](const char* field) {
         return deserializeOptional<std::string>(obj->get(field), name + "." + field);
     };
@@ -216,6 +215,26 @@ group::SpaceRulesUpdate VarDeserializer::deserialize<group::SpaceRulesUpdate>(
         .rotateKey = rule("rotateKey"),
         .editPublicMeta = rule("editPublicMeta"),
         .editPrivateMeta = rule("editPrivateMeta")
+    };
+}
+
+// As an update, a rule left out taking its default.
+template<>
+group::SpaceRules VarDeserializer::deserialize<group::SpaceRules>(
+    const Poco::Dynamic::Var& val,
+    const std::string& name
+) {
+    const auto set = deserialize<group::SpaceRulesUpdate>(val, name);
+    const group::SpaceRules defaults;
+    return {
+        .addGroupRecipients = set.addGroupRecipients.value_or(defaults.addGroupRecipients),
+        .addUserRecipients = set.addUserRecipients.value_or(defaults.addUserRecipients),
+        .removeRecipients = set.removeRecipients.value_or(defaults.removeRecipients),
+        .changeRoles = set.changeRoles.value_or(defaults.changeRoles),
+        .changeRules = set.changeRules.value_or(defaults.changeRules),
+        .rotateKey = set.rotateKey.value_or(defaults.rotateKey),
+        .editPublicMeta = set.editPublicMeta.value_or(defaults.editPublicMeta),
+        .editPrivateMeta = set.editPrivateMeta.value_or(defaults.editPrivateMeta),
     };
 }
 
