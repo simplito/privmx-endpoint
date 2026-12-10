@@ -24,7 +24,7 @@ limitations under the License.
  *                || CH(left) || CH(right))                              for a keyed node
  *            = H("pmx-tree-inner\0" || u32(v) || CH(left) || CH(right))  otherwise
  *     TH     = H("pmx-tree\0" || u32(n) || CH(root))
- *     RH     = H("pmx-tree-roster\0" || u32(#m) || lp(m)...)   the members whatever their role, deduplicated, sorted
+ *     RH     = H("pmx-tree-roster-v2\0" || u32(#m) || lp(m)...)   the members whatever their role, deduplicated, sorted
  *     SB     = "pmx-tree-commit-v2\0" || lp(groupId) || u32(treeVersion) || u64(seq) || lp(prevDigest) || ...
  *              ... || RH || TH || lp(committer) || lp(committerPubKey) || u32(committerSeat) || ...
  *              ... || list(added) || list(removed)        see TreeCommits::signedBytes and reference.py
@@ -207,7 +207,7 @@ TEST(TreeCommitsHashes, ARosterHashesSortedAndDeduplicated) {
     // Pasted from the Bridge's vectors: a change to the generator and its output together still shows.
     EXPECT_EQ(
         hex(TreeCommits::rosterHash({"carol", "alice", "bob"})),
-        "3953fd11ec5ac49726a459893cb28b10f6984ea001daaa93570b6a6e37d63598"
+        "e3bbcd6dd6dc6c84c24d0b954068b3fde891cd2393f6aaf695a9a47b60962794"
     );
     EXPECT_EQ(TreeCommits::rosterHash({"bob", "alice"}), TreeCommits::rosterHash({"alice", "bob", "bob"}))
         << "order and repeats do not matter: roles are not in it";

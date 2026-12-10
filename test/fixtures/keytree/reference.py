@@ -6,7 +6,7 @@ Both the Endpoint (C++) and the Bridge (TypeScript) read the vectors this writes
 source of the other's expectations. Change a layout here first, from the spec, then make both sides agree.
 
     H = sha256; u8/u32/u64 big-endian; lp(s) = u32(len) || s; a domain tag ends in NUL
-    RH = H("pmx-tree-roster\\0" || list(members))     the members whatever their role, sorted by UTF-8 bytes
+    RH = H("pmx-tree-roster-v2\\0" || list(members))     the members whatever their role, sorted by UTF-8 bytes
     SB = "pmx-tree-commit-v2\\0" || lp(groupId) || u32(treeVersion) || u64(seq) || lp(prevDigest) || u8(op) || u64(date)
          || u64(keyVersion) || lp(groupPubKey) || u64(rosterVersion) || RH || TH || lp(committer)
          || lp(committerPubKey) || u32(committerSeat) || u32(#path) || (u32(v) || u32(gen) || lp(pk) || CH)*
@@ -30,7 +30,7 @@ import sys
 # Every domain tag of the key tree, in one place. Later branches append theirs.
 TAGS = [
     b"pmx-tree-commit-v2\0",
-    b"pmx-tree-roster\0",
+    b"pmx-tree-roster-v2\0",
     b"pmx-space-id\0",
     b"pmx-space-roster-v2\0",
     b"pmx-space-key\0",
@@ -78,7 +78,7 @@ def utf8_sorted(ids):
 
 def roster_hash(members):
     m = utf8_sorted(members)
-    return hashlib.sha256(tag("pmx-tree-roster") + u32(len(m)) + b"".join(lp(x) for x in m)).hexdigest()
+    return hashlib.sha256(tag("pmx-tree-roster-v2") + u32(len(m)) + b"".join(lp(x) for x in m)).hexdigest()
 
 
 def signed_bytes(s):

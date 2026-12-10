@@ -81,7 +81,7 @@ public:
         std::map<std::uint32_t, std::string>* subtreeHashes = nullptr
     );
 
-    // `H("pmx-tree-roster\0" || u32(n) || lp(userId)*)` over the members, whatever their role, deduplicated and
+    // `H("pmx-tree-roster-v2\0" || u32(n) || lp(userId)*)` over the members, whatever their role, deduplicated and
     // sorted bytewise first.
     static std::string rosterHash(std::vector<std::string> members);
 

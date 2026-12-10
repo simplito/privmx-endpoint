@@ -197,7 +197,7 @@ std::string TreeCommits::treeHashAlongPath(
 }
 
 std::string TreeCommits::rosterHash(std::vector<std::string> members) {
-    std::string preimage = tag("pmx-tree-roster");
+    std::string preimage = tag("pmx-tree-roster-v2");
     putList(preimage, sortedUnique(std::move(members)));
     return privmx::crypto::Crypto::sha256(preimage);
 }
