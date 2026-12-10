@@ -82,7 +82,8 @@ std::string SearchApiImpl::createSearchIndex(
     const core::Buffer& privateMeta,
     const IndexMode mode,
     const std::optional<core::ContainerPolicy>& policies,
-    const std::vector<core::GroupGrantWithKey>& groups
+    const std::vector<core::GroupGrantWithKey>& groups,
+    const IndexDetail detail
 ) {
     auto indexPolicies = withSharedItemWriteAccess(policies.value_or(core::ContainerPolicy{}));
     std::string indexId = _kvdbApi.getImpl()->createKvdb(
@@ -93,7 +94,7 @@ std::string SearchApiImpl::createSearchIndex(
         storeId = _storeApi.getImpl()->createStore(
             contextId, users, managers, {}, {}, indexPolicies, SEARCH_TYPE_FILTER_FLAG, groups
         );
-        setIndexData(indexId, storeId, mode);
+        setIndexData(indexId, storeId, mode, detail);
     } catch (...) {
         discardPartialIndex(indexId, storeId);
         throw;
@@ -173,7 +174,7 @@ int64_t SearchApiImpl::openSearchIndex(const std::string& indexId) {
     auto data = getIndexData(indexId);
     auto session = SessionManager::get()->addSession(_connection, _storeApi, _kvdbApi, _lockApi, indexId, data.storeId);
     std::string filename = "/pmx/" + session->id + "/index.db";
-    auto fts = FullTextSearch::openDb(filename, (IndexMode)data.mode);
+    auto fts = FullTextSearch::openDb(filename, (IndexMode)data.mode, detailOf(data));
     fts->ensureTableCreated();
     return _fts.add(fts);
 }
@@ -230,10 +231,16 @@ core::PagingList<Document> SearchApiImpl::listDocuments(
 core::PagingList<Document> SearchApiImpl::searchDocuments(
     const int64_t indexHandle,
     const std::string& searchQuery,
-    const core::PagingQuery& pagingQuery
+    const core::PagingQuery& pagingQuery,
+    const bool withTotal
 ) {
     auto fts = _fts.get(indexHandle);
-    return fts->search(searchQuery, pagingQuery);
+    return fts->search(searchQuery, pagingQuery, withTotal);
+}
+
+void SearchApiImpl::optimizeSearchIndex(const int64_t indexHandle) {
+    auto fts = _fts.get(indexHandle);
+    fts->optimize();
 }
 
 dynamic::IndexData SearchApiImpl::getIndexData(const std::string& indexId) {
@@ -245,12 +252,28 @@ int64_t SearchApiImpl::storeVersionGuard(const std::string& storeId, bool force)
     return force ? 0 : _storeApi.getImpl()->getStore(storeId, SEARCH_TYPE_FILTER_FLAG).version;
 }
 
-void SearchApiImpl::setIndexData(const std::string& indexId, const std::string& storeId, const IndexMode mode) {
-    dynamic::IndexData indexData{.storeId = storeId, .mode = mode};
+void SearchApiImpl::setIndexData(
+    const std::string& indexId,
+    const std::string& storeId,
+    const IndexMode mode,
+    const IndexDetail detail
+) {
+    dynamic::IndexData indexData{.storeId = storeId, .mode = mode, .detail = static_cast<int64_t>(detail)};
     _kvdbApi.getImpl()->setEntry(indexId, "data", {}, {}, serializeIndexData(indexData), 0);
 }
 
+// An Index created before the detail was chosable has none recorded: it was created with FULL
+IndexDetail SearchApiImpl::detailOf(const dynamic::IndexData& data) {
+    return data.detail.has_value() && data.detail.value() == static_cast<int64_t>(IndexDetail::NONE) ?
+        IndexDetail::NONE :
+        IndexDetail::FULL;
+}
+
 SearchIndex SearchApiImpl::mapSearchIndex(const kvdb::Kvdb& kvdb) {
+    std::optional<dynamic::IndexData> data;
+    if (!kvdb.error.has_value()) {
+        data = getIndexData(kvdb.kvdbId);
+    }
     return SearchIndex{
         .contextId = kvdb.contextId,
         .indexId = kvdb.kvdbId,
@@ -264,13 +287,14 @@ SearchIndex SearchApiImpl::mapSearchIndex(const kvdb::Kvdb& kvdb) {
         .publicMeta = kvdb.publicMeta,
         .privateMeta = kvdb.privateMeta,
         .policy = kvdb.policy,
-        .mode = !kvdb.error.has_value() ? (IndexMode)getIndexData(kvdb.kvdbId).mode : IndexMode::UNKNOWN,
+        .mode = data.has_value() ? (IndexMode)data->mode : IndexMode::UNKNOWN,
         .error = kvdb.error,
         .schemaVersion = kvdb.schemaVersion,
         // Reported off the KVDB half alone: both halves are granted together, and reading the Store's would cost
         // a round trip per Index. A re-key of either half clears its own staleness.
         .groups = kvdb.groups,
-        .staleGroups = kvdb.staleGroups
+        .staleGroups = kvdb.staleGroups,
+        .detail = data.has_value() ? detailOf(data.value()) : IndexDetail::FULL
     };
 }
 

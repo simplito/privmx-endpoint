@@ -68,17 +68,68 @@ Document FullTextSearch::readDocument(sqlite3_stmt* stmt) {
     return document;
 }
 
-std::shared_ptr<FullTextSearch> FullTextSearch::openDb(const std::string& filename, const IndexMode mode) {
+namespace {
+
+// Runs a read as one transaction, so its statements share one lock and one hot-journal check: each of those is a
+// request to the server. Joins the caller's transaction when one is open.
+class ReadTransaction {
+public:
+    explicit ReadTransaction(sqlite3* db) : _db(db), _own(sqlite3_get_autocommit(db) != 0) {
+        if (_own) {
+            run("BEGIN;", false);
+        }
+    }
+    ~ReadTransaction() {
+        if (_own) {
+            sqlite3_exec(_db, "ROLLBACK;", nullptr, nullptr, nullptr);
+        }
+    }
+    void commit() {
+        if (_own) {
+            run("COMMIT;", true);
+            _own = false; // a failed COMMIT leaves the transaction open, for the destructor to roll back
+        }
+    }
+
+private:
+    void run(const char* sql, bool isCommit) {
+        char* err = nullptr;
+        if (sqlite3_exec(_db, sql, nullptr, nullptr, &err) != SQLITE_OK) {
+            std::string msg = err ? err : sqlite3_errmsg(_db);
+            sqlite3_free(err);
+            rethrowStashedVfsException();
+            if (isCommit) {
+                throw TransactionCommitException(msg);
+            }
+            throw TransactionBeginException(msg);
+        }
+    }
+
+    sqlite3* _db;
+    bool _own;
+};
+
+} // namespace
+
+std::shared_ptr<FullTextSearch> FullTextSearch::openDb(
+    const std::string& filename,
+    const IndexMode mode,
+    const IndexDetail detail
+) {
     clearStashedVfsException();
     sqlite3* db;
     int rc;
 
-    rc = sqlite3_vfs_register(sqlite3_privmxvfs(), 1);
+    // Not the process default: the ATTACH below names it, and nothing else in the process (the app's own databases,
+    // sqlite's temporary files) should reach the Store through it
+    rc = sqlite3_vfs_register(sqlite3_privmxvfs(), 0);
     if (rc) {
         throw DatabaseVFSRegisterException();
     }
 
-    rc = sqlite3_open(":memory:", &db);
+    // SQLITE_OPEN_URI: the ATTACH below picks the VFS with `?vfs=`. Without it the whole URI went, unparsed, to the
+    // default VFS, which only worked while the index VFS was that default.
+    rc = sqlite3_open_v2(":memory:", &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_URI, nullptr);
     if (rc) {
         rethrowStashedVfsException();
         throw DatabaseOpenException();
@@ -87,16 +138,32 @@ std::shared_ptr<FullTextSearch> FullTextSearch::openDb(const std::string& filena
 
     sqlite3_busy_timeout(db, 10000);
 
+    // A sort or statement journal that outgrows memory stays in memory: the index VFS has no temporary files
+    rc = sqlite3_exec(db, "PRAGMA temp_store=MEMORY;", 0, 0, 0);
+    if (rc != SQLITE_OK) {
+        throw DatabaseOpenException();
+    }
+
     rc = sqlite3_exec(db, (std::string("ATTACH 'file:") + filename + "?vfs=privmxvfs' AS pmx;").c_str(), 0, 0, 0);
     if (rc != SQLITE_OK) {
         rethrowStashedVfsException();
         throw DatabaseAttachException(sqlite3_errmsg(db));
     }
 
-    return std::make_shared<FullTextSearch>(db2, mode);
+    // synchronous=NORMAL: one sync of the rollback journal instead of two, and every sync of an index file is a write
+    // request. A journal reaches the server in one atomic write, so the ordering FULL protects is already there.
+    // cache_size: pages kept decrypted across transactions while the file is unchanged.
+    rc = sqlite3_exec(db, "PRAGMA pmx.synchronous=NORMAL; PRAGMA pmx.cache_size=-8192;", 0, 0, 0);
+    if (rc != SQLITE_OK) {
+        rethrowStashedVfsException();
+        throw DatabaseAttachException(sqlite3_errmsg(db));
+    }
+
+    return std::make_shared<FullTextSearch>(db2, mode, detail);
 }
 
-FullTextSearch::FullTextSearch(std::shared_ptr<sqlite3> db, const IndexMode mode) : _db(std::move(db)), _mode(mode) {}
+FullTextSearch::FullTextSearch(std::shared_ptr<sqlite3> db, const IndexMode mode, const IndexDetail detail)
+    : _db(std::move(db)), _mode(mode), _detail(detail) {}
 
 int64_t FullTextSearch::addDocument(const std::string& name, const std::string& content) {
     clearStashedVfsException();
@@ -209,19 +276,27 @@ void FullTextSearch::deleteDocument(const int64_t documentId) {
     }
 }
 
-core::PagingList<Document> FullTextSearch::search(const std::string& query, const core::PagingQuery& pagingQuery) {
-    return selectPage(query, pagingQuery);
+core::PagingList<Document> FullTextSearch::search(
+    const std::string& query,
+    const core::PagingQuery& pagingQuery,
+    const bool withTotal
+) {
+    return selectPage(query, pagingQuery, withTotal);
 }
 
 // `skip` and `lastId` compose rather than override one another: the cursor picks where the matches start, and
 // skip then drops that many of them. Anything that can throw runs before the statement, finalized by hand.
 core::PagingList<Document> FullTextSearch::selectPage(
     const std::optional<std::string>& matchQuery,
-    const core::PagingQuery& pagingQuery
+    const core::PagingQuery& pagingQuery,
+    const bool withTotal
 ) {
     clearStashedVfsException();
+    // The count and the page in one read transaction: one lock and one hot-journal check, each a server request
+    ReadTransaction transaction(_db.get());
     int64_t cursorRow = pagingQuery.lastId.has_value() ? cursorRowId(pagingQuery) : 0;
-    int64_t total = countMatching(matchQuery, pagingQuery, cursorRow);
+    // Counting reads every match, where the page stops at its limit: for a common term, twice the pages
+    int64_t total = withTotal ? countMatching(matchQuery, pagingQuery, cursorRow) : -1;
 
     std::string sql = std::string("SELECT rowid, name, content FROM pmx.documents") +
         (matchQuery.has_value() ? " WHERE documents MATCH ?" : "") +
@@ -257,7 +332,23 @@ core::PagingList<Document> FullTextSearch::selectPage(
         throw SelectExecuteException(sqlite3_errmsg(_db.get()));
     }
 
+    transaction.commit();
     return {total, results};
+}
+
+void FullTextSearch::optimize() {
+    clearStashedVfsException();
+    exec("INSERT INTO pmx.documents(documents) VALUES('optimize');");
+}
+
+void FullTextSearch::exec(const char* sql) {
+    char* err = nullptr;
+    if (sqlite3_exec(_db.get(), sql, nullptr, nullptr, &err) != SQLITE_OK) {
+        std::string msg = err ? err : sqlite3_errmsg(_db.get());
+        sqlite3_free(err);
+        rethrowStashedVfsException();
+        throw InsertExecuteException(msg);
+    }
 }
 
 void FullTextSearch::beginTransaction() {
@@ -305,18 +396,24 @@ void FullTextSearch::ensureTableCreated() {
 
 void FullTextSearch::createTable() {
     clearStashedVfsException();
-    const char* createTableSql1 = R"(
-        CREATE VIRTUAL TABLE IF NOT EXISTS pmx.documents
-        USING fts5(name UNINDEXED, content, tokenize='unicode61');
-    )";
-    const char* createTableSql2 = R"(
-        CREATE VIRTUAL TABLE IF NOT EXISTS pmx.documents
-        USING fts5(name UNINDEXED, content, content='', contentless_unindexed=1, tokenize='unicode61');
-    )";
-    const char* createTableSql = _mode == IndexMode::WITH_CONTENT ? createTableSql1 : createTableSql2;
+    // The options below apply to a new index only. An existing one keeps those it was created with: its page size, and
+    // for WITHOUT_CONTENT the lack of contentless_delete (its documents cannot be deleted or updated; enabling it on an
+    // existing table corrupts it, so only rebuilding the index from the app's data fixes it).
+    std::string detail = _detail == IndexDetail::NONE ? ", detail=none" : "";
+    std::string columns = _mode == IndexMode::WITH_CONTENT ?
+        "name UNINDEXED, content, tokenize='unicode61'" :
+        "name UNINDEXED, content, content='', contentless_unindexed=1, contentless_delete=1, tokenize='unicode61'";
+    // One transaction: the page size takes effect only before the first table of a new file is written
+    std::string createTableSql = "BEGIN; PRAGMA pmx.page_size=" +
+        std::to_string(INDEX_PAGE_SIZE) +
+        "; CREATE VIRTUAL TABLE IF NOT EXISTS pmx.documents USING fts5(" +
+        columns +
+        detail +
+        "); COMMIT;";
     char* err = nullptr;
-    if (sqlite3_exec(_db.get(), createTableSql, nullptr, nullptr, &err) != SQLITE_OK) {
-        std::string msg = err;
+    if (sqlite3_exec(_db.get(), createTableSql.c_str(), nullptr, nullptr, &err) != SQLITE_OK) {
+        std::string msg = err ? err : sqlite3_errmsg(_db.get());
+        sqlite3_exec(_db.get(), "ROLLBACK;", nullptr, nullptr, nullptr);
         sqlite3_free(err);
         rethrowStashedVfsException();
         throw TableCreationException(msg);

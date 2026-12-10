@@ -97,6 +97,7 @@ public:
      * write to the Index and not only the one who opened it first; pass them to override that
      * @param groups groups granted access to the Index, with their verified epoch public keys; the same grants
      * are applied to both containers backing the Index
+     * @param detail what the Index records about term positions, see IndexDetail; fixed for the Index's lifetime
      * @return ID of the created Search Index
      */
     std::string createSearchIndex(
@@ -107,7 +108,8 @@ public:
         const core::Buffer& privateMeta,
         const IndexMode mode,
         const std::optional<core::ContainerPolicy>& policies = std::nullopt,
-        const std::vector<core::GroupGrantWithKey>& groups = {}
+        const std::vector<core::GroupGrantWithKey>& groups = {},
+        const IndexDetail detail = IndexDetail::FULL
     );
 
     /**
@@ -313,13 +315,25 @@ public:
      * @param indexHandle Handle of the Index to search
      * @param searchQuery Search query
      * @param pagingQuery struct with list query parameters (e.g., search query, pagination)
+     * @param withTotal false skips counting all matches, which for a common term reads about twice the pages of the
+     * returned page itself; totalAvailable is then -1
      * @return struct containing a list of matching Documents
      */
     core::PagingList<Document> searchDocuments(
         const int64_t indexHandle,
         const std::string& searchQuery,
-        const core::PagingQuery& pagingQuery
+        const core::PagingQuery& pagingQuery,
+        const bool withTotal = true
     );
+
+    /**
+     * Merges the Index's internal segments into one, so later searches read fewer pages. It reads and rewrites the
+     * whole Index: call it where the Index is already cached (after a run of writes, or when idle), not on a device
+     * that has just opened it.
+     *
+     * @param indexHandle Handle of the Index to optimize
+     */
+    void optimizeSearchIndex(const int64_t indexHandle);
 
 private:
     SearchApi(const std::shared_ptr<SearchApiImpl>& impl);

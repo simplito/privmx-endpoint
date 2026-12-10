@@ -5,6 +5,8 @@ mkdir -p ./build
 BUILD_TYPE="Debug"
 # GCC 15+ defaults to -std=gnu23, which rejects the K&R declarations in legacy C deps (termcap)
 conan install conanfile-dev.py --output-folder=build --build=missing -s build_type=$BUILD_TYPE \
+       -c "sqlite3/*:tools.build:defines=['SQLITE_ENABLE_BATCH_ATOMIC_WRITE']" \
+       -c "tools.info.package_id:confs=['tools.build:defines']" \
        -o "&:with_webrtc=False" -o "&:with_cli=False" -o "&:with_tests=True" \
        -c 'tools.build:cflags=["-std=gnu17"]'
 cd build

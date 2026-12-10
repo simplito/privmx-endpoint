@@ -75,7 +75,8 @@ public:
         const core::Buffer& privateMeta,
         const IndexMode mode,
         const std::optional<core::ContainerPolicy>& policies = std::nullopt,
-        const std::vector<core::GroupGrantWithKey>& groups = {}
+        const std::vector<core::GroupGrantWithKey>& groups = {},
+        const IndexDetail detail = IndexDetail::FULL
     );
 
     void updateSearchIndex(
@@ -127,15 +128,24 @@ public:
     core::PagingList<Document> searchDocuments(
         const int64_t indexHandle,
         const std::string& searchQuery,
-        const core::PagingQuery& pagingQuery
+        const core::PagingQuery& pagingQuery,
+        const bool withTotal = true
     );
+
+    void optimizeSearchIndex(const int64_t indexHandle);
 
 private:
     static const std::string SEARCH_TYPE_FILTER_FLAG;
 
     dynamic::IndexData getIndexData(const std::string& indexId);
     int64_t storeVersionGuard(const std::string& storeId, bool force);
-    void setIndexData(const std::string& indexId, const std::string& storeId, const IndexMode mode);
+    void setIndexData(
+        const std::string& indexId,
+        const std::string& storeId,
+        const IndexMode mode,
+        const IndexDetail detail
+    );
+    static IndexDetail detailOf(const dynamic::IndexData& data);
     // Drops what createSearchIndex managed to create before it failed; `storeId` empty means it got no further
     // than the KVDB. Never throws: the failure being unwound is the one the caller has to see.
     void discardPartialIndex(const std::string& indexId, const std::string& storeId) noexcept;

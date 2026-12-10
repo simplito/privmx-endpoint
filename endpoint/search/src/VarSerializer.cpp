@@ -50,6 +50,11 @@ Poco::Dynamic::Var VarSerializer::serialize<search::IndexMode>(const search::Ind
 }
 
 template<>
+Poco::Dynamic::Var VarSerializer::serialize<search::IndexDetail>(const search::IndexDetail& val) {
+    return Poco::Dynamic::Var(static_cast<int64_t>(val));
+}
+
+template<>
 Poco::Dynamic::Var VarSerializer::serialize<search::SearchIndex>(const search::SearchIndex& val) {
     Poco::JSON::Object::Ptr obj = new Poco::JSON::Object();
     if (_options.addType) {
@@ -72,6 +77,7 @@ Poco::Dynamic::Var VarSerializer::serialize<search::SearchIndex>(const search::S
     obj->set("schemaVersion", serialize(val.schemaVersion));
     obj->set("groups", serialize(val.groups));
     obj->set("staleGroups", serialize(val.staleGroups));
+    obj->set("detail", serialize(val.detail));
     return obj;
 }
 

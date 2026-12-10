@@ -66,6 +66,7 @@ extern "C" {
 struct privmx_file {
     sqlite3_file base;
     void* pmxFile;
+    int isMainDb;
 };
 typedef privmx_file privmx_file;
 }
@@ -293,16 +294,57 @@ int privmxCheckReservedLock(sqlite3_file* pFile, int* pResOut) {
     }
 }
 
-int privmxFileControl(sqlite3_file* /*pFile*/, int /*op*/, void* /*pArg*/) {
-    return SQLITE_NOTFOUND;
+// sqlite asks for a batch atomic commit only when built with SQLITE_ENABLE_BATCH_ATOMIC_WRITE; otherwise it keeps its
+// rollback journal, and this VFS writes it as before.
+static bool batchAtomicWriteSupported() {
+    static const bool supported = sqlite3_compileoption_used("ENABLE_BATCH_ATOMIC_WRITE") != 0;
+    return supported;
+}
+
+// Batch atomic write: sqlite brackets a commit's page writes with BEGIN and COMMIT, and keeps its journal in memory.
+// The batch reaches the server as one write, applied atomically, so no journal file is created, written and deleted
+// on the server. A batch too large for one request answers COMMIT with SQLITE_IOERR, on which sqlite rolls the batch
+// back and commits again through a journal file. Any other failure is returned as an error: the commit fails.
+int privmxFileControl(sqlite3_file* pFile, int op, void* /*pArg*/) {
+    if (op != SQLITE_FCNTL_BEGIN_ATOMIC_WRITE &&
+        op != SQLITE_FCNTL_COMMIT_ATOMIC_WRITE &&
+        op != SQLITE_FCNTL_ROLLBACK_ATOMIC_WRITE) {
+        return SQLITE_NOTFOUND;
+    }
+    std::shared_ptr<PrivmxFile> file = extractPrivmxFile(pFile);
+    try {
+        if (op == SQLITE_FCNTL_BEGIN_ATOMIC_WRITE) {
+            file->beginAtomicWrite();
+        } else if (op == SQLITE_FCNTL_COMMIT_ATOMIC_WRITE) {
+            if (!file->commitAtomicWrite()) {
+                return SQLITE_IOERR_WRITE;
+            }
+        } else {
+            file->rollbackAtomicWrite();
+        }
+        return SQLITE_OK;
+    } catch (const privmx::endpoint::core::Exception& e) {
+        LOG_ERROR("privmxFileControl - ", op, " - ", e.getFull())
+        privmx::endpoint::search::stashVfsException(std::current_exception());
+        return SQLITE_ERROR;
+    } catch (const std::exception& e) {
+        LOG_ERROR("privmxFileControl - ", op, " - ", e.what())
+        privmx::endpoint::search::stashVfsException(std::current_exception());
+        return SQLITE_ERROR;
+    } catch (...) {
+        LOG_ERROR("privmxFileControl - ", op, " - unknown exception")
+        privmx::endpoint::search::stashVfsException(std::current_exception());
+        return SQLITE_ERROR;
+    }
 }
 
 int privmxSectorSize(sqlite3_file* /*pFile*/) {
     return 512;
 }
 
-int privmxDeviceCharacteristics(sqlite3_file* /*pFile*/) {
-    return 0;
+int privmxDeviceCharacteristics(sqlite3_file* pFile) {
+    privmx_file* file = (privmx_file*)pFile;
+    return file->isMainDb && batchAtomicWriteSupported() ? SQLITE_IOCAP_BATCH_ATOMIC : 0;
 }
 
 const sqlite3_io_methods PrivmxIoMethods = {
@@ -329,23 +371,34 @@ const sqlite3_io_methods PrivmxIoMethods = {
 
 int privmxOpen(sqlite3_vfs* pVfs, const char* zName, sqlite3_file* pFile, int flags, int* pOutFlags) {
     privmx_file* file = (privmx_file*)pFile;
+    // pMethods stays null until the open succeeds: sqlite then never calls xClose on the half-opened file
     std::memset(file, 0, sizeof(privmx_file));
-    file->base.pMethods = &PrivmxIoMethods;
-    if (pOutFlags)
-        *pOutFlags = flags;
+    // A temporary file (a sort or a statement journal spilling to disk) has no name. The index connection keeps them
+    // in memory (temp_store=MEMORY) and this VFS is not the process default, so one reaching here is refused.
+    if (zName == nullptr) {
+        LOG_ERROR("privmxOpen - temporary files are not supported, flags: ", flags)
+        return SQLITE_CANTOPEN;
+    }
+    file->isMainDb = (flags & SQLITE_OPEN_MAIN_DB) != 0;
     std::shared_ptr<PrivmxExtFS> fs = extractPrivmxExtFS(pVfs);
     try {
         file->pmxFile = new std::shared_ptr<PrivmxFile>(fs->openFile(zName));
     } catch (const privmx::endpoint::core::Exception& e) {
         LOG_ERROR("privmxOpen - ", zName, " - ", e.getFull())
+        privmx::endpoint::search::stashVfsException(std::current_exception());
         return SQLITE_IOERR;
     } catch (const std::exception& e) {
         LOG_ERROR("privmxOpen - ", zName, " - ", e.what())
+        privmx::endpoint::search::stashVfsException(std::current_exception());
         return SQLITE_IOERR;
     } catch (...) {
         LOG_ERROR("privmxOpen - ", zName, " - unknown exception")
+        privmx::endpoint::search::stashVfsException(std::current_exception());
         return SQLITE_IOERR;
     }
+    file->base.pMethods = &PrivmxIoMethods;
+    if (pOutFlags)
+        *pOutFlags = flags;
     return SQLITE_OK;
 }
 

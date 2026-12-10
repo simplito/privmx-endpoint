@@ -36,6 +36,7 @@ std::map<SearchApiVarInterface::METHOD, Poco::Dynamic::Var (SearchApiVarInterfac
         {GetDocument, &SearchApiVarInterface::getDocument},
         {ListDocuments, &SearchApiVarInterface::listDocuments},
         {SearchDocuments, &SearchApiVarInterface::searchDocuments},
+        {OptimizeSearchIndex, &SearchApiVarInterface::optimizeSearchIndex},
         {BeginTransaction, &SearchApiVarInterface::beginTransaction},
         {Commit, &SearchApiVarInterface::commit},
         {Rollback, &SearchApiVarInterface::rollback}
@@ -48,7 +49,8 @@ Poco::Dynamic::Var SearchApiVarInterface::create(const Poco::Dynamic::Var& args)
 }
 
 Poco::Dynamic::Var SearchApiVarInterface::createSearchIndex(const Poco::Dynamic::Var& args) {
-    auto argsArr = core::VarInterfaceUtil::validateAndExtractArray(args, 8);
+    // `detail` was added as a 9th argument: callers built before it pass 8
+    auto argsArr = core::VarInterfaceUtil::validateAndExtractArray(args, 8, 9);
     auto contextId = _deserializer.deserialize<std::string>(argsArr->get(0), "contextId");
     auto users = _deserializer.deserializeVector<core::UserWithPubKey>(argsArr->get(1), "users");
     auto managers = _deserializer.deserializeVector<core::UserWithPubKey>(argsArr->get(2), "managers");
@@ -57,8 +59,10 @@ Poco::Dynamic::Var SearchApiVarInterface::createSearchIndex(const Poco::Dynamic:
     auto mode = _deserializer.deserialize<search::IndexMode>(argsArr->get(5), "mode");
     auto policies = _deserializer.deserializeOptional<core::ContainerPolicy>(argsArr->get(6), "policies");
     auto groups = _deserializer.deserializeVector<core::GroupGrantWithKey>(argsArr->get(7), "groups");
+    auto detail = argsArr->size() > 8 ? _deserializer.deserialize<search::IndexDetail>(argsArr->get(8), "detail") :
+                                        search::IndexDetail::FULL;
     auto result = _searchApi.createSearchIndex(
-        contextId, users, managers, publicMeta, privateMeta, mode, policies, groups
+        contextId, users, managers, publicMeta, privateMeta, mode, policies, groups, detail
     );
     return _serializer.serialize(result);
 }
@@ -171,12 +175,21 @@ Poco::Dynamic::Var SearchApiVarInterface::listDocuments(const Poco::Dynamic::Var
 }
 
 Poco::Dynamic::Var SearchApiVarInterface::searchDocuments(const Poco::Dynamic::Var& args) {
-    auto argsArr = core::VarInterfaceUtil::validateAndExtractArray(args, 3);
+    // `withTotal` was added as a 4th argument: callers built before it pass 3
+    auto argsArr = core::VarInterfaceUtil::validateAndExtractArray(args, 3, 4);
     auto indexHandle = _deserializer.deserialize<int64_t>(argsArr->get(0), "indexHandle");
     auto searchQuery = _deserializer.deserialize<std::string>(argsArr->get(1), "searchQuery");
     auto pagingQuery = _deserializer.deserialize<core::PagingQuery>(argsArr->get(2), "pagingQuery");
-    auto result = _searchApi.searchDocuments(indexHandle, searchQuery, pagingQuery);
+    auto withTotal = argsArr->size() > 3 ? _deserializer.deserialize<bool>(argsArr->get(3), "withTotal") : true;
+    auto result = _searchApi.searchDocuments(indexHandle, searchQuery, pagingQuery, withTotal);
     return _serializer.serialize(result);
+}
+
+Poco::Dynamic::Var SearchApiVarInterface::optimizeSearchIndex(const Poco::Dynamic::Var& args) {
+    auto argsArr = core::VarInterfaceUtil::validateAndExtractArray(args, 1);
+    auto indexHandle = _deserializer.deserialize<int64_t>(argsArr->get(0), "indexHandle");
+    _searchApi.optimizeSearchIndex(indexHandle);
+    return {};
 }
 
 Poco::Dynamic::Var SearchApiVarInterface::beginTransaction(const Poco::Dynamic::Var& args) {

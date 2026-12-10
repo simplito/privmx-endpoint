@@ -49,7 +49,8 @@ std::string SearchApi::createSearchIndex(
     const core::Buffer& privateMeta,
     const IndexMode mode,
     const std::optional<core::ContainerPolicy>& policies,
-    const std::vector<core::GroupGrantWithKey>& groups
+    const std::vector<core::GroupGrantWithKey>& groups,
+    const IndexDetail detail
 ) {
     auto impl = getImpl();
     core::Validator::validateId(contextId, "field:contextId ");
@@ -57,7 +58,12 @@ std::string SearchApi::createSearchIndex(
     core::Validator::validateClass<std::vector<core::UserWithPubKey>>(managers, "field:managers ");
     core::Validator::validateEnum<IndexMode>(mode, {IndexMode::WITH_CONTENT, IndexMode::WITHOUT_CONTENT}, "field:mode");
     core::Validator::validateClass<std::vector<core::GroupGrantWithKey>>(groups, "field:groups ");
-    return impl->createSearchIndex(contextId, users, managers, publicMeta, privateMeta, mode, policies, groups);
+    if (detail != IndexDetail::FULL && detail != IndexDetail::NONE) {
+        throw core::InvalidParamsException(
+            "field:detail | Invalid " + std::to_string(static_cast<int64_t>(detail)) + ", allowed values are: 0 1"
+        );
+    }
+    return impl->createSearchIndex(contextId, users, managers, publicMeta, privateMeta, mode, policies, groups, detail);
 }
 
 void SearchApi::updateSearchIndex(
@@ -175,9 +181,15 @@ core::PagingList<Document> SearchApi::listDocuments(const int64_t indexHandle, c
 core::PagingList<Document> SearchApi::searchDocuments(
     const int64_t indexHandle,
     const std::string& searchQuery,
-    const core::PagingQuery& pagingQuery
+    const core::PagingQuery& pagingQuery,
+    const bool withTotal
 ) {
     auto impl = getImpl();
     Validator::validateSearchDocumentsPagingQuery(pagingQuery);
-    return impl->searchDocuments(indexHandle, searchQuery, pagingQuery);
+    return impl->searchDocuments(indexHandle, searchQuery, pagingQuery, withTotal);
+}
+
+void SearchApi::optimizeSearchIndex(const int64_t indexHandle) {
+    auto impl = getImpl();
+    impl->optimizeSearchIndex(indexHandle);
 }

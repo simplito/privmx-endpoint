@@ -37,6 +37,9 @@ public:
     virtual void flush() = 0;
     virtual void refreshEncKey(const core::DecryptedEncKey& fileEncKey) = 0;
     virtual void discardPending() = 0;
+    virtual void beginAtomicWrite() = 0;
+    virtual bool commitAtomicWrite() = 0;
+    virtual void rollbackAtomicWrite() = 0;
 };
 
 } // namespace store
