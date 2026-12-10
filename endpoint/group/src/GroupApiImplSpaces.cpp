@@ -72,7 +72,6 @@ std::string recipientKey(bool isGroup, const std::string& id) {
     return (isGroup ? "g:" : "u:") + id;
 }
 
-// Each recipient the Bridge serves, by `recipientKey`, with the role it gives it (the Bridge's word, not signed).
 std::map<std::string, std::string> servedRoles(const privmx::endpoint::group::server::SpaceInfo& space) {
     std::map<std::string, std::string> roles;
     for (const auto& group : space.groups) {
@@ -82,6 +81,33 @@ std::map<std::string, std::string> servedRoles(const privmx::endpoint::group::se
         roles[recipientKey(false, user.userId)] = user.role;
     }
     return roles;
+}
+
+std::set<std::string> managersIn(const std::map<std::string, std::string>& roles) {
+    std::set<std::string> managers;
+    for (const auto& [key, role] : roles) {
+        if (role == "manager") {
+            managers.insert(key);
+        }
+    }
+    return managers;
+}
+
+// Empty strings for a Space the Bridge serves no rules for.
+privmx::endpoint::group::SpaceRules toLibSpaceRules(
+    const std::optional<privmx::endpoint::group::server::SpaceRules>& wire
+) {
+    const auto rules = wire.value_or(privmx::endpoint::group::server::SpaceRules{});
+    return {
+        .addGroupRecipients = rules.addGroupRecipients,
+        .addUserRecipients = rules.addUserRecipients,
+        .removeRecipients = rules.removeRecipients,
+        .changeRoles = rules.changeRoles,
+        .changeRules = rules.changeRules,
+        .rotateKey = rules.rotateKey,
+        .editPublicMeta = rules.editPublicMeta,
+        .editPrivateMeta = rules.editPrivateMeta,
+    };
 }
 
 } // namespace
@@ -491,13 +517,7 @@ std::optional<std::string> GroupApiImpl::refusedRefresh(
 }
 
 std::set<std::string> GroupApiImpl::spaceManagers(const group::server::SpaceInfo& space) {
-    std::set<std::string> managers;
-    for (const auto& [key, role] : servedRoles(space)) {
-        if (role == "manager") {
-            managers.insert(key);
-        }
-    }
-    return managers;
+    return managersIn(servedRoles(space));
 }
 
 // A statement by the caller, in whichever standing they have: as a recipient themselves, or through a recipient
@@ -555,17 +575,7 @@ core::PagingList<SpaceLogEntry> GroupApiImpl::getSpaceLog(
     }
     // The latest state first, verified: the history below is replayed up to exactly that statement.
     keytree::SpaceLogState verified;
-    const group::server::SpaceInfo current = spaceInfo(spaceId, true, &verified);
-    const std::uint64_t head = static_cast<std::uint64_t>(current.seq);
-    // A role is not in the history (the Bridge's, not signed): a refreshed group's is the one it has now, if any.
-    const auto roleNow = [&](const std::string& groupId) {
-        for (const group::server::SpaceGroup& group : current.groups) {
-            if (group.groupId == groupId) {
-                return group.role;
-            }
-        }
-        return std::string();
-    };
+    const std::uint64_t head = static_cast<std::uint64_t>(spaceInfo(spaceId, true, &verified).seq);
     std::vector<SpaceLogEntry> entries;
     std::optional<keytree::SpaceLogState> state;
     for (const keytree::SpaceStatement& statement : spaceStatements(spaceId, 0, static_cast<std::int64_t>(head))) {
@@ -596,7 +606,7 @@ core::PagingList<SpaceLogEntry> GroupApiImpl::getSpaceLog(
             entry.refreshedGroups.push_back(
                 SpaceGroupRecipient{
                     .groupId = group.groupId,
-                    .role = roleNow(group.groupId),
+                    .role = std::string(), // the history has no roles
                     .keyVersion = static_cast<int64_t>(group.groupKeyVersion),
                 }
             );
@@ -1178,16 +1188,13 @@ std::string GroupApiImpl::createSpace(
     statement.keyCommit = keytree::SpaceLog::keyCommit(spaceId, 1, spaceKey);
     appendRecipients(statement, recipients, targets);
     statement.rosterHash = keytree::SpaceLog::rosterHash(statement.addedGroups, statement.addedUsers);
-    std::set<std::string> managers;
+    std::map<std::string, std::string> roles;
     for (const SpaceRecipient& recipient : recipients) {
-        if (recipient.role == "manager") {
-            managers.insert(
-                recipient.user.has_value() ? recipientKey(false, recipient.user->userId) :
-                                             recipientKey(true, recipient.groupId)
-            );
-        }
+        roles[recipientKey(
+            !recipient.user.has_value(), recipient.user.has_value() ? recipient.user->userId : recipient.groupId
+        )] = recipient.role;
     }
-    statement = signSpaceStatement(std::move(statement), std::nullopt, managers);
+    statement = signSpaceStatement(std::move(statement), std::nullopt, managersIn(roles));
     const keytree::SpaceLogState created = keytree::SpaceLog::apply(std::nullopt, statement);
     model.statement = keytree::SpaceLog::toWire(statement);
     model.publicMeta = toWire(publicMeta);
@@ -1219,19 +1226,7 @@ SpaceState GroupApiImpl::toSpaceState(const group::server::SpaceInfo& space) {
         .privateMeta = core::Buffer(),
         .publicMetaVersion = space.publicMetaVersion,
         .privateMetaVersion = space.privateMetaVersion,
-        // The Bridge's word, as served: rules are not signed.
-        .rules = space.rules.has_value() ?
-            SpaceRules{
-                .addGroupRecipients = space.rules->addGroupRecipients,
-                .addUserRecipients = space.rules->addUserRecipients,
-                .removeRecipients = space.rules->removeRecipients,
-                .changeRoles = space.rules->changeRoles,
-                .changeRules = space.rules->changeRules,
-                .rotateKey = space.rules->rotateKey,
-                .editPublicMeta = space.rules->editPublicMeta,
-                .editPrivateMeta = space.rules->editPrivateMeta,
-            } :
-            SpaceRules{"", "", "", "", "", "", "", ""},
+        .rules = toLibSpaceRules(space.rules),
     };
     for (const group::server::SpaceGroup& group : space.groups) {
         state.groups.push_back(
@@ -1333,21 +1328,31 @@ group::server::SpaceRulesUpdate GroupApiImpl::spaceRulesUpdateToWire(const Space
 }
 
 group::server::SpaceRules GroupApiImpl::spaceRulesToWire(const SpaceRules& rules) {
-    const auto who = ruleValue;
+    const auto checked = spaceRulesUpdateToWire(
+        SpaceRulesUpdate{
+            .addGroupRecipients = rules.addGroupRecipients,
+            .addUserRecipients = rules.addUserRecipients,
+            .removeRecipients = rules.removeRecipients,
+            .changeRoles = rules.changeRoles,
+            .changeRules = rules.changeRules,
+            .rotateKey = rules.rotateKey,
+            .editPublicMeta = rules.editPublicMeta,
+            .editPrivateMeta = rules.editPrivateMeta,
+        }
+    );
     return group::server::SpaceRules{
-        .addGroupRecipients = who(rules.addGroupRecipients, "addGroupRecipients", true),
-        .addUserRecipients = who(rules.addUserRecipients, "addUserRecipients", true),
-        .removeRecipients = who(rules.removeRecipients, "removeRecipients", true),
-        .changeRoles = who(rules.changeRoles, "changeRoles", true),
-        .changeRules = who(rules.changeRules, "changeRules", true),
-        .rotateKey = who(rules.rotateKey, "rotateKey", false),
-        .editPublicMeta = who(rules.editPublicMeta, "editPublicMeta", true),
-        .editPrivateMeta = who(rules.editPrivateMeta, "editPrivateMeta", true),
+        .addGroupRecipients = checked.addGroupRecipients.value(),
+        .addUserRecipients = checked.addUserRecipients.value(),
+        .removeRecipients = checked.removeRecipients.value(),
+        .changeRoles = checked.changeRoles.value(),
+        .changeRules = checked.changeRules.value(),
+        .rotateKey = checked.rotateKey.value(),
+        .editPublicMeta = checked.editPublicMeta.value(),
+        .editPrivateMeta = checked.editPrivateMeta.value(),
     };
 }
 
-// Roles and rules are the Bridge's state, not statements: sent as they are, checked only for shape here. The
-// cached read is dropped so the next one shows them.
+// The cached read is dropped so the next one shows the change.
 void GroupApiImpl::setSpaceRoles(const std::string& spaceId, const std::vector<SpaceRoleChange>& changes) {
     if (changes.empty()) {
         throw core::InvalidParamsException("field:changes cannot be empty");
@@ -1397,6 +1402,7 @@ void GroupApiImpl::addSpaceRecipients(const std::string& spaceId, const std::vec
     const group::server::SpaceInfo space = spaceInfo(spaceId, true, &verified);
     // Checked against the verified history before anything is signed: a mistake is the caller's, never the Bridge's.
     // Every one already there as asked (a retry after a lost answer) is the addition done; some is a mistake.
+    const std::map<std::string, std::string> roles = servedRoles(space);
     std::set<std::string> named;
     std::size_t present = 0;
     for (const SpaceRecipient& recipient : recipients) {
@@ -1405,17 +1411,11 @@ void GroupApiImpl::addSpaceRecipients(const std::string& spaceId, const std::vec
         if (!named.insert(recipientKey(!isUser, id)).second) {
             throw core::InvalidParamsException("recipient " + id + " is named twice");
         }
-        // Present by the verified history; in which role by the Bridge's word.
         if (isUser ? verified.user(id) == nullptr : verified.group(id) == nullptr) {
             continue;
         }
-        std::string role;
-        for (const group::server::SpaceGroup& g : space.groups) {
-            role = !isUser && g.groupId == id ? g.role : role;
-        }
-        for (const group::server::SpaceUser& u : space.users) {
-            role = isUser && u.userId == id ? u.role : role;
-        }
+        const auto served = roles.find(recipientKey(!isUser, id));
+        const std::string role = served == roles.end() ? std::string() : served->second;
         const bool asAsked = role == recipient.role && (!isUser || verified.user(id)->pubKey == recipient.user->pubKey);
         if (!asAsked) {
             throw core::InvalidParamsException("recipient " + id + " is already in the Space, in another role or key");

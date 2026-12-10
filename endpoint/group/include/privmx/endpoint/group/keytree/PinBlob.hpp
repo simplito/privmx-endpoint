@@ -42,7 +42,7 @@ namespace keytree {
 //          || [u32 nNodes || (u32 nodeIndex || u32 generation)*]                   if bit1
 //
 // A compact record (bits 0 and 1 clear) keeps every scalar and drops roster and generations. A seq-0 record carries
-// only refusedSeq and the plane counters. Roles and rules are not pinned: they are the bridge's, unsigned.
+// only refusedSeq and the plane counters.
 class PinBlob {
 public:
     static constexpr std::uint8_t VERSION = core::LocalSeal::GROUP_PINS_VERSION;

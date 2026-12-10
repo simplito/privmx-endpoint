@@ -646,9 +646,7 @@ struct SpaceRoleChange {
  * recipient Group it acts through, is "manager"), "members" (any recipient) or "nobody"; `rotateKey` is never
  * "nobody", so a stale key stays replaceable. Adding a Group takes `addGroupRecipients` and adding a user
  * `addUserRecipients` (an addition of both kinds takes both); adding or removing a manager also takes `changeRoles`; deleting the
- * Space is the managers'. The Bridge's state, enforced by the Bridge and not verified by the client: a recipient
- * colluding with the Bridge can do what the rules forbid, though each change of recipients or key stays signed by
- * that recipient.
+ * Space is the managers'. Kept and enforced by the Bridge, not verified by the client (see GroupApi).
  */
 struct SpaceRules {
     /** Who may add recipient Groups ("nobody": nobody adds a Group). Default "managers". */
@@ -671,7 +669,7 @@ struct SpaceRules {
 
 struct SpaceGroupRecipient {
     std::string groupId;
-    /** The Bridge's word, not signed. In SpaceLogEntry::refreshedGroups, the Group's role now ("" when it is gone). */
+    /** The Bridge's word, not signed. Empty in SpaceLogEntry::refreshedGroups: the history has no roles. */
     std::string role;
     /** The Group's epoch the current key is wrapped for. */
     int64_t keyVersion;

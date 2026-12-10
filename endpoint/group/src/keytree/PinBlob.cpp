@@ -242,6 +242,10 @@ Pin PinBlob::higher(const Pin* mine, const Pin* other) {
                 kept.roster = r->roster;
                 kept.hasRoster = true;
             }
+            // Only from the same chain: an earlier group under the same derived id has another creator.
+            if (kept.creator.empty()) {
+                kept.creator = r->creator;
+            }
             for (const auto& [node, generation] : r->generations) {
                 TreeVerifier::raiseGeneration(kept.generations, node, generation);
             }
@@ -251,20 +255,6 @@ Pin PinBlob::higher(const Pin* mine, const Pin* other) {
         if (side != nullptr) {
             kept.refusedSeq = std::max(kept.refusedSeq, side->refusedSeq);
             kept.seenAt = std::max(kept.seenAt, side->seenAt);
-        }
-    }
-    // A record pinned without its creator (a read that did not check it) takes the other's only from a record of the
-    // same chain: the same seq and digest, as for the roster. An earlier group under the same derived id (deleted and
-    // recreated) is another chain whose creator must not pass for this one's; left empty, the next read that
-    // returns the creator replays it from genesis.
-    for (const Pin* side : {m, r}) {
-        if (kept.seq > 0 &&
-            kept.creator.empty() &&
-            side != nullptr &&
-            side->contextId == kept.contextId &&
-            side->seq == kept.seq &&
-            side->digest == kept.digest) {
-            kept.creator = side->creator;
         }
     }
     return kept;

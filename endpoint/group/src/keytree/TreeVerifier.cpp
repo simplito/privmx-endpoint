@@ -291,10 +291,10 @@ void TreeVerifier::followChain(
         if (head.seq == 0) {
             // The genesis members, unsigned beside the chain: seq 1's `rosterHash` binds them (`extend`). Served in
             // their roles, which are not signed.
-            head.roster = Roster{.members = asSet(answer.genesisUsers.value_or(std::vector<std::string>()))};
-            for (const std::string& manager : answer.genesisManagers.value_or(std::vector<std::string>())) {
-                head.roster.members.insert(manager);
-            }
+            std::vector<std::string> genesis = answer.genesisUsers.value_or(std::vector<std::string>());
+            const auto managers = answer.genesisManagers.value_or(std::vector<std::string>());
+            genesis.insert(genesis.end(), managers.begin(), managers.end());
+            head.roster = Roster{.members = asSet(genesis)};
         }
         for (const CommitStatement& statement : page) {
             // Each one extends the one before it: the bridge cannot fork or splice the chain.
@@ -550,7 +550,8 @@ void TreeVerifier::verify(
                 throw GroupHistoryForkException(); // a node served at a generation older than one already seen
             }
         }
-        // After the history: a different genesis under the pinned id is a fork, reported as one.
+        // After the history checks, so a chain the pin is not on is reported by `verifyChain` (a fork); a creator
+        // other than this chain's genesis committer is integrity.
         const std::string creator = checkCreator ?
             assertCreator(group.id, group.contextId, group.creator, latest, environment) :
             std::string(); // pinned without one: never taken as a checked creator

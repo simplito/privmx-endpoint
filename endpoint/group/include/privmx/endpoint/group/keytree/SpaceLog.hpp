@@ -28,9 +28,8 @@ namespace group {
 namespace keytree {
 
 // A Space's history: signed statements chained by digest, each carrying its deltas and a hash of the recipients after
-// it. Which recipients there are, which key is current and who made the Space is what replaying them gives. The
-// recipients' roles and the Space's rules are not in it: they grant no key, so they are the Bridge's state, enforced
-// by the Bridge alone (statement version 3). Format: proposals/space-log-format.md.
+// it. Which recipients there are, which key is current and who made the Space is what replaying them gives; their
+// roles are not in it (statement version 3). Format: proposals/space-log-format.md.
 
 enum class SpaceOp : std::uint8_t {
     Create = 1,

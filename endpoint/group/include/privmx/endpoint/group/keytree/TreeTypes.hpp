@@ -237,8 +237,7 @@ enum class CommitOp : std::uint8_t {
     Remove = 3,
     SelfUpdate = 4,
     Rotate = 5, // the bridge-side `generateNewGroupKey`
-    // 6 and 7 were the signed `policy` and `roles` ops: roles and rules grant no key, so they are the bridge's
-    // state now, unsigned. Never reused.
+    // 6 and 7 were the signed `policy` and `roles` ops: never reused.
     Reseat = 8, // a removal whose subjects (`removed`) keep their seats and stay on the roster
 };
 
@@ -251,9 +250,8 @@ struct StatementNode {
     std::string subtreeHash;
 };
 
-// What the tree, the members and the grant key look like after one commit, signed by the committer. Who is a
-// member is signed; in which role, and the group's rules, are not: they grant no key, so the bridge keeps and
-// enforces them and the client takes its word for them. The bridge
+// What the tree, the members and the grant key look like after one commit, signed by the committer (members only,
+// not their roles). The bridge
 // stores the statements and serves them; it cannot forge one, so a state it serves is only as good as the
 // statement whose `treeHash` it matches. Hashes and the signature are raw bytes here, hex/base64 on the wire.
 struct CommitStatement {
@@ -284,8 +282,7 @@ struct CommitStatement {
     std::string signature;
 };
 
-// The group's rules as the bridge serves them (`TreeCommits::parseRules`): who may do what. Each is "managers",
-// "members" or "nobody". Not signed: the bridge keeps and enforces them.
+// The group's rules as the bridge serves them (`TreeCommits::parseRules`). Each is "managers", "members" or "nobody".
 struct GroupRules {
     std::string addMembers, removeMembers, replaceMemberKeys, changeRoles, changeRules, changeVisibility,
         editPublicMeta, editPrivateMeta;

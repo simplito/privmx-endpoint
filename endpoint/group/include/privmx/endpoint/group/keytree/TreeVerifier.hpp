@@ -42,8 +42,7 @@ namespace keytree {
 // What it cannot close, by design:
 //   - First contact (no pin for the group) trusts the latest validly signed state: trust on first use.
 //   - The bridge may withhold or delay commits.
-//   - Roles (users vs managers) and the group's rules are not signed: they grant no key, so the bridge keeps and
-//     enforces them and they are taken on its word. Only who is a member is verified.
+//   - Roles and rules are not signed (GroupApi's trust model): only who is a member is verified.
 // The creator is: the committer of the seq-1 statement. The served `creator` must be that member (an app trusts
 // a group found under a derived id by its creator), and the pin keeps it.
 // Failures throw GroupDataIntegrityException, rollbacks GroupHistoryForkException.
