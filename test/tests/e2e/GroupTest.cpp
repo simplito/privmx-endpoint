@@ -1174,11 +1174,12 @@ TEST_F(GroupTest, a_role_change_is_the_bridges_state_and_moves_no_counter) {
     EXPECT_EQ(promoted.rosterVersion, 1) << "nor does the roster version: no statement, no roster entry";
     EXPECT_NE(std::find(promoted.managers.begin(), promoted.managers.end(), user2), promoted.managers.end());
     EXPECT_EQ(std::find(promoted.users.begin(), promoted.users.end(), user2), promoted.users.end());
-    // Naming somebody for the role they have changes nothing, and the Bridge refuses it.
-    EXPECT_THROW(
-        { groupApi->setGroupRoles(groupId, {group::GroupRoleChange{.userId = user2, .role = "manager"}}); },
-        core::Exception
-    );
+    // Naming somebody for the role they have is a no-op the Bridge accepts, so a retry after a lost reply succeeds.
+    ASSERT_NO_THROW({ groupApi->setGroupRoles(groupId, {group::GroupRoleChange{.userId = user2, .role = "manager"}}); });
+    group::Group again;
+    ASSERT_NO_THROW({ again = groupApi->getGroup(groupId); });
+    EXPECT_EQ(again.managers, promoted.managers);
+    EXPECT_EQ(again.users, promoted.users);
     EXPECT_THROW(
         { groupApi->setGroupRoles(groupId, {group::GroupRoleChange{.userId = "nobody", .role = "user"}}); },
         core::Exception
