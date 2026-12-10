@@ -148,6 +148,12 @@ void FileHandler::flush() {
             loadChunkIntoDirty(boundaryChunk);
             _dirtyChunks[boundaryChunk].resize(offsetInChunk);
         }
+        // The last chunk uploaded carries the truncate, on the server and in the hash list. On a cut at a chunk
+        // boundary that must be the last chunk kept, changed or not: with only lower chunks changed the truncate
+        // landed on the highest of them, cutting off chunks the new size still counts, and the file no longer opened.
+        if (offsetInChunk == 0 && boundaryChunk > 0 && _dirtyChunks.find(boundaryChunk - 1) == _dirtyChunks.end()) {
+            loadChunkIntoDirty(boundaryChunk - 1);
+        }
     }
     if (hasMidTruncate) {
         uint64_t boundaryChunk = _pendingTruncateBoundary / _plainChunkSize;

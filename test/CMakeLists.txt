@@ -27,6 +27,8 @@ target_link_libraries(test_e2e_ThreadModuleEventsTest privmx privmxendpointcore 
 # Store
 add_executable(test_e2e_StoreTest ${CMAKE_CURRENT_SOURCE_DIR}/tests/e2e/StoreTest.cpp)
 target_link_libraries(test_e2e_StoreTest privmx privmxendpointcore privmxendpointstore Poco::Foundation Poco::Util GTest::GTest)
+add_executable(test_e2e_StoreRandomWriteTruncateTest ${CMAKE_CURRENT_SOURCE_DIR}/tests/e2e/StoreRandomWriteTruncateTest.cpp)
+target_link_libraries(test_e2e_StoreRandomWriteTruncateTest privmx privmxendpointcore privmxendpointstore Poco::Foundation Poco::Util GTest::GTest)
 add_executable(test_e2e_StoreModuleEventsTest ${CMAKE_CURRENT_SOURCE_DIR}/tests/e2e/StoreModuleEventsTest.cpp)
 target_link_libraries(test_e2e_StoreModuleEventsTest privmx privmxendpointcore privmxendpointstore Poco::Foundation Poco::Util GTest::GTest)
 # Inbox
