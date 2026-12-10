@@ -67,7 +67,9 @@ public:
         const core::Connection& connection,
         const server::GroupGetModel& model,
         keytree::TreeVerifier::Scope scope,
-        const std::function<void()>& afterVerify
+        const std::function<void()>& afterVerify,
+        // Hold the served creator to the genesis committer: only for a read that returns it (TreeVerifier::verify).
+        bool checkCreator = false
     );
 
 private:

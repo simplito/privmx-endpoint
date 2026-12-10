@@ -4816,6 +4816,29 @@ TEST_F(GroupApiLyingBridge, SECURITY_OnlyAReadThatReturnsTheCreatorReplaysTheCha
     EXPECT_GT(count("carol", "context.groupGetTreeCommits"), 0u) << "the creator is checked off the chain";
 }
 
+TEST_F(GroupApiLyingBridge, SECURITY_AMembersKeyReadDoesNotReplayTheChainButGetGroupChecksTheCreator) {
+    // A member's container-key read on a fresh client takes the latest statement on first contact, as before: no
+    // walk from genesis for a creator it does not return. getGroup, which returns the creator, still holds it.
+    quiet = true;
+    const std::string groupId = createGroup({"alice", "bob", "carol"});
+    selfUpdateBy("bob"); // seq 2
+    client("carol").encrypt(groupId, message("m1"), core::Buffer::from("x"), {});
+    EXPECT_EQ(count("carol", "context.groupGetTreeCommits"), 0u) << "no genesis walk for a key read";
+
+    CommitStatement foreign = TreeCommits::fromWire(bridge.tree.commits.front());
+    foreign.committer = "bob";
+    foreign.committerSeat = seatOf(bridge.tree.state, "bob").value();
+    TreeCommits::sign(foreign, bridge.users.at("bob"));
+    bridge.onCommits = [&](std::uint64_t from, std::uint64_t, server::GroupGetTreeCommitsResult& result) {
+        if (from == 0 && !result.commits.empty()) {
+            result.commits.front() = TreeCommits::toWire(foreign);
+        }
+    };
+    bridge.onRead = [](const std::string&, server::GroupInfo& info) { info.creator = "bob"; };
+    EXPECT_ANY_THROW(client("carol").getGroup(groupId)) << "a pin without a creator does not pass for a checked one";
+    EXPECT_GT(count("carol", "context.groupGetTreeCommits"), 0u);
+}
+
 TEST_F(GroupApiLyingBridge, AnOutsiderWritesSignedAndCannotReadBack) {
     quiet = true;
     const std::string groupId = createGroup({"alice", "bob"});

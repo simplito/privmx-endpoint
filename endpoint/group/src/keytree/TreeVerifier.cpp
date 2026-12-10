@@ -71,8 +71,8 @@ std::string TreeVerifier::assertCreator(
         // of an earlier group under the same derived id. `latest` is verified by the caller, so at seq 1 it is the
         // genesis itself.
         // ponytail: O(chain length) once per group per device (memoized by `openersAt`), and only on reads that
-        // return the creator (member reads, getGroup, getGroupPublicKey); a genesis digest in every statement would
-        // make it one fetch.
+        // return the creator (getGroup, getGroups, getGroupPublicKey): key reads, commit plans and seals skip it. A
+        // genesis digest in every statement would make it one fetch.
         creator = latest.seq == 1 ?
             (latest.op == CommitOp::Create ? latest.committer : std::string()) :
             openersAt(groupId, contextId, latest.seq, TreeCommits::digest(latest), environment).head.creator;
@@ -413,7 +413,12 @@ void TreeVerifier::verifyChain(
     }
 }
 
-void TreeVerifier::verify(const server::GroupInfo& group, Scope scope, const Environment& environment) {
+void TreeVerifier::verify(
+    const server::GroupInfo& group,
+    Scope scope,
+    const Environment& environment,
+    bool checkCreator
+) {
     if (!group.treeCommit.has_value() || !inItsContext(group)) {
         throw GroupDataIntegrityException("no latest statement, or a group id that is not its context's");
     }
@@ -546,7 +551,9 @@ void TreeVerifier::verify(const server::GroupInfo& group, Scope scope, const Env
             }
         }
         // After the history: a different genesis under the pinned id is a fork, reported as one.
-        const std::string creator = assertCreator(group.id, group.contextId, group.creator, latest, environment);
+        const std::string creator = checkCreator ?
+            assertCreator(group.id, group.contextId, group.creator, latest, environment) :
+            std::string(); // pinned without one: never taken as a checked creator
         // Everything passed; only now does this state become the reference for the next read.
         if (storeIfPinned(group.id, pin, group.contextId, latest, membersOf(group), creator, state.nodes)) {
             return;

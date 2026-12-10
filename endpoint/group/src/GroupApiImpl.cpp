@@ -465,7 +465,12 @@ Group GroupApiImpl::getGroup(const std::string& groupId) {
     const server::GroupGetModel params = VerifiedGroup::pathRead(groupId);
     // The head roster entry and the current metadata entry — two entries, whatever the group's age. The tree first,
     // on this same answer: only the verified latest statement says which epoch is current.
-    const GroupRead read = _hooks.read(params, keytree::TreeVerifier::Scope::Path);
+    // The one seated read that returns the creator: it holds it to the genesis committer (getGroups and
+    // getGroupPublicKey come here too).
+    const GroupRead read = VerifiedGroup::read(
+        _reader, _treeVerifier, _connection, params, keytree::TreeVerifier::Scope::Path, [this] { savePinsIfDue(); },
+        true
+    );
     const server::GroupInfo& group = read.group();
     const bool seated = read.verified.has_value();
     // An unseated answer is bound to the chain (`verifyListed`) before the mapper reads any of it; a rollback below
