@@ -316,3 +316,21 @@ TEST(PinBlob, SECURITY_AHintNeverWinsOverAVerifiedRecord) {
     stored.tree["g"] = hint;
     EXPECT_EQ(PinBlob::mergeForSave(TreeVerifier::PinSet{}, stored).tree.count("g"), 0u);
 }
+
+TEST(PinBlob, SECURITY_ACreatorIsTakenOnlyFromARecordOfTheSameChain) {
+    // A record pinned without its creator may meet one of an earlier group under the same derived id (deleted and
+    // recreated by somebody else): that creator is another chain's and must not pass for this one's.
+    Pin unchecked = pinAt(10, "D10");
+    unchecked.creator.clear();
+    Pin earlier = pinAt(10, "D10-of-another-group");
+    earlier.creator = "alice";
+    EXPECT_EQ(PinBlob::higher(&unchecked, &earlier).creator, "") << "same seq, another digest";
+    Pin below = pinAt(9, "D9");
+    below.creator = "alice";
+    EXPECT_EQ(PinBlob::higher(&unchecked, &below).creator, "") << "a lower seq is no proof of one chain";
+    EXPECT_EQ(PinBlob::higher(&below, &unchecked).creator, "");
+    Pin same = pinAt(10, "D10");
+    same.creator = "alice";
+    EXPECT_EQ(PinBlob::higher(&unchecked, &same).creator, "alice") << "the same statement: the same chain";
+    EXPECT_EQ(PinBlob::higher(&same, &unchecked).creator, "alice");
+}
