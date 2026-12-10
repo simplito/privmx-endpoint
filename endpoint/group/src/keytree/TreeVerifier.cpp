@@ -70,9 +70,9 @@ std::string TreeVerifier::assertCreator(
         // Taken only off a chain verified from seq 1 to `latest`: a genesis served on its own could be a genuine one
         // of an earlier group under the same derived id. `latest` is verified by the caller, so at seq 1 it is the
         // genesis itself.
-        // ponytail: O(chain length) once per group per device (memoized by `openersAt`), and only on reads that
-        // return the creator (getGroup, getGroups, getGroupPublicKey): key reads, commit plans and seals skip it. A
-        // genesis digest in every statement would make it one fetch.
+        // ponytail: O(chain length) once per group per device, the creator then pinned (and persisted), and only on
+        // reads that return it (getGroup, getGroups, getGroupPublicKey). A genesis digest in every statement would
+        // make it one fetch.
         creator = latest.seq == 1 ?
             (latest.op == CommitOp::Create ? latest.committer : std::string()) :
             openersAt(groupId, contextId, latest.seq, TreeCommits::digest(latest), environment).head.creator;
@@ -86,17 +86,11 @@ std::string TreeVerifier::assertCreator(
     return creator;
 }
 
-std::vector<std::string> TreeVerifier::membersOf(const server::GroupInfo& group) {
-    std::vector<std::string> members = group.users;
-    members.insert(members.end(), group.managers.begin(), group.managers.end());
-    return members;
-}
-
 bool TreeVerifier::describes(const CommitStatement& latest, const server::GroupInfo& group) {
     return latest.keyVersion == static_cast<std::uint64_t>(group.keyVersion) &&
         latest.groupPubKey == group.groupPubKey &&
         latest.rosterVersion == static_cast<std::uint64_t>(group.rosterVersion) &&
-        latest.rosterHash == TreeCommits::rosterHash(membersOf(group));
+        latest.rosterHash == TreeCommits::rosterHash(TreeCommits::memberIds(group.users, group.managers));
 }
 
 bool TreeVerifier::inItsContext(const server::GroupInfo& group) {
@@ -558,7 +552,10 @@ void TreeVerifier::verify(
             assertCreator(group.id, group.contextId, group.creator, latest, environment) :
             std::string(); // pinned without one: never taken as a checked creator
         // Everything passed; only now does this state become the reference for the next read.
-        if (storeIfPinned(group.id, pin, group.contextId, latest, membersOf(group), creator, state.nodes)) {
+        if (storeIfPinned(
+                group.id, pin, group.contextId, latest, TreeCommits::memberIds(group.users, group.managers), creator,
+                state.nodes
+            )) {
             return;
         }
     }
@@ -761,7 +758,7 @@ void TreeVerifier::verifyListed(const server::GroupInfo& summary, const Environm
                 if (TreeCommits::digest(latest) != pin.digest) {
                     throw GroupHistoryForkException(); // at the pinned seq, only the pinned statement
                 }
-                creator();
+                rememberCreator(summary.id, pin, creator());
                 return;
             } else {
                 assertValidNow(summary.id, summary.contextId, latest, environment, checkedNow);
@@ -770,10 +767,34 @@ void TreeVerifier::verifyListed(const server::GroupInfo& summary, const Environm
         }
         // Pinned like a member's read, so the next listing cannot go back to a state from before a removal. No tree
         // was checked, so no generations: those stay whatever a member's read pinned.
-        if (storeIfPinned(summary.id, pin, summary.contextId, latest, membersOf(summary), creator(), {})) {
+        if (storeIfPinned(
+                summary.id, pin, summary.contextId, latest, TreeCommits::memberIds(summary.users, summary.managers),
+                creator(), {}
+            )) {
             return;
         }
     }
+}
+
+void TreeVerifier::rememberCreator(const std::string& groupId, const Pin& seen, const std::string& creator) {
+    if (creator.empty()) {
+        return;
+    }
+    std::optional<bool> moved;
+    {
+        std::lock_guard lock(_mutex);
+        const auto it = _pins.find(groupId);
+        if (it == _pins.end() ||
+            it->second.seq != seen.seq ||
+            it->second.digest != seen.digest ||
+            !it->second.creator.empty()) {
+            return;
+        }
+        const Snapshot before = snapshotOf(it->second);
+        it->second.creator = creator;
+        moved = movedLocked(groupId, before, it->second, false);
+    }
+    notifyPinsMoved(moved);
 }
 
 void TreeVerifier::pinCommitted(
@@ -818,8 +839,7 @@ void TreeVerifier::assertSeatsMatchRoster(
             throw GroupDataIntegrityException("one member in two seats");
         }
     }
-    std::set<std::string> roster = asSet(users);
-    roster.insert(managers.begin(), managers.end());
+    const std::set<std::string> roster = asSet(TreeCommits::memberIds(users, managers));
     if (seated != roster) {
         throw GroupDataIntegrityException("the seated members are not the roster");
     }

@@ -129,9 +129,16 @@ public:
 
     // The member of `rules` a field of `ruleFields` names. Throws std::invalid_argument on another name.
     static std::string& ruleOf(GroupRules& rules, const std::string& field);
+    static const std::string& ruleOf(const GroupRules& rules, const std::string& field);
 
     // A rule for a member: "managers" a manager, "members" anybody on the roster, "nobody" nobody.
     static bool allows(const std::string& rule, bool member, bool manager);
+
+    // Every member, whatever the role: both lists of a served roster as one.
+    static std::vector<std::string> memberIds(
+        const std::vector<std::string>& users,
+        const std::vector<std::string>& managers
+    );
 
     // Whether `userId` is on either list of a served roster.
     static bool onRoster(

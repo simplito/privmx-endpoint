@@ -1195,13 +1195,15 @@ std::string GroupApiImpl::createSpace(
     statement.keyCommit = keytree::SpaceLog::keyCommit(spaceId, 1, spaceKey);
     appendRecipients(statement, recipients, targets);
     statement.rosterHash = keytree::SpaceLog::rosterHash(statement.addedGroups, statement.addedUsers);
-    std::map<std::string, std::string> roles;
+    std::set<std::string> managers;
     for (const SpaceRecipient& recipient : recipients) {
-        roles[recipientKey(
-            !recipient.user.has_value(), recipient.user.has_value() ? recipient.user->userId : recipient.groupId
-        )] = recipient.role;
+        if (recipient.role == "manager") {
+            managers.insert(recipientKey(
+                !recipient.user.has_value(), recipient.user.has_value() ? recipient.user->userId : recipient.groupId
+            ));
+        }
     }
-    statement = signSpaceStatement(std::move(statement), std::nullopt, managersIn(roles));
+    statement = signSpaceStatement(std::move(statement), std::nullopt, managers);
     const keytree::SpaceLogState created = keytree::SpaceLog::apply(std::nullopt, statement);
     model.statement = keytree::SpaceLog::toWire(statement);
     model.publicMeta = toWire(publicMeta);
@@ -1334,7 +1336,6 @@ group::server::SpaceRulesUpdate GroupApiImpl::spaceRulesUpdateToWire(const Space
     return wire;
 }
 
-// The cached read is dropped so the next one shows the change.
 void GroupApiImpl::setSpaceRoles(const std::string& spaceId, const std::vector<SpaceRoleChange>& changes) {
     if (changes.empty()) {
         throw core::InvalidParamsException("field:changes cannot be empty");
@@ -1358,15 +1359,14 @@ void GroupApiImpl::setSpaceRoles(const std::string& spaceId, const std::vector<S
             }
         );
     }
+    const ForgetSpaceAfter forget{*this, spaceId};
     _serverApi.spaceSetRoles(model);
-    forgetSpace(spaceId);
 }
 
 void GroupApiImpl::updateSpaceRules(const std::string& spaceId, const SpaceRulesUpdate& rules) {
-    _serverApi.spaceUpdateRules(
-        group::server::SpaceUpdateRulesModel{.id = spaceId, .rules = spaceRulesUpdateToWire(rules)}
-    );
-    forgetSpace(spaceId);
+    const auto wire = spaceRulesUpdateToWire(rules);
+    const ForgetSpaceAfter forget{*this, spaceId};
+    _serverApi.spaceUpdateRules(group::server::SpaceUpdateRulesModel{.id = spaceId, .rules = wire});
 }
 
 void GroupApiImpl::deleteSpace(const std::string& spaceId) {
@@ -1569,8 +1569,8 @@ std::int64_t GroupApiImpl::replaceSpaceKey(
     const keytree::SpaceLogState replaced = keytree::SpaceLog::apply(prior, statement);
     model.statement = keytree::SpaceLog::toWire(statement);
     // A manager's rotation checks the ladder since the last prune, repairs what does not hold, and prunes the
-    // earlier wraps only when all of it does: a recipient's garbage rungs never cost anyone the history. A manager by
-    // the Bridge's roles, which it checks again: the standing signed in, a manager's when the caller has one.
+    // earlier wraps only when all of it does: a recipient's garbage rungs never cost anyone the history. Manager by the
+    // Bridge's roles (it re-checks).
     if (managers.count(
             statement.via.empty() ? recipientKey(false, statement.signer) : recipientKey(true, statement.via)
         ) != 0) {

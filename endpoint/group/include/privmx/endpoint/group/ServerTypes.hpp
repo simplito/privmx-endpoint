@@ -265,7 +265,7 @@ JSON_STRUCT(GroupUpdatePublicMetaModel, GROUP_UPDATE_PUBLIC_META_MODEL_FIELDS);
     F(version, int64_t)
 JSON_STRUCT(GroupUpdatePrivateMetaModel, GROUP_UPDATE_PRIVATE_META_MODEL_FIELDS);
 
-// A rules change: the bridge's state, not a commit. Nothing is signed and no counter moves.
+// Not a commit: the rules named, merged by the Bridge; no counter moves.
 #define GROUP_UPDATE_POLICY_MODEL_FIELDS(F)                                                                            \
     F(id, std::string)                                                                                                 \
     F(policy, Poco::Dynamic::Var)
@@ -352,8 +352,7 @@ JSON_STRUCT(GroupAddMemberEntry, GROUP_ADD_MEMBER_ENTRY_FIELDS);
     F(commit, GroupTreeCommit)
 JSON_STRUCT(GroupAddMembersModel, GROUP_ADD_MEMBERS_MODEL_FIELDS);
 
-// A change of role for members already in the group: the bridge's state, not a commit. No key, no statement, no
-// roster entry, and no counter moves.
+// Not a commit: no statement, roster entry or counter moves.
 #define GROUP_SET_ROLES_MODEL_FIELDS(F)                                                                                \
     F(id, std::string)                                                                                                 \
     F(changes, std::vector<GroupAddMemberEntry>)
@@ -590,7 +589,6 @@ JSON_STRUCT(SpaceUpdateMetaModel, SPACE_UPDATE_META_MODEL_FIELDS);
     F(role, std::string)
 JSON_STRUCT(SpaceRoleChange, SPACE_ROLE_CHANGE_FIELDS);
 
-// Roles and rules: the Bridge's state, not a statement. No new key version.
 #define SPACE_SET_ROLES_MODEL_FIELDS(F)                                                                                \
     F(id, std::string)                                                                                                 \
     F(changes, std::vector<SpaceRoleChange>)

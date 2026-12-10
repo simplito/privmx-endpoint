@@ -28,8 +28,7 @@ class GroupApiImpl;
  * and could pass on the data; what a member colluding with the Bridge gains is control over membership (add, remove,
  * reseat, metadata edits) regardless of the rules. Every such change is still signed by that member: membership
  * changes are attributable in the group log (getGroupLog), metadata edits by their author. The Bridge alone cannot
- * add, remove or reseat anyone. The
- * creator is signed (it signs the Group's first statement) and verified.
+ * add, remove or reseat anyone. The creator is signed (it signs the Group's first statement) and verified.
  *
  * A Group created before group rules existed (Bridge 3.1.0) is refused with server::GroupRulesUnsupportedException
  * on every commit: it must be recreated.
@@ -803,7 +802,6 @@ public:
      * @return the new key version
      */
     int64_t rotateSpaceKey(const std::string& spaceId);
-    /** `meta`: at most 64 KiB of content per plane (the Bridge's limit), here and for updateSpacePrivateMeta. */
     /**
      * Changes the roles of recipients already in the Space: a plain request, nothing signed and no new key. Allowed
      * by the `changeRoles` rule; a Space keeps a manager. Naming recipients for the roles they have already succeeds
@@ -817,6 +815,7 @@ public:
      * rule, or a value a rule does not take, throws InvalidParamsException.
      */
     void updateSpaceRules(const std::string& spaceId, const SpaceRulesUpdate& rules);
+    /** `meta`: at most 64 KiB of content per plane (the Bridge's limit), here and for updateSpacePrivateMeta. */
     void updateSpacePublicMeta(const std::string& spaceId, const core::Buffer& meta, int64_t version);
     void updateSpacePrivateMeta(const std::string& spaceId, const core::Buffer& meta, int64_t version);
 

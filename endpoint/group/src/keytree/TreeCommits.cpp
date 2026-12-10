@@ -101,6 +101,15 @@ const char* TreeCommits::opName(CommitOp op) {
     return "";
 }
 
+std::vector<std::string> TreeCommits::memberIds(
+    const std::vector<std::string>& users,
+    const std::vector<std::string>& managers
+) {
+    std::vector<std::string> members = users;
+    members.insert(members.end(), managers.begin(), managers.end());
+    return members;
+}
+
 bool TreeCommits::onRoster(
     const std::vector<std::string>& users,
     const std::vector<std::string>& managers,
@@ -427,6 +436,10 @@ std::string& TreeCommits::ruleOf(GroupRules& rules, const std::string& field) {
         throw std::invalid_argument("no group rule " + field);
     }
     return *fields[at - names.begin()];
+}
+
+const std::string& TreeCommits::ruleOf(const GroupRules& rules, const std::string& field) {
+    return ruleOf(const_cast<GroupRules&>(rules), field);
 }
 
 bool TreeCommits::allows(const std::string& rule, bool member, bool manager) {

@@ -59,14 +59,13 @@ std::vector<const std::optional<std::string>*> GroupOperations::fieldsOf(const G
 
 Poco::Dynamic::Var GroupOperations::rulesObject(const GroupRulesUpdate& update, const keytree::GroupRules* base) {
     Poco::JSON::Object::Ptr object = new Poco::JSON::Object();
-    keytree::GroupRules current = base ? *base : keytree::GroupRules{};
     const auto fields = fieldsOf(update);
     for (std::size_t i = 0; i < fields.size(); ++i) {
         const std::string& name = keytree::TreeCommits::ruleFields().at(i);
         object->set(
             name,
             fields[i]->has_value() ? fields[i]->value() :
-                base               ? keytree::TreeCommits::ruleOf(current, name) :
+                base               ? keytree::TreeCommits::ruleOf(*base, name) :
                                      std::string("managers")
         );
     }
@@ -795,11 +794,12 @@ std::function<void()> GroupOperations::landedEpoch(
          invalidate = deps.facade.invalidateModuleKeys, contextId, statement, members = roster.memberIds(), grantKey] {
             const std::string& groupId = statement.groupId;
             treeVerifier.pinCommitted(groupId, contextId, statement, members);
-            // Looked up now, not when planned: `settle` may run this long after, with the group's cache replaced meanwhile.
+            // Looked up now, not when planned: `settle` may run this long after, with the group's cache replaced
+            // meanwhile.
             const auto session = sessions.getOrCreate(groupId);
             session->treeKeys()->putGrantKey(static_cast<std::uint32_t>(statement.keyVersion), grantKey);
-            // Minted here and accepted at exactly this epoch (the CAS), so it is the epoch's published key: the metadata
-            // refresh that follows opens it without a read.
+            // Minted here and accepted at exactly this epoch (the CAS), so it is the epoch's published key: the
+            // metadata refresh that follows opens it without a read.
             session->epochKeys.set(static_cast<int64_t>(statement.keyVersion), grantKey);
             // Its rungs passed the self-check against the chain (`buildRotationRungs`) before it was submitted: nothing
             // for the observed-rotation check to look at.
@@ -983,7 +983,7 @@ bool GroupOperations::selfUpdate(
     model.id = groupId;
     model.expectedKeyVersion = group.keyVersion;
     model.transition = keytree::TreeWire::toSelfUpdateTransition(plan, group.keyVersion);
-    const std::vector<std::string> members = RosterAfterChange::bare(attestedUsers, attestedManagers).memberIds();
+    const std::vector<std::string> members = keytree::TreeCommits::memberIds(attestedUsers, attestedManagers);
     keytree::CommitStatement statement = keytree::TreeCommits::statementFor(
         plan, keytree::CommitOp::SelfUpdate, groupId, CommitEngine::commitDate(),
         static_cast<std::uint64_t>(group.keyVersion), group.groupPubKey,
@@ -1061,16 +1061,21 @@ void GroupOperations::sendWithCarry(
     const std::function<void()>& send
 ) const {
     const auto session = deps.sessions.getOrCreate(groupId);
+    std::optional<PendingCarry> earlier;
     if (carry.has_value()) {
         std::lock_guard<std::mutex> lock(session->mutex);
+        earlier = session->pendingCarry;
         session->pendingCarry = carry;
     }
     try {
         send();
     } catch (const core::Exception& e) {
-        if (carry.has_value() && e.getScope() == "Server") {
+        // An answer the Bridge coded (server::EndpointServerException, 0xF000, or EndpointServerRequestException,
+        // 0xFFFF): nothing landed. An HTTP-level or network failure may hide a change that did.
+        const unsigned int family = e.getCode() >> 16;
+        if (carry.has_value() && (family == 0xF000 || family == 0xFFFF)) {
             std::lock_guard<std::mutex> lock(session->mutex);
-            session->pendingCarry.reset();
+            session->pendingCarry = earlier;
         }
         throw;
     }
@@ -1093,8 +1098,8 @@ void GroupOperations::setRoles(
     }
     const VerifiedGroup& verified = read.verified.value();
     const server::GroupInfo& group = *verified;
-    std::set<std::string> members(group.users.begin(), group.users.end());
-    members.insert(group.managers.begin(), group.managers.end());
+    const std::vector<std::string> all = keytree::TreeCommits::memberIds(group.users, group.managers);
+    const std::set<std::string> members(all.begin(), all.end());
     std::set<std::string> managers(group.managers.begin(), group.managers.end());
     server::GroupSetRolesModel model{.id = groupId, .changes = {}};
     for (const GroupRoleChange& change : changes) {
@@ -1115,7 +1120,6 @@ void GroupOperations::setRoles(
         group, mapped, GroupDataSchemaMapper::rulesOf(verified), {managers.begin(), managers.end()}, prior, self
     );
     // A role can decide which containers' keys a member is handed: nothing cached outlives it, whatever the reply.
-    deps.facade.invalidateModuleKeys(groupId);
     struct InvalidateAfter {
         const std::function<void(const std::string&)>& invalidate;
         const std::string& groupId;

@@ -315,9 +315,7 @@ std::string GroupDataSchemaMapper::rosterTag(
         }
         out += "\n";
     };
-    // The members, whatever their role: roles are the bridge's and move without a new roster entry.
-    std::vector<std::string> members = users;
-    members.insert(members.end(), managers.begin(), managers.end());
+    std::vector<std::string> members = keytree::TreeCommits::memberIds(users, managers);
     std::sort(members.begin(), members.end());
     members.erase(std::unique(members.begin(), members.end()), members.end());
     std::string payload = std::to_string(keyVersion) + "\n" + std::to_string(rosterVersion) + "\n";

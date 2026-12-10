@@ -121,8 +121,8 @@ void CommitEngine::chainTo(keytree::CommitStatement& statement, const VerifiedGr
     statement.date = std::max(statement.date, previous.date);
     // What every reader will check, checked before this member signs it: without it a mistaken app call by an
     // honest member gives a malicious bridge a genuinely signed statement that breaks the chain.
-    std::set<std::string> members(group->users.begin(), group->users.end());
-    members.insert(group->managers.begin(), group->managers.end());
+    const std::vector<std::string> all = keytree::TreeCommits::memberIds(group->users, group->managers);
+    const std::set<std::string> members(all.begin(), all.end());
     if (const auto problem = keytree::TreeCommits::deltasProblem(statement, members)) {
         throw core::InvalidParamsException(problem.value());
     }

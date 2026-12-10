@@ -15,11 +15,11 @@ namespace keytree = privmx::endpoint::group::keytree;
 
 namespace {
 
-// A rules object names rules only: a misspelt one would otherwise be dropped, and the rule left as it was.
-void requireOnlyRules(const Poco::JSON::Object::Ptr& obj, const std::string& name, std::set<std::string> rules) {
+// A misspelt key would otherwise be dropped, and the rule or recipient it meant left as it was.
+void requireOnlyKeys(const Poco::JSON::Object::Ptr& obj, const std::string& name, std::set<std::string> keys) {
     for (const auto& [key, value] : *obj) {
-        if (rules.count(key) == 0) {
-            throw InvalidParamsException("field:" + name + "." + key + " is no rule");
+        if (keys.count(key) == 0) {
+            throw InvalidParamsException("field:" + name + "." + key + " is not one of its fields");
         }
     }
 }
@@ -59,7 +59,7 @@ group::GroupRulesUpdate VarDeserializer::deserialize<group::GroupRulesUpdate>(
 ) {
     core::TypeValidator::validateObject(val, name);
     Poco::JSON::Object::Ptr obj = val.extract<Poco::JSON::Object::Ptr>();
-    requireOnlyRules(obj, name, {keytree::TreeCommits::ruleFields().begin(), keytree::TreeCommits::ruleFields().end()});
+    requireOnlyKeys(obj, name, {keytree::TreeCommits::ruleFields().begin(), keytree::TreeCommits::ruleFields().end()});
     return {
         .addMembers = deserializeOptional<std::string>(obj->get("addMembers"), name + ".addMembers"),
         .removeMembers = deserializeOptional<std::string>(obj->get("removeMembers"), name + ".removeMembers"),
@@ -182,6 +182,7 @@ group::SpaceRoleChange VarDeserializer::deserialize<group::SpaceRoleChange>(
 ) {
     core::TypeValidator::validateObject(val, name);
     Poco::JSON::Object::Ptr obj = val.extract<Poco::JSON::Object::Ptr>();
+    requireOnlyKeys(obj, name, {"groupId", "userId", "role"});
     return {
         .groupId = deserializeOptional<std::string>(obj->get("groupId"), name + ".groupId").value_or(std::string()),
         .userId = deserializeOptional<std::string>(obj->get("userId"), name + ".userId").value_or(std::string()),
@@ -197,7 +198,7 @@ group::SpaceRulesUpdate VarDeserializer::deserialize<group::SpaceRulesUpdate>(
 ) {
     core::TypeValidator::validateObject(val, name);
     Poco::JSON::Object::Ptr obj = val.extract<Poco::JSON::Object::Ptr>();
-    requireOnlyRules(
+    requireOnlyKeys(
         obj, name,
         {"addGroupRecipients", "addUserRecipients", "removeRecipients", "changeRoles", "changeRules", "rotateKey",
          "editPublicMeta", "editPrivateMeta"}

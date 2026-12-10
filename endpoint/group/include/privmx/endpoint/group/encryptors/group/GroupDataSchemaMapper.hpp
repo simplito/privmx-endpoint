@@ -119,8 +119,7 @@ public:
         return publicPlane ? rules.editPublicMeta : rules.editPrivateMeta;
     }
 
-    // The served group's rules: the bridge's, never signed (a verified read verifies the members, not the rules).
-    // Throws GroupDataIntegrityException on rules that do not parse.
+    // The served group's rules. Throws GroupDataIntegrityException on rules that do not parse.
     static keytree::GroupRules rulesOf(const server::GroupInfo& group);
 
     // The read's rules, roster and planes (a verified read's, but in a plan's prologue, see `rulesOf`).

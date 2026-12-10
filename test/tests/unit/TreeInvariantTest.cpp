@@ -1768,6 +1768,30 @@ TEST_F(TreeVerification, SECURITY_TheServedCreatorIsTheGenesisCommitter) {
     EXPECT_TRUE(refuses([&] { lied.epochOpeners(GROUP_ID, "ctx", environment()); }));
 }
 
+TEST_F(TreeVerification, ACreatorCheckedAtThePinIsKeptInIt) {
+    // A pin with no creator (a seal's read), then a read that returns the creator at the same seq: the creator is
+    // checked once, kept in the pin, and a later session that loads the pin does not replay for it again.
+    create(40, 0);
+    remove(id(35), {id(5)});
+    TreeVerifier own;
+    own.verifyListed(bridge.serve(id(9), false), environment(), false);
+    std::size_t fetches = 0;
+    TreeVerifier::Environment counting = environment();
+    counting.commitsBetween = [&](std::uint64_t fromSeq, std::uint64_t toSeq) {
+        ++fetches;
+        return bridge.commitsBetween(fromSeq, toSeq);
+    };
+    own.verifyListed(bridge.serve(id(9), false), counting, true);
+    EXPECT_GT(fetches, 0u) << "checked once";
+    const auto pins = own.exportPins(true);
+    EXPECT_EQ(pins.at(GROUP_ID).creator, bridge.creator);
+    TreeVerifier next;
+    next.mergeStored(pins);
+    fetches = 0;
+    next.verifyListed(bridge.serve(id(9), false), counting, true);
+    EXPECT_EQ(fetches, 0u) << "kept in the pin, not replayed again";
+}
+
 TEST_F(TreeVerification, SECURITY_AnAnswerBelowThePinTakesNoCreatorAndSeedsNoReplay) {
     // Two branches after the genesis: the pinned one (seq 2 and 3), with no creator checked yet, and another seq 2,
     // genuine and chained, that the bridge serves afterwards. Below the pin nothing is taken: no replay for its

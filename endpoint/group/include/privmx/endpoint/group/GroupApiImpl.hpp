@@ -260,9 +260,14 @@ public:
     int64_t removeSpaceRecipients(const std::string& spaceId, const std::vector<SpaceRecipientRef>& recipients);
     int64_t rotateSpaceKey(const std::string& spaceId);
     void setSpaceRoles(const std::string& spaceId, const std::vector<SpaceRoleChange>& changes);
+    // The cached read of a Space dropped on leaving the scope, whatever the reply: a lost one may hide a change.
+    struct ForgetSpaceAfter {
+        GroupApiImpl& api;
+        const std::string& spaceId;
+        ~ForgetSpaceAfter() { api.forgetSpace(spaceId); }
+    };
     void updateSpaceRules(const std::string& spaceId, const SpaceRulesUpdate& rules);
     // The rules as sent: each value checked, so a mistake is the caller's, never the Bridge's.
-    // The set fields only, each value checked. Throws InvalidParamsException when none is set.
     static server::SpaceRulesUpdate spaceRulesUpdateToWire(const SpaceRulesUpdate& rules);
     void updateSpacePublicMeta(const std::string& spaceId, const core::Buffer& meta, int64_t version);
     void updateSpacePrivateMeta(const std::string& spaceId, const core::Buffer& meta, int64_t version);
@@ -530,8 +535,7 @@ private:
     void rememberSpaceLog(const keytree::SpaceLogState& state);
     std::map<std::string, keytree::SpaceLogState> storedSpacePins();
     void storeSpacePin(const keytree::SpaceLogState& state);
-    // `managers`: the recipients the Bridge names as managers (by the recipient key of GroupApiImplSpaces.cpp); a manager's standing is
-    // signed in first, so the Bridge's check of the caller's role finds it. Roles themselves are not signed.
+    // `managers`, by recipient key: a manager's standing is signed in first, so the Bridge's role check finds it.
     keytree::SpaceStatement signSpaceStatement(
         keytree::SpaceStatement statement,
         const std::optional<keytree::SpaceLogState>& prior,

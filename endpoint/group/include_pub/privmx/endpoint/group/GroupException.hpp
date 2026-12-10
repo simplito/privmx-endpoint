@@ -90,7 +90,7 @@ DECLARE_ENDPOINT_EXCEPTION(EndpointGroupException, GroupChainBrokenException, "G
 // A Space statement whose signer has no standing (no recipient, directly or through a recipient Group whose key
 // co-signs) or whose signature, signer key or Group key refresh does not verify; or a Group call refused before
 // sending because the caller lacks a rule as the Bridge serves it.
-DECLARE_ENDPOINT_EXCEPTION(EndpointGroupException, GroupUnauthorizedSignerException, "Group commit signer not allowed by group policy", 0x000C)
+DECLARE_ENDPOINT_EXCEPTION(EndpointGroupException, GroupUnauthorizedSignerException, "Signer without standing, or a rule the caller lacks", 0x000C)
 DECLARE_ENDPOINT_EXCEPTION(EndpointGroupException, GroupMembershipMismatchException, "Group membership in signed data does not match bridge-served fields", 0x000D)
 DECLARE_ENDPOINT_EXCEPTION(EndpointGroupException, InvalidSubscriptionQueryException, "Invalid subscriptionQuery", 0x000E)
 DECLARE_ENDPOINT_EXCEPTION(EndpointGroupException, RotatedAlreadyException, "Concurrent group commit; retries exhausted", 0x000F)

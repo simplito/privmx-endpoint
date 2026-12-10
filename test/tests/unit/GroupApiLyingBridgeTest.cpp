@@ -50,6 +50,8 @@ limitations under the License.
 
 #include <privmx/endpoint/core/LocalSeal.hpp>
 #include <privmx/endpoint/group/keytree/PinBlob.hpp>
+#include <privmx/endpoint/group/varinterface/GroupApiVarInterface.hpp>
+#include <privmx/endpoint/core/VarSerializer.hpp>
 
 #include "GroupApiImplTestAccess.hpp"
 #include "TreeTestOps.hpp"
@@ -140,8 +142,9 @@ struct Bridge {
     std::function<void()> onSelfUpdate = [] {};
     // Before a policy commit is applied; may release the lock (to let another client commit) and throw to refuse.
     std::function<void(std::unique_lock<std::mutex>&)> onPolicy = [](std::unique_lock<std::mutex>&) {};
-    // After a rules change is stored: a refusal here is a reply lost after the change landed.
+    // After a rules or roles change is stored: a failure here is a reply lost after the change landed.
     std::function<void()> afterPolicy = [] {};
+    std::function<void()> afterRoles = [] {};
     // Every statement a client sent with an add, a removal, a rotation or a self-update, in order, applied or not.
     std::vector<server::GroupTreeCommit> received;
     int planReads = 0; // `groupGet`s in the "plan" scope
@@ -759,6 +762,7 @@ struct Bridge {
         }
         if (group == "groupSetRoles") {
             tree.setRoles(caller, server::GroupSetRolesModel::fromJSON(params).changes);
+            afterRoles();
             return Poco::Dynamic::Var();
         }
         if (group == "groupUpdatePublicMeta" || group == "groupUpdatePrivateMeta") {
@@ -2343,6 +2347,70 @@ TEST_F(GroupApiLyingBridge, SECURITY_RulesOutsideTheContractAreNeverSigned) {
         client("alice").updateGroupRules(groupId, policyWith({{"removeMembers", "manager"}})), core::InvalidParamsException
     );
     EXPECT_EQ(count("alice", "context.groupUpdatePolicy"), 0u);
+}
+
+// The families `GroupOperations::sendWithCarry` tells a Bridge's coded answer by.
+static_assert(srv::EndpointServerException::SCOPE_CODE == 0xF000);
+static_assert(srv::EndpointServerRequestException::SCOPE_CODE == 0xFFFF);
+
+TEST_F(GroupApiLyingBridge, ALostReplyKeepsTheCarryAndACodedRefusalDropsIt) {
+    quiet = true;
+    const std::string groupId = createGroup({"alice", "bob", "carol"});
+    // An HTTP-level failure after the change landed (a 502 from a proxy): the carry stays and runs on the next call.
+    client("bob").updateGroupPublicMeta(groupId, core::Buffer::from("bob's"), 1);
+    bool fail = true;
+    bridge.afterPolicy = [&] {
+        if (std::exchange(fail, false)) {
+            throw privmx::utils::InvalidHttpStatusException();
+        }
+    };
+    EXPECT_ANY_THROW(client("alice").updateGroupRules(groupId, METADATA_TO_MANAGERS));
+    client("alice").getGroup(groupId);
+    EXPECT_EQ(bridge.rest.publicMeta.author, "alice") << "carried after an HTTP-level failure";
+
+    // A demotion whose reply is lost to the network: the same.
+    client("alice").updateGroupRules(groupId, policyWith({{"editPublicMeta", "members"}}));
+    client("bob").updateGroupPublicMeta(groupId, core::Buffer::from("bob again"), 2);
+    client("alice").updateGroupRules(groupId, policyWith({{"editPublicMeta", "managers"}}));
+    client("alice").setGroupRoles(groupId, {GroupRoleChange{.userId = "bob", .role = "manager"}});
+    client("bob").updateGroupPublicMeta(groupId, core::Buffer::from("bob as manager"), 4);
+    ASSERT_EQ(bridge.rest.publicMeta.author, "bob");
+    fail = true;
+    bridge.afterRoles = [&] {
+        if (std::exchange(fail, false)) {
+            throw std::runtime_error("connection dropped");
+        }
+    };
+    EXPECT_ANY_THROW(client("alice").setGroupRoles(groupId, {GroupRoleChange{.userId = "bob", .role = "user"}}));
+    client("alice").getGroup(groupId);
+    EXPECT_EQ(bridge.rest.publicMeta.author, "alice") << "carried after a dropped connection";
+}
+
+TEST_F(GroupApiLyingBridge, AnEarlierPendingCarrySurvivesARefusedLaterChange) {
+    // alice's narrowing lands, its reply is lost and so is the carry's write; a later change the Bridge refuses
+    // (INVALID_PARAMS) must not take the earlier carry with it.
+    quiet = true;
+    const std::string groupId = createGroup({"alice", "bob", "carol"});
+    client("bob").updateGroupPublicMeta(groupId, core::Buffer::from("bob's"), 1);
+    bool lose = true;
+    bridge.afterPolicy = [&] {
+        if (std::exchange(lose, false)) {
+            throw std::runtime_error("connection dropped");
+        }
+    };
+    bool metaDown = true;
+    bridge.onMetaWrite = [&] {
+        if (metaDown) {
+            throw std::runtime_error("connection dropped");
+        }
+    };
+    EXPECT_ANY_THROW(client("alice").updateGroupRules(groupId, METADATA_TO_MANAGERS));
+    bridge.onPolicy = [&](std::unique_lock<std::mutex>&) { bridgeError<srv::InvalidParamsException>(); };
+    EXPECT_ANY_THROW(client("alice").updateGroupRules(groupId, METADATA_TO_MANAGERS)) << "its retry fails, then refused";
+    EXPECT_EQ(bridge.rest.publicMeta.author, "bob");
+    metaDown = false;
+    client("alice").getGroup(groupId);
+    EXPECT_EQ(bridge.rest.publicMeta.author, "alice") << "the earlier carry is still pending, and runs";
 }
 
 TEST_F(GroupApiLyingBridge, ARefusedNarrowingLeavesNoCarry) {
@@ -5746,6 +5814,43 @@ TEST_F(GroupApiLyingBridgeSpaces, AddingAUserIsTheAddUserRecipientsRule) {
     client("alice").updateSpaceRules(spaceId, SpaceRulesUpdate{.addUserRecipients = "nobody"});
     EXPECT_ANY_THROW(client("alice").addSpaceRecipients(spaceId, {person("erin", "user")})) << "nobody, a manager neither";
     EXPECT_EQ(client("alice").getSpace(spaceId).users.size(), 3u);
+}
+
+TEST_F(GroupApiLyingBridgeSpaces, CreateSpaceTakesItsRulesThroughTheVarInterface) {
+    quiet = true;
+    client("alice");
+    GroupApiVarInterface var(clients.at("alice")->connection, core::VarSerializer({}));
+    var.create(Poco::JSON::Array::Ptr(new Poco::JSON::Array()));
+    const auto args = privmx::utils::Utils::parseJson(
+        R"([")" + CONTEXT +
+        R"(", [{"user": {"userId": "alice", "pubKey": ")" + user("alice").pubKey +
+        R"("}, "role": "manager"}], "cHVi", "cHJpdg==", null, {"rotateKey": "managers"}])"
+    );
+    const std::string spaceId = var.createSpace(args).convert<std::string>();
+    ASSERT_TRUE(bridge.spaces.at(spaceId).info.rules.has_value());
+    EXPECT_EQ(bridge.spaces.at(spaceId).info.rules->rotateKey, "managers");
+    EXPECT_EQ(bridge.spaces.at(spaceId).info.rules->addUserRecipients, "managers") << "a rule left out: the default";
+    const auto misspelt = privmx::utils::Utils::parseJson(
+        R"([")" + spaceId + R"(", [{"userId": "alice", "role": "user", "rol": "manager"}]])"
+    );
+    EXPECT_THROW(var.setSpaceRoles(misspelt), core::InvalidParamsException) << "a SpaceRoleChange names its fields only";
+}
+
+TEST_F(GroupApiLyingBridgeSpaces, ADeletionEventDropsTheCachedSpace) {
+    const std::string spaceId = makeSpace();
+    client("alice").encryptInSpace(spaceId, message("m"), core::Buffer::from("x"));
+    const std::size_t reads = count("alice", "context.spaceGet");
+    client("alice").encryptInSpace(spaceId, message("m"), core::Buffer::from("x"));
+    ASSERT_EQ(count("alice", "context.spaceGet"), reads) << "a cached read";
+    Client& alice = *clients.at("alice");
+    alice.notify(
+        "spaceDeleted", server::SpaceDeletedEventData{.spaceId = spaceId, .contextId = CONTEXT}.toJSON(),
+        alice.subscribe(alice.api->buildSubscriptionQuery(EventType::SPACE_DELETE, EventSelectorType::SPACE_ID, spaceId))
+    );
+    const SpaceDeletedEvent deleted = Events::extractSpaceDeletedEvent(nextEvent("spaceDeleted"));
+    EXPECT_EQ(deleted.data.spaceId, spaceId);
+    client("alice").encryptInSpace(spaceId, message("m"), core::Buffer::from("x"));
+    EXPECT_EQ(count("alice", "context.spaceGet"), reads + 1) << "read again after the event";
 }
 
 TEST_F(GroupApiLyingBridgeSpaces, TheServedRolesAreTakenButNotTheServedRecipients) {

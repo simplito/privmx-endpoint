@@ -251,9 +251,8 @@ struct StatementNode {
 };
 
 // What the tree, the members and the grant key look like after one commit, signed by the committer (members only,
-// not their roles). The bridge
-// stores the statements and serves them; it cannot forge one, so a state it serves is only as good as the
-// statement whose `treeHash` it matches. Hashes and the signature are raw bytes here, hex/base64 on the wire.
+// not their roles). The bridge stores the statements and serves them; it cannot forge one, so a state it serves is
+// only as good as the statement whose `treeHash` it matches. Hashes and the signature are raw bytes here, hex/base64 on the wire.
 struct CommitStatement {
     std::uint64_t seq = 0;
     // `digest` of the statement at `seq - 1`, empty at seq 1: chains every statement to the history it extends, so
@@ -276,7 +275,7 @@ struct CommitStatement {
     std::uint32_t committerSeat = 0;
     // The refreshed nodes, bottom-up, as the transition submitted them.
     std::vector<StatementNode> path;
-    // Who an `Add` seated; who a `Remove` removed or a `Reseat` reseated.
+    // `added`: who an Add seated. `removed`: who a Remove removed or a Reseat reseated.
     std::vector<std::string> added;
     std::vector<std::string> removed;
     std::string signature;

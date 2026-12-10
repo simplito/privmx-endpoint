@@ -83,8 +83,7 @@ public:
         PriorRole& prior,
         bool reseat = false
     ) const;
-    // Moves members between the two lists: the bridge's state, not a commit (`context/groupSetRoles`). `carry` is set
-    // when a metadata plane's author loses that plane's rule with its role.
+    // Not a commit. `carry`: the planes whose author loses the plane's rule with its role.
     void setRoles(
         const std::string& groupId,
         const std::vector<GroupRoleChange>& changes,
@@ -101,8 +100,7 @@ public:
         const std::string& op,
         bool mayCompleteOther
     ) const;
-    // The served rules with `update`'s set fields replaced, sent as the bridge's state, not a commit
-    // (`context/groupUpdatePolicy`). `carry` is set when the change narrows a plane's rule under that plane's author.
+    // Not a commit; only the rules named are sent. `carry`: the planes whose author the change leaves without the rule.
     void updateRules(
         const std::string& groupId,
         const GroupRulesUpdate& update,

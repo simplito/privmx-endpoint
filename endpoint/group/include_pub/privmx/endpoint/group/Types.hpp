@@ -645,8 +645,8 @@ struct SpaceRoleChange {
  * Who of a Space's recipients may do what. Each rule is "managers" (a recipient whose role, its own or that of a
  * recipient Group it acts through, is "manager"), "members" (any recipient) or "nobody"; `rotateKey` is never
  * "nobody", so a stale key stays replaceable. Adding a Group takes `addGroupRecipients` and adding a user
- * `addUserRecipients` (an addition of both kinds takes both); adding or removing a manager also takes `changeRoles`; deleting the
- * Space is the managers'. Kept and enforced by the Bridge, not verified by the client (see GroupApi).
+ * `addUserRecipients` (an addition of both kinds takes both); adding or removing a manager also takes
+ * `changeRoles`; deleting the Space is the managers'. Kept and enforced by the Bridge, not verified by the client (see GroupApi).
  */
 struct SpaceRules {
     /** Who may add recipient Groups ("nobody": nobody adds a Group). Default "managers". */

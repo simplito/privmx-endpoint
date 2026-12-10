@@ -298,7 +298,7 @@ void GroupApiImpl::setGroupRoles(const std::string& groupId, const std::vector<G
         }
     }
     _metadata.retryPendingCarry(groupId);
-    // A plain request, no commit: nothing to settle or retry against a chain.
+    // Not a commit: no `commitWithRetry`.
     std::optional<PendingCarry> carry;
     _ops.setRoles(groupId, changes, carry);
     // A plane whose author lost its rule with its role is refused from now on; carry it under the caller's name.

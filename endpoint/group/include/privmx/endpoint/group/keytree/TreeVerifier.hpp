@@ -43,8 +43,7 @@ namespace keytree {
 //   - First contact (no pin for the group) trusts the latest validly signed state: trust on first use.
 //   - The bridge may withhold or delay commits.
 //   - Roles and rules are not signed (GroupApi's trust model): only who is a member is verified.
-// The creator is: the committer of the seq-1 statement. The served `creator` must be that member (an app trusts
-// a group found under a derived id by its creator), and the pin keeps it.
+// The served `creator` must be the committer of the seq-1 statement; the pin keeps it.
 // Failures throw GroupDataIntegrityException, rollbacks GroupHistoryForkException.
 class TreeVerifier {
 public:
@@ -69,8 +68,7 @@ public:
         std::function<server::GroupGetTreeCommitsResult(std::uint64_t fromSeq, std::uint64_t toSeq)> commitsBetween;
     };
 
-    // `checkCreator`: as for `verifyListed`. Only for a read that returns the creator (getGroup); a key read or a
-    // commit plan skips it and pins no creator, which a later check fills in.
+    // `checkCreator`: as for `verifyListed`.
     void verify(const server::GroupInfo& group, Scope scope, const Environment& environment, bool checkCreator);
 
     // Every statement of a pinned group, seq 1 to the pin, replayed from genesis as `followChain` checks them.
@@ -267,9 +265,6 @@ private:
         const Environment& environment
     );
 
-    // The served members: users and managers, whatever their role.
-    static std::vector<std::string> membersOf(const server::GroupInfo& group);
-
     // The latest statement describes exactly what is served: grant key, counters and members.
     static bool describes(const CommitStatement& latest, const server::GroupInfo& group);
 
@@ -406,6 +401,8 @@ private:
     // Never under `_mutex`.
     void notifyPinsMoved(std::optional<bool> major);
 
+    // A creator checked for the pin `seen` is, kept in it so a later session does not replay for it again.
+    void rememberCreator(const std::string& groupId, const Pin& seen, const std::string& creator);
     // `stored` moved to `latest` and the members it signed, and `creator` when not empty; under `_mutex`. Throws
     // GroupDataIntegrityException for a creator other than the pinned one. Generations are the caller's.
     static void storeLocked(
