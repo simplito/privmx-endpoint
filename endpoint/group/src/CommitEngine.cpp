@@ -78,7 +78,7 @@ VerifiedGroup CommitEngine::rereadVerified(
     const server::GroupGetModel& model,
     keytree::TreeVerifier::Scope scope
 ) const {
-    GroupRead read = deps.facade.read(model, scope);
+    GroupRead read = deps.facade.read(model, scope, false);
     if (!read.verified.has_value()) {
         throw GroupDataIntegrityException("the read after an earlier commit landed carries no tree this client checks");
     }
@@ -94,7 +94,7 @@ std::optional<GroupRead> CommitEngine::readForCommit(
 ) const {
     // Every record a plan reads and every node it wraps to, checked against the statements members signed. `settle`
     // only after a read that verified: it goes by the pin, and the bridge's unverified word moves nothing.
-    GroupRead read = deps.facade.read(model, scope);
+    GroupRead read = deps.facade.read(model, scope, false);
     if (!read.verified.has_value()) {
         if (refuseUnverified) {
             refuseUnverified();

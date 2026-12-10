@@ -128,7 +128,7 @@ protected:
     // A member's read: what the bridge serves it, verified by its own client before anything is used.
     TreeGroupState verifiedRead(const std::string& userId, bool plan) {
         const server::GroupInfo info = bridge.serve(userId, plan);
-        verifierOf(userId).verify(info, plan ? TreeVerifier::Scope::Plan : TreeVerifier::Scope::Path, environment());
+        verifierOf(userId).verify(info, plan ? TreeVerifier::Scope::Plan : TreeVerifier::Scope::Path, environment(), true);
         if (plan) {
             TreeVerifier::assertSeatsMatchRoster(info, info.users, info.managers);
         }
@@ -523,7 +523,8 @@ class TreeVerification : public TreeInvariant {
 protected:
     void verify(const std::string& userId, bool plan) {
         verifierOf(userId).verify(
-            bridge.serve(userId, plan), plan ? TreeVerifier::Scope::Plan : TreeVerifier::Scope::Path, environment()
+            bridge.serve(userId, plan), plan ? TreeVerifier::Scope::Plan : TreeVerifier::Scope::Path, environment(),
+            true
         );
     }
 
@@ -808,7 +809,7 @@ TEST_F(TreeVerification, SECURITY_RefusesASubstitutedNodeKey) {
         info.treeNodes = nodes;
         TreeVerifier fresh;
         EXPECT_THROW(
-            fresh.verify(info, plan ? TreeVerifier::Scope::Plan : TreeVerifier::Scope::Path, environment()),
+            fresh.verify(info, plan ? TreeVerifier::Scope::Plan : TreeVerifier::Scope::Path, environment(), true),
             GroupDataIntegrityException
         ) << (plan ? "plan" : "path");
     }
@@ -818,7 +819,7 @@ TEST_F(TreeVerification, SECURITY_RefusesASubstitutedGrantKey) {
     create(40, 0);
     server::GroupInfo info = bridge.serve(id(9), false);
     info.groupPubKey = PrivateKey::generateRandom().getPublicKey().toBase58DER();
-    EXPECT_THROW(verifierOf(id(9)).verify(info, TreeVerifier::Scope::Path, environment()), GroupDataIntegrityException);
+    EXPECT_THROW(verifierOf(id(9)).verify(info, TreeVerifier::Scope::Path, environment(), true), GroupDataIntegrityException);
 }
 
 TEST_F(TreeVerification, SECURITY_RefusesAnOutsiderSeated) {
@@ -830,11 +831,11 @@ TEST_F(TreeVerification, SECURITY_RefusesAnOutsiderSeated) {
     seats[5] = "mallory";
     info.leafAssignment = seats;
     TreeVerifier fresh;
-    EXPECT_THROW(fresh.verify(info, TreeVerifier::Scope::Plan, environment()), GroupDataIntegrityException);
+    EXPECT_THROW(fresh.verify(info, TreeVerifier::Scope::Plan, environment(), true), GroupDataIntegrityException);
     EXPECT_THROW(TreeVerifier::assertSeatsMatchRoster(info, info.users, info.managers), GroupDataIntegrityException)
         << "the seats no longer match the attested roster";
     info.users.push_back("mallory");
-    EXPECT_THROW(fresh.verify(info, TreeVerifier::Scope::Plan, environment()), GroupDataIntegrityException)
+    EXPECT_THROW(fresh.verify(info, TreeVerifier::Scope::Plan, environment(), true), GroupDataIntegrityException)
         << "nor the roster the statement signed";
 }
 
@@ -909,7 +910,7 @@ TEST_F(TreeVerification, SECURITY_RefusesARolledBackAncestorOverAHealedChild) {
         EXPECT_THROW(
             fresh.verify(
                 bridge.serve(id(plan ? 40 : 100), plan), plan ? TreeVerifier::Scope::Plan : TreeVerifier::Scope::Path,
-                environment()
+                environment(), true
             ),
             GroupDataIntegrityException
         ) << (plan ? "the remover's plan view" : "a path view under 191");
@@ -939,7 +940,7 @@ TEST_F(TreeVerification, SECURITY_RefusesASecondRecordForOneNode) {
         info.treeCommits = cited;
         TreeVerifier fresh;
         expectRefusal(
-            [&] { fresh.verify(info, plan ? TreeVerifier::Scope::Plan : TreeVerifier::Scope::Path, environment()); },
+            [&] { fresh.verify(info, plan ? TreeVerifier::Scope::Plan : TreeVerifier::Scope::Path, environment(), true); },
             plan ? "more node records than the tree has" : "a second record for one node"
         );
     }
@@ -955,7 +956,7 @@ TEST_F(TreeVerification, SECURITY_RefusesPaddedNodeRecordsBeforeHashingThem) {
     info.treeNodes = nodes;
     TreeVerifier fresh;
     expectRefusal(
-        [&] { fresh.verify(info, TreeVerifier::Scope::Plan, environment()); }, "more node records than the tree has"
+        [&] { fresh.verify(info, TreeVerifier::Scope::Plan, environment(), true); }, "more node records than the tree has"
     );
 }
 
@@ -998,7 +999,7 @@ TEST_F(TreeVerification, SECURITY_RefusesANodeServedBelowAGenerationAlreadySeen)
         setRecord(state, TreeNodeState{31, seen - 1, NodePublicKey::fromBase58DER(node), seq});
         setRecord(state, TreeNodeState{root, rootGeneration, NodePublicKey::fromBase58DER(rootKey), seq});
     }, {.path = {StatementNode{31, seen - 1, node, ""}, StatementNode{root, rootGeneration, rootKey, ""}}});
-    EXPECT_NO_THROW(TreeVerifier().verify(bridge.serve(id(4), false), TreeVerifier::Scope::Path, environment()));
+    EXPECT_NO_THROW(TreeVerifier().verify(bridge.serve(id(4), false), TreeVerifier::Scope::Path, environment(), true));
     EXPECT_THROW(verify(id(2), false), GroupHistoryForkException);
 }
 
@@ -1009,7 +1010,7 @@ TEST_F(TreeVerification, AnAnswerBehindThePinIsTellableFromAForkAtThePin) {
     selfUpdate(id(1));
     ASSERT_NO_THROW(verify(id(9), false));
     EXPECT_EQ(verifierOf(id(9)).pinnedSeq(GROUP_ID), bridge.commits.size());
-    EXPECT_THROW(verifierOf(id(9)).verify(older, TreeVerifier::Scope::Path, environment()), GroupHistoryForkException);
+    EXPECT_THROW(verifierOf(id(9)).verify(older, TreeVerifier::Scope::Path, environment(), true), GroupHistoryForkException);
     EXPECT_LT(older.treeCommit->seq, static_cast<std::int64_t>(verifierOf(id(9)).pinnedSeq(GROUP_ID)));
     EXPECT_NO_THROW(verify(id(9), false)) << "the fresh read passes";
     EXPECT_EQ(TreeVerifier().pinnedSeq(GROUP_ID), 0u);
@@ -1080,7 +1081,7 @@ TEST_F(TreeVerification, SECURITY_RefusesEveryLieInTheLatestStatement) {
             }
         }
         info.treeCommits = cited;
-        return refuses([&] { TreeVerifier().verify(info, TreeVerifier::Scope::Path, environment()); });
+        return refuses([&] { TreeVerifier().verify(info, TreeVerifier::Scope::Path, environment(), true); });
     };
     EXPECT_FALSE(refusedWith([](CommitStatement&) {}, true)) << "the honest statement re-signed must pass";
     EXPECT_TRUE(refusedWith([](CommitStatement& s) { s.groupId = "other"; }, true));
@@ -1104,7 +1105,7 @@ TEST_F(TreeVerification, SECURITY_RefusesEveryLieInTheLatestStatement) {
     env.verifyUsers = [](const std::vector<privmx::endpoint::core::VerificationRequest>& requests) {
         return std::vector<bool>(requests.size(), false);
     };
-    EXPECT_THROW(fresh.verify(bridge.serve(id(9), false), TreeVerifier::Scope::Path, env), GroupDataIntegrityException);
+    EXPECT_THROW(fresh.verify(bridge.serve(id(9), false), TreeVerifier::Scope::Path, env, true), GroupDataIntegrityException);
 }
 
 TEST_F(TreeVerification, SECURITY_AGenesisStatementIsRefusedUnderAnotherGroupsId) {
@@ -1113,11 +1114,11 @@ TEST_F(TreeVerification, SECURITY_AGenesisStatementIsRefusedUnderAnotherGroupsId
     // under does not follow from that resourceId.
     create(40, 0);
     server::GroupInfo info = bridge.serve(id(9), false);
-    EXPECT_NO_THROW(TreeVerifier().verify(info, TreeVerifier::Scope::Path, environment()));
+    EXPECT_NO_THROW(TreeVerifier().verify(info, TreeVerifier::Scope::Path, environment(), true));
     info.id = TreeCommits::deriveGroupId("ctx", "another-resource");
-    EXPECT_THROW(TreeVerifier().verify(info, TreeVerifier::Scope::Path, environment()), GroupDataIntegrityException);
+    EXPECT_THROW(TreeVerifier().verify(info, TreeVerifier::Scope::Path, environment(), true), GroupDataIntegrityException);
     info.id = TreeCommits::deriveGroupId("another-context", "res");
-    EXPECT_THROW(TreeVerifier().verify(info, TreeVerifier::Scope::Path, environment()), GroupDataIntegrityException);
+    EXPECT_THROW(TreeVerifier().verify(info, TreeVerifier::Scope::Path, environment(), true), GroupDataIntegrityException);
 }
 
 TEST_F(TreeVerification, SECURITY_AGroupIsVerifiedOnlyInTheContextItsIdFollowsFrom) {
@@ -1127,10 +1128,10 @@ TEST_F(TreeVerification, SECURITY_AGroupIsVerifiedOnlyInTheContextItsIdFollowsFr
     remove(id(35), {id(5)});
     server::GroupInfo info = bridge.serve(id(9), false);
     info.contextId = "ctx-2";
-    EXPECT_THROW(TreeVerifier().verify(info, TreeVerifier::Scope::Path, environment()), GroupDataIntegrityException);
+    EXPECT_THROW(TreeVerifier().verify(info, TreeVerifier::Scope::Path, environment(), true), GroupDataIntegrityException);
     verify(id(9), false);
     EXPECT_THROW(
-        verifierOf(id(9)).verify(info, TreeVerifier::Scope::Path, environment()), GroupDataIntegrityException
+        verifierOf(id(9)).verify(info, TreeVerifier::Scope::Path, environment(), true), GroupDataIntegrityException
     ) << "nor once the client has verified it in the right one";
     EXPECT_THROW(verifierOf(id(9)).epochOpeners(GROUP_ID, "ctx-2", environment()), GroupDataIntegrityException);
 }
@@ -1176,14 +1177,14 @@ TEST_F(TreeVerification, SECURITY_AStatementDatedAheadOfTheClockIsRefused) {
     };
     // Twice the bridge's tolerance, no more: the committer's clock ahead of the bridge's, this one behind it (F4).
     dated(2 * TreeCommits::DATE_TOLERANCE_MS - 60 * 1000);
-    EXPECT_NO_THROW(TreeVerifier().verify(bridge.serve(id(9), false), TreeVerifier::Scope::Path, environment()));
+    EXPECT_NO_THROW(TreeVerifier().verify(bridge.serve(id(9), false), TreeVerifier::Scope::Path, environment(), true));
     dated(2 * TreeCommits::DATE_TOLERANCE_MS + 60 * 1000);
     EXPECT_THROW(verify(id(9), false), GroupDataIntegrityException);
     EXPECT_THROW(
-        TreeVerifier().verify(bridge.serve(id(9), false), TreeVerifier::Scope::Path, environment()),
+        TreeVerifier().verify(bridge.serve(id(9), false), TreeVerifier::Scope::Path, environment(), true),
         GroupDataIntegrityException
     ) << "nor on first contact";
-    EXPECT_THROW(TreeVerifier().verifyListed(bridge.serve(id(9), false), environment()), GroupDataIntegrityException);
+    EXPECT_THROW(TreeVerifier().verifyListed(bridge.serve(id(9), false), environment(), true), GroupDataIntegrityException);
 }
 
 TEST_F(TreeVerification, SECURITY_APinMovedOntoAnotherBranchMeanwhileIsNotOverwritten) {
@@ -1206,7 +1207,7 @@ TEST_F(TreeVerification, SECURITY_APinMovedOntoAnotherBranchMeanwhileIsNotOverwr
         }
         return inner(fromSeq, toSeq);
     };
-    EXPECT_THROW(verifier.verify(bridge.serve(id(9), false), TreeVerifier::Scope::Path, env), EndpointGroupException);
+    EXPECT_THROW(verifier.verify(bridge.serve(id(9), false), TreeVerifier::Scope::Path, env, true), EndpointGroupException);
     EXPECT_EQ(verifier.pinnedSeq(GROUP_ID), 2u);
 }
 
@@ -1231,7 +1232,7 @@ TEST_F(TreeVerification, SECURITY_AnotherStatementAtThePinnedSeqIsAFork) {
     resigned.date += 1;
     TreeCommits::sign(resigned, member(resigned.committer).priv);
     bridge.commits.back() = TreeCommits::toWire(resigned);
-    EXPECT_NO_THROW(TreeVerifier().verify(bridge.serve(id(9), false), TreeVerifier::Scope::Path, environment()));
+    EXPECT_NO_THROW(TreeVerifier().verify(bridge.serve(id(9), false), TreeVerifier::Scope::Path, environment(), true));
     EXPECT_THROW(verify(id(9), false), GroupHistoryForkException);
 }
 
@@ -1245,7 +1246,7 @@ TEST_F(TreeVerification, SECURITY_AListedStatementAtThePinnedSeqOtherThanThePinn
     resigned.date += 1;
     TreeCommits::sign(resigned, member(resigned.committer).priv);
     listed.treeCommit = TreeCommits::toWire(resigned);
-    EXPECT_THROW(verifierOf(id(9)).verifyListed(listed, environment()), GroupHistoryForkException);
+    EXPECT_THROW(verifierOf(id(9)).verifyListed(listed, environment(), true), GroupHistoryForkException);
 }
 
 TEST_F(TreeVerification, SECURITY_EpochOpenersComeOnlyOffTheChainThatEndsAtThePin) {
@@ -1255,7 +1256,7 @@ TEST_F(TreeVerification, SECURITY_EpochOpenersComeOnlyOffTheChainThatEndsAtThePi
     selfUpdate(id(9));
     TreeVerifier own;
     EXPECT_THROW(own.epochOpeners(GROUP_ID, "ctx", environment()), GroupDataIntegrityException) << "nothing pinned";
-    own.verify(bridge.serve(id(9), false), TreeVerifier::Scope::Path, environment());
+    own.verify(bridge.serve(id(9), false), TreeVerifier::Scope::Path, environment(), true);
     const auto openers = own.epochOpeners(GROUP_ID, "ctx", environment());
     ASSERT_EQ(openers.size(), 2u);
     EXPECT_EQ(openers.at(1).seq, 1u);
@@ -1311,11 +1312,11 @@ TEST_F(TreeVerification, EpochOpenersFetchOnlyTheStatementsSinceTheLastAnswer) {
         return bridge.commitsBetween(fromSeq, toSeq);
     };
     TreeVerifier own;
-    own.verify(bridge.serve(id(9), false), TreeVerifier::Scope::Path, environment());
+    own.verify(bridge.serve(id(9), false), TreeVerifier::Scope::Path, environment(), true);
     own.epochOpeners(GROUP_ID, "ctx", env);
     own.epochOpeners(GROUP_ID, "ctx", env);
     remove(id(9), {id(6)});
-    own.verify(bridge.serve(id(9), false), TreeVerifier::Scope::Path, environment());
+    own.verify(bridge.serve(id(9), false), TreeVerifier::Scope::Path, environment(), true);
     const auto openers = own.epochOpeners(GROUP_ID, "ctx", env);
     // The first read replayed the chain from genesis for the creator (not counted here): only {2, 3} is new.
     EXPECT_EQ(fetched, (std::vector<std::pair<std::uint64_t, std::uint64_t>>{{2, 3}}));
@@ -1334,14 +1335,14 @@ TEST_F(TreeVerification, AsksTheUserVerifierOncePerStatementForTheKeyAndDateItWa
         return std::vector<bool>(requests.size(), true);
     };
     TreeVerifier own;
-    own.verify(bridge.serve(id(9), false), TreeVerifier::Scope::Path, env);
+    own.verify(bridge.serve(id(9), false), TreeVerifier::Scope::Path, env, true);
     ASSERT_EQ(asked.size(), 1u) << "one statement at its date (a first contact asks nothing for now)";
     EXPECT_EQ(asked[0].senderId, id(0));
     EXPECT_EQ(asked[0].senderPubKey, member(id(0)).pub);
     EXPECT_EQ(asked[0].date, 1760000000000);
     remove(id(35), {id(5)});
     asked.clear();
-    own.verify(bridge.serve(id(9), false), TreeVerifier::Scope::Path, env);
+    own.verify(bridge.serve(id(9), false), TreeVerifier::Scope::Path, env, true);
     ASSERT_EQ(asked.size(), 2u) << "one statement moving the pin: at its date, and now";
     EXPECT_EQ(asked[0].senderId, id(35));
     EXPECT_EQ(asked[0].date, 1760000000000);
@@ -1352,7 +1353,7 @@ TEST_F(TreeVerification, AsksTheUserVerifierOncePerStatementForTheKeyAndDateItWa
         return std::vector<bool>{};
     };
     EXPECT_THROW(
-        TreeVerifier().verify(bridge.serve(id(9), false), TreeVerifier::Scope::Path, env), GroupDataIntegrityException
+        TreeVerifier().verify(bridge.serve(id(9), false), TreeVerifier::Scope::Path, env, true), GroupDataIntegrityException
     ) << "an answer that does not cover every request";
 }
 
@@ -1373,15 +1374,15 @@ TEST_F(TreeVerification, SECURITY_AKeyRevokedNowCannotMoveThePin) {
         }
         return verified;
     };
-    EXPECT_NO_THROW(verifierOf(id(9)).verify(bridge.serve(id(9), false), TreeVerifier::Scope::Path, env))
+    EXPECT_NO_THROW(verifierOf(id(9)).verify(bridge.serve(id(9), false), TreeVerifier::Scope::Path, env, true))
         << "an already pinned statement needs no answer for now";
     forge(id(9), [](TreeGroupState&) {}); // dated 1760000000000, before the revocation
     const server::GroupInfo served = bridge.serve(id(9), false);
-    EXPECT_THROW(verifierOf(id(9)).verify(served, TreeVerifier::Scope::Path, env), GroupDataIntegrityException);
+    EXPECT_THROW(verifierOf(id(9)).verify(served, TreeVerifier::Scope::Path, env, true), GroupDataIntegrityException);
     // F1: a first contact takes the latest genuine statement on trust, or an honest committer who rotated their key
     // since would lock every fresh session out, and with it every commit that could move the group past it.
-    EXPECT_NO_THROW(TreeVerifier().verify(served, TreeVerifier::Scope::Path, env)) << "a first contact";
-    EXPECT_NO_THROW(TreeVerifier().verifyListed(bridge.serve(id(9), false), env)) << "a first contact";
+    EXPECT_NO_THROW(TreeVerifier().verify(served, TreeVerifier::Scope::Path, env, true)) << "a first contact";
+    EXPECT_NO_THROW(TreeVerifier().verifyListed(bridge.serve(id(9), false), env, true)) << "a first contact";
     EXPECT_NO_THROW(verify(id(9), false)) << "the same statement while the key is still the committer's";
 }
 
@@ -1392,7 +1393,7 @@ TEST_F(TreeVerification, SECURITY_AListedGroupIsTakenOnlyAsItsLatestStatementDes
     const auto refused = [&](const std::function<void(server::GroupInfo&)>& lie) {
         server::GroupInfo summary = honest;
         lie(summary);
-        return refuses([&] { TreeVerifier().verifyListed(summary, environment()); });
+        return refuses([&] { TreeVerifier().verifyListed(summary, environment(), true); });
     };
     EXPECT_FALSE(refused([](server::GroupInfo&) {}));
     EXPECT_TRUE(refused([](server::GroupInfo& s) { s.treeCommit.reset(); }));
@@ -1423,7 +1424,7 @@ TEST_F(TreeVerification, SECURITY_AListedGroupContinuesThePinOfAClientThatVerifi
     remove(id(35), {id(5)}); // seq 2: id(5) is out, but its key stays vouched
     verify(id(9), false);
     const server::GroupInfo honest = bridge.serve(id(9), false);
-    EXPECT_NO_THROW(verifierOf(id(9)).verifyListed(honest, environment()));
+    EXPECT_NO_THROW(verifierOf(id(9)).verifyListed(honest, environment(), true));
     // The removed member signs itself back in, with its own grant key, at the pinned seq and past it.
     for (const std::int64_t bump : {0, 1}) {
         server::GroupInfo summary = honest;
@@ -1439,8 +1440,8 @@ TEST_F(TreeVerification, SECURITY_AListedGroupContinuesThePinOfAClientThatVerifi
         TreeCommits::sign(statement, member(id(5)).priv);
         summary.treeCommit = TreeCommits::toWire(statement);
         // A first contact replays the chain from genesis for the creator, which this statement does not extend.
-        EXPECT_THROW(TreeVerifier().verifyListed(summary, environment()), GroupDataIntegrityException);
-        EXPECT_THROW(verifierOf(id(9)).verifyListed(summary, environment()), EndpointGroupException) << bump;
+        EXPECT_THROW(TreeVerifier().verifyListed(summary, environment(), true), GroupDataIntegrityException);
+        EXPECT_THROW(verifierOf(id(9)).verifyListed(summary, environment(), true), EndpointGroupException) << bump;
     }
 }
 
@@ -1449,15 +1450,15 @@ TEST_F(TreeVerification, SECURITY_AnOwnCommitIsPinnedSoTheStateItReplacedIsRefus
     // in it genuine. Without the commit pinned that state equals the pin and passes, leaver and all.
     create(40, 0);
     TreeVerifier own;
-    own.verify(bridge.serve(id(1), false), TreeVerifier::Scope::Path, environment());
+    own.verify(bridge.serve(id(1), false), TreeVerifier::Scope::Path, environment(), true);
     const server::GroupInfo beforeRemoval = bridge.serve(id(1), false);
     remove(id(1), {id(5)});
     own.pinCommitted(GROUP_ID, "ctx", TreeCommits::fromWire(bridge.commits.back()), members());
     EXPECT_EQ(own.pinnedKeyVersion(GROUP_ID), bridge.state.epoch);
-    EXPECT_THROW(own.verify(beforeRemoval, TreeVerifier::Scope::Path, environment()), GroupHistoryForkException);
-    EXPECT_NO_THROW(own.verify(bridge.serve(id(1), false), TreeVerifier::Scope::Path, environment()))
+    EXPECT_THROW(own.verify(beforeRemoval, TreeVerifier::Scope::Path, environment(), true), GroupHistoryForkException);
+    EXPECT_NO_THROW(own.verify(bridge.serve(id(1), false), TreeVerifier::Scope::Path, environment(), true))
         << "the committed state itself reads back";
-    EXPECT_NO_THROW(own.verify(bridge.serve(id(1), true), TreeVerifier::Scope::Plan, environment()));
+    EXPECT_NO_THROW(own.verify(bridge.serve(id(1), true), TreeVerifier::Scope::Plan, environment(), true));
 }
 
 TEST_F(TreeVerification, SECURITY_AListedGroupIsPinnedOnFirstUse) {
@@ -1467,13 +1468,13 @@ TEST_F(TreeVerification, SECURITY_AListedGroupIsPinnedOnFirstUse) {
     const server::GroupInfo beforeRemoval = bridge.serve(id(9), false);
     remove(id(35), {id(5)});
     TreeVerifier writer;
-    writer.verifyListed(bridge.serve(id(9), false), environment());
+    writer.verifyListed(bridge.serve(id(9), false), environment(), true);
     EXPECT_EQ(writer.pinnedSeq(GROUP_ID), 2u);
     EXPECT_EQ(writer.pinnedKeyVersion(GROUP_ID), bridge.state.epoch);
-    EXPECT_NO_THROW(writer.verifyListed(beforeRemoval, environment()));
+    EXPECT_NO_THROW(writer.verifyListed(beforeRemoval, environment(), true));
     EXPECT_EQ(writer.pinnedSeq(GROUP_ID), 2u) << "the older listing does not move the pin back";
     selfUpdate(id(9));
-    EXPECT_NO_THROW(writer.verifyListed(bridge.serve(id(9), false), environment()));
+    EXPECT_NO_THROW(writer.verifyListed(bridge.serve(id(9), false), environment(), true));
     EXPECT_EQ(writer.pinnedSeq(GROUP_ID), 3u);
 }
 
@@ -1484,7 +1485,7 @@ TEST_F(TreeVerification, SECURITY_AListingsGrantKeyIsTakenOnlyAtThePinnedState) 
     TreeVerifier writer;
     const server::GroupInfo first = bridge.serve(id(9), false);
     EXPECT_FALSE(writer.pinnedAt(GROUP_ID, "ctx", first.keyVersion, first.groupPubKey)) << "nothing verified yet";
-    writer.verifyListed(first, environment());
+    writer.verifyListed(first, environment(), true);
     EXPECT_TRUE(writer.pinnedAt(GROUP_ID, "ctx", first.keyVersion, first.groupPubKey));
     EXPECT_FALSE(writer.pinnedAt(GROUP_ID, "ctx-2", first.keyVersion, first.groupPubKey)) << "listed in another context";
     EXPECT_FALSE(writer.pinnedAt(GROUP_ID, "ctx", first.keyVersion + 1, first.groupPubKey));
@@ -1493,7 +1494,7 @@ TEST_F(TreeVerification, SECURITY_AListingsGrantKeyIsTakenOnlyAtThePinnedState) 
     remove(id(35), {id(5)});
     const server::GroupInfo second = bridge.serve(id(9), false);
     EXPECT_FALSE(writer.pinnedAt(GROUP_ID, "ctx", second.keyVersion, second.groupPubKey)) << "a new epoch is read first";
-    writer.verifyListed(second, environment());
+    writer.verifyListed(second, environment(), true);
     EXPECT_TRUE(writer.pinnedAt(GROUP_ID, "ctx", second.keyVersion, second.groupPubKey));
     EXPECT_FALSE(writer.pinnedAt(GROUP_ID, "ctx", first.keyVersion, first.groupPubKey))
         << "nor the epoch before the removal";
@@ -1508,7 +1509,7 @@ TEST_F(TreeVerification, SECURITY_ACallersGrantKeyBehindThePinIsNotTaken) {
     EXPECT_TRUE(writer.agreesWithPin(GROUP_ID, "ctx", first.keyVersion, first.groupPubKey)) << "no pin, no verdict";
     remove(id(35), {id(5)});
     const server::GroupInfo second = bridge.serve(id(9), false);
-    writer.verifyListed(second, environment());
+    writer.verifyListed(second, environment(), true);
     EXPECT_FALSE(writer.agreesWithPin(GROUP_ID, "ctx", first.keyVersion, first.groupPubKey));
     EXPECT_TRUE(writer.agreesWithPin(GROUP_ID, "ctx", second.keyVersion, second.groupPubKey));
 }
@@ -1532,12 +1533,12 @@ TEST_F(TreeVerification, AListingIsPutToTheUserVerifierInOneCall) {
         return vouch(requests);
     };
     TreeVerifier writer;
-    writer.verifyListed(first, environment());
+    writer.verifyListed(first, environment(), true);
     writer.preverifyListed({first, forged, second}, env);
     EXPECT_EQ(calls, (std::vector<std::size_t>{4})) << "one call for the whole listing: two dates, two keys now";
-    EXPECT_NO_THROW(writer.verifyListed(second, env));
+    EXPECT_NO_THROW(writer.verifyListed(second, env, true));
     EXPECT_EQ(calls.size(), 1u) << "verifyListed found its statement checked";
-    EXPECT_THROW(writer.verifyListed(forged, env), GroupDataIntegrityException) << "a failure stays verifyListed's";
+    EXPECT_THROW(writer.verifyListed(forged, env, true), GroupDataIntegrityException) << "a failure stays verifyListed's";
 }
 
 TEST_F(TreeVerification, SECURITY_RefusesARecordOffThePathView) {
@@ -1558,8 +1559,8 @@ TEST_F(TreeVerification, SECURITY_RefusesARecordOffThePathView) {
     nodes.push_back(server::GroupTreeNode{.nodeIndex = offPath.value(), .generation = 0xFFFFFFFF});
     info.treeNodes = nodes;
     TreeVerifier own;
-    EXPECT_THROW(own.verify(info, TreeVerifier::Scope::Path, environment()), GroupDataIntegrityException);
-    EXPECT_NO_THROW(own.verify(bridge.serve(id(9), true), TreeVerifier::Scope::Plan, environment()));
+    EXPECT_THROW(own.verify(info, TreeVerifier::Scope::Path, environment(), true), GroupDataIntegrityException);
+    EXPECT_NO_THROW(own.verify(bridge.serve(id(9), true), TreeVerifier::Scope::Plan, environment(), true));
 }
 
 TEST_F(TreeVerification, SECURITY_EpochOpenersReplayTheRosterFromGenesis) {
@@ -1733,31 +1734,31 @@ TEST_F(TreeVerification, SECURITY_RolesAndRulesAreTheBridgesWord) {
     served.managers.push_back(served.users.back());
     served.users.pop_back();
     served.policy = OPEN_POLICY;
-    EXPECT_NO_THROW(verifierOf(id(9)).verify(served, TreeVerifier::Scope::Path, environment()));
-    EXPECT_NO_THROW(TreeVerifier().verify(served, TreeVerifier::Scope::Path, environment()));
-    EXPECT_NO_THROW(TreeVerifier().verifyListed(served, environment()));
+    EXPECT_NO_THROW(verifierOf(id(9)).verify(served, TreeVerifier::Scope::Path, environment(), true));
+    EXPECT_NO_THROW(TreeVerifier().verify(served, TreeVerifier::Scope::Path, environment(), true));
+    EXPECT_NO_THROW(TreeVerifier().verifyListed(served, environment(), true));
     // Who is a member is still signed: one more, in either role, is refused.
     served.managers.push_back("mallory");
-    EXPECT_TRUE(refuses([&] { TreeVerifier().verify(served, TreeVerifier::Scope::Path, environment()); }));
-    EXPECT_TRUE(refuses([&] { TreeVerifier().verifyListed(served, environment()); }));
+    EXPECT_TRUE(refuses([&] { TreeVerifier().verify(served, TreeVerifier::Scope::Path, environment(), true); }));
+    EXPECT_TRUE(refuses([&] { TreeVerifier().verifyListed(served, environment(), true); }));
 }
 
 TEST_F(TreeVerification, SECURITY_TheServedCreatorIsTheGenesisCommitter) {
     create(40, 0);
     remove(id(35), {id(5)});
     server::GroupInfo served = bridge.serve(id(9), false);
-    EXPECT_NO_THROW(TreeVerifier().verify(served, TreeVerifier::Scope::Path, environment()));
+    EXPECT_NO_THROW(TreeVerifier().verify(served, TreeVerifier::Scope::Path, environment(), true));
     EXPECT_NO_THROW(verify(id(9), false));
     served.creator = id(9);
-    EXPECT_TRUE(refuses([&] { TreeVerifier().verify(served, TreeVerifier::Scope::Path, environment()); }))
+    EXPECT_TRUE(refuses([&] { TreeVerifier().verify(served, TreeVerifier::Scope::Path, environment(), true); }))
         << "a first contact";
-    EXPECT_TRUE(refuses([&] { TreeVerifier().verifyListed(served, environment()); })) << "a listing";
-    EXPECT_TRUE(refuses([&] { verifierOf(id(9)).verify(served, TreeVerifier::Scope::Path, environment()); }))
+    EXPECT_TRUE(refuses([&] { TreeVerifier().verifyListed(served, environment(), true); })) << "a listing";
+    EXPECT_TRUE(refuses([&] { verifierOf(id(9)).verify(served, TreeVerifier::Scope::Path, environment(), true); }))
         << "a pinned client";
     // The pin keeps it, and a replay from genesis holds a pin to it.
     TreeVerifier own;
     own.pinCommitted(GROUP_ID, "ctx", TreeCommits::fromWire(bridge.commits.back()), members());
-    EXPECT_NO_THROW(own.verify(bridge.serve(id(9), false), TreeVerifier::Scope::Path, environment()));
+    EXPECT_NO_THROW(own.verify(bridge.serve(id(9), false), TreeVerifier::Scope::Path, environment(), true));
     TreeVerifier::PinSet pins;
     pins.tree = verifierOf(id(9)).exportPins(true);
     pins.tree.at(GROUP_ID).creator = id(9);
@@ -1780,9 +1781,9 @@ TEST_F(TreeVerification, SECURITY_AForeignGenesisUnderTheSameIdNamesNoCreator) {
     bridge.commits.front() = TreeCommits::toWire(foreign);
     server::GroupInfo served = honest;
     served.creator = id(9);
-    EXPECT_TRUE(refuses([&] { TreeVerifier().verify(served, TreeVerifier::Scope::Path, environment()); }));
-    EXPECT_TRUE(refuses([&] { TreeVerifier().verifyListed(served, environment()); }));
-    EXPECT_TRUE(refuses([&] { TreeVerifier().verify(honest, TreeVerifier::Scope::Path, environment()); }))
+    EXPECT_TRUE(refuses([&] { TreeVerifier().verify(served, TreeVerifier::Scope::Path, environment(), true); }));
+    EXPECT_TRUE(refuses([&] { TreeVerifier().verifyListed(served, environment(), true); }));
+    EXPECT_TRUE(refuses([&] { TreeVerifier().verify(honest, TreeVerifier::Scope::Path, environment(), true); }))
         << "the honest creator is not taken off a chain that does not verify either";
 }
 
@@ -1914,8 +1915,8 @@ TEST_F(TreeVerification, SECURITY_AnImportedPinRefusesAStateRolledBackBelowIt) {
     EXPECT_EQ(next->pinnedSeq(GROUP_ID), 2u);
     bridge = before;
     const server::GroupInfo rolledBack = bridge.serve(id(9), false);
-    EXPECT_THROW(next->verify(rolledBack, TreeVerifier::Scope::Path, environment()), GroupHistoryForkException);
-    EXPECT_NO_THROW(TreeVerifier().verify(rolledBack, TreeVerifier::Scope::Path, environment()))
+    EXPECT_THROW(next->verify(rolledBack, TreeVerifier::Scope::Path, environment(), true), GroupHistoryForkException);
+    EXPECT_NO_THROW(TreeVerifier().verify(rolledBack, TreeVerifier::Scope::Path, environment(), true))
         << "a session without the import takes it";
 }
 
@@ -1929,7 +1930,7 @@ TEST_F(TreeVerification, SECURITY_AnImportedPinRefusesAnotherStatementAtItsSeq) 
     bridge = before;
     forge(id(2), [](TreeGroupState&) {});
     EXPECT_THROW(
-        next->verify(bridge.serve(id(9), false), TreeVerifier::Scope::Path, environment()), GroupHistoryForkException
+        next->verify(bridge.serve(id(9), false), TreeVerifier::Scope::Path, environment(), true), GroupHistoryForkException
     );
 }
 
@@ -1941,13 +1942,13 @@ TEST_F(TreeVerification, SECURITY_AnImportedPinIsExtendedOnlyByAChainOfMembers) 
     const std::string mallory = newMember().userId;
     forge(mallory, [&](TreeGroupState& state) { state.leafAssignment[5] = mallory; }, {.added = {mallory}, .rosterBump = 1});
     EXPECT_THROW(
-        imported(id(9))->verify(bridge.serve(id(9), false), TreeVerifier::Scope::Path, environment()),
+        imported(id(9))->verify(bridge.serve(id(9), false), TreeVerifier::Scope::Path, environment(), true),
         GroupDataIntegrityException
     );
     bridge = pinned;
     forge(id(5 + 30), [](TreeGroupState&) {}, {.removed = {}}); // seat 35, a removed member's remover: a member
     const auto next = imported(id(9));
-    EXPECT_NO_THROW(next->verify(bridge.serve(id(9), false), TreeVerifier::Scope::Path, environment()));
+    EXPECT_NO_THROW(next->verify(bridge.serve(id(9), false), TreeVerifier::Scope::Path, environment(), true));
     EXPECT_EQ(next->pinnedSeq(GROUP_ID), bridge.commits.size()) << "an honest move moves it";
 }
 
@@ -1959,7 +1960,7 @@ TEST_F(TreeVerification, SECURITY_ARosterlessPinIsReplayedFromGenesisBeforeItIsE
     selfUpdate(id(1));
     // Compact: the roster to continue from is replayed from genesis, ending at the pinned statement.
     const auto next = imported(id(9), true);
-    EXPECT_NO_THROW(next->verify(bridge.serve(id(9), false), TreeVerifier::Scope::Path, environment()));
+    EXPECT_NO_THROW(next->verify(bridge.serve(id(9), false), TreeVerifier::Scope::Path, environment(), true));
     EXPECT_EQ(next->pinnedSeq(GROUP_ID), 3u);
 
     // The genesis roster, served unsigned beside the chain, swapped: seq 1's rosterHash refuses it.
@@ -1968,7 +1969,7 @@ TEST_F(TreeVerification, SECURITY_ARosterlessPinIsReplayedFromGenesisBeforeItIsE
     lying.genesis.erase(std::find(lying.genesis.begin(), lying.genesis.end(), id(5)));
     std::swap(bridge, lying);
     EXPECT_THROW(
-        swapped->verify(bridge.serve(id(9), false), TreeVerifier::Scope::Path, environment()), GroupDataIntegrityException
+        swapped->verify(bridge.serve(id(9), false), TreeVerifier::Scope::Path, environment(), true), GroupDataIntegrityException
     );
     std::swap(bridge, lying);
 
@@ -1982,7 +1983,7 @@ TEST_F(TreeVerification, SECURITY_ARosterlessPinIsReplayedFromGenesisBeforeItIsE
     TreeVerifier offChain;
     offChain.mergeStored(PinBlob::decode(PinBlob::encode(pins)).value().tree);
     EXPECT_THROW(
-        offChain.verify(bridge.serve(id(9), false), TreeVerifier::Scope::Path, environment()), GroupDataIntegrityException
+        offChain.verify(bridge.serve(id(9), false), TreeVerifier::Scope::Path, environment(), true), GroupDataIntegrityException
     );
     (void)pinned;
 }
@@ -2005,7 +2006,7 @@ TEST_F(TreeVerification, SECURITY_ALoadedPinMovesOnlyUnderTheNowQuestion) {
         return verified;
     };
     forge(id(9), [](TreeGroupState&) {});
-    EXPECT_THROW(next->verify(bridge.serve(id(9), false), TreeVerifier::Scope::Path, env), GroupDataIntegrityException);
+    EXPECT_THROW(next->verify(bridge.serve(id(9), false), TreeVerifier::Scope::Path, env, true), GroupDataIntegrityException);
 }
 
 TEST_F(TreeVerification, SECURITY_AHigherStoredRecordIsTakenAndReadsContinueFromIt) {
@@ -2019,13 +2020,13 @@ TEST_F(TreeVerification, SECURITY_AHigherStoredRecordIsTakenAndReadsContinueFrom
     selfUpdate(id(3));
     selfUpdate(id(4));
     TreeVerifier sibling;
-    sibling.verify(bridge.serve(id(9), false), TreeVerifier::Scope::Path, environment()); // seq 5
+    sibling.verify(bridge.serve(id(9), false), TreeVerifier::Scope::Path, environment(), true); // seq 5
     const server::GroupInfo served = bridge.serve(id(9), false);
     mine.mergeStored(storedWith(sibling.exportPins(true).at(GROUP_ID)).tree);
     EXPECT_EQ(mine.pinnedSeq(GROUP_ID), 5u);
     EXPECT_TRUE(mine.pinnedAt(GROUP_ID, "ctx", served.keyVersion, served.groupPubKey));
     selfUpdate(id(5));
-    EXPECT_NO_THROW(mine.verify(bridge.serve(id(9), false), TreeVerifier::Scope::Path, environment()));
+    EXPECT_NO_THROW(mine.verify(bridge.serve(id(9), false), TreeVerifier::Scope::Path, environment(), true));
     EXPECT_EQ(mine.pinnedSeq(GROUP_ID), 6u);
 }
 
@@ -2042,7 +2043,7 @@ TEST_F(TreeVerification, SECURITY_ARecordOfAnotherBranchMakesReadsFailNotPass) {
     mine.mergeStored(storedWith(branch).tree);
     EXPECT_EQ(mine.pinnedSeq(GROUP_ID), 8u);
     selfUpdate(id(2));
-    EXPECT_THROW(mine.verify(bridge.serve(id(9), false), TreeVerifier::Scope::Path, environment()), GroupHistoryForkException);
+    EXPECT_THROW(mine.verify(bridge.serve(id(9), false), TreeVerifier::Scope::Path, environment(), true), GroupHistoryForkException);
 }
 
 TEST_F(TreeVerification, AnImportedPinIsNeverLowered) {

@@ -71,7 +71,7 @@ public:
 
     // `checkCreator`: as for `verifyListed`. Only for a read that returns the creator (getGroup); a key read or a
     // commit plan skips it and pins no creator, which a later check fills in.
-    void verify(const server::GroupInfo& group, Scope scope, const Environment& environment, bool checkCreator = true);
+    void verify(const server::GroupInfo& group, Scope scope, const Environment& environment, bool checkCreator);
 
     // Every statement of a pinned group, seq 1 to the pin, replayed from genesis as `followChain` checks them.
     // Throws GroupDataIntegrityException for a group this verifier holds no pin of: read it first.
@@ -86,7 +86,7 @@ public:
     // `checkCreator`: the served creator is held to the genesis committer (`assertCreator`, a chain replay on first
     // contact). Only for a read that returns the creator; without it, a pin it stores gets no creator, which a later
     // check fills in.
-    void verifyListed(const server::GroupInfo& summary, const Environment& environment, bool checkCreator = true);
+    void verifyListed(const server::GroupInfo& summary, const Environment& environment, bool checkCreator);
 
     // The latest statements of several `groupGet` answers, put to the UserVerifier in one call, so that
     // `verifyListed` on each finds its statement checked already. Refuses nothing itself.

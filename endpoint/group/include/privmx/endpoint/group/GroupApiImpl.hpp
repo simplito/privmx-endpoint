@@ -262,8 +262,7 @@ public:
     void setSpaceRoles(const std::string& spaceId, const std::vector<SpaceRoleChange>& changes);
     void updateSpaceRules(const std::string& spaceId, const SpaceRulesUpdate& rules);
     // The rules as sent: each value checked, so a mistake is the caller's, never the Bridge's.
-    static server::SpaceRules spaceRulesToWire(const SpaceRules& rules);
-    // The set fields only, each checked as by spaceRulesToWire. Throws InvalidParamsException when none is set.
+    // The set fields only, each value checked. Throws InvalidParamsException when none is set.
     static server::SpaceRulesUpdate spaceRulesUpdateToWire(const SpaceRulesUpdate& rules);
     void updateSpacePublicMeta(const std::string& spaceId, const core::Buffer& meta, int64_t version);
     void updateSpacePrivateMeta(const std::string& spaceId, const core::Buffer& meta, int64_t version);
@@ -538,8 +537,6 @@ private:
         const std::optional<keytree::SpaceLogState>& prior,
         const std::set<std::string>& managers
     );
-    // The served roles as `signSpaceStatement` takes them.
-    static std::set<std::string> spaceManagers(const server::SpaceInfo& space);
     void appendRecipients(
         keytree::SpaceStatement& statement,
         const std::vector<SpaceRecipient>& recipients,

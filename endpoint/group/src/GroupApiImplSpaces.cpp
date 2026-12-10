@@ -516,10 +516,6 @@ std::optional<std::string> GroupApiImpl::refusedRefresh(
     return std::nullopt;
 }
 
-std::set<std::string> GroupApiImpl::spaceManagers(const group::server::SpaceInfo& space) {
-    return managersIn(servedRoles(space));
-}
-
 // A statement by the caller, in whichever standing they have: as a recipient themselves, or through a recipient
 // group they are in. A manager's standing first, when the caller has one (by the Bridge's roles). Whether the role
 // allows the change is the Bridge's to check.
@@ -1175,7 +1171,18 @@ std::string GroupApiImpl::createSpace(
     model.contextId = contextId;
     model.resourceId = resourceId;
     if (rules.has_value()) {
-        model.rules = spaceRulesToWire(rules.value());
+        model.rules = spaceRulesUpdateToWire(
+            SpaceRulesUpdate{
+                .addGroupRecipients = rules->addGroupRecipients,
+                .addUserRecipients = rules->addUserRecipients,
+                .removeRecipients = rules->removeRecipients,
+                .changeRoles = rules->changeRoles,
+                .changeRules = rules->changeRules,
+                .rotateKey = rules->rotateKey,
+                .editPublicMeta = rules->editPublicMeta,
+                .editPrivateMeta = rules->editPrivateMeta,
+            }
+        );
     }
     model.keyId = privmx::utils::Hex::from(privmx::crypto::Crypto::randomBytes(16));
     const std::vector<SpaceTarget> targets = spaceTargets(contextId, groupIds, users);
@@ -1327,31 +1334,6 @@ group::server::SpaceRulesUpdate GroupApiImpl::spaceRulesUpdateToWire(const Space
     return wire;
 }
 
-group::server::SpaceRules GroupApiImpl::spaceRulesToWire(const SpaceRules& rules) {
-    const auto checked = spaceRulesUpdateToWire(
-        SpaceRulesUpdate{
-            .addGroupRecipients = rules.addGroupRecipients,
-            .addUserRecipients = rules.addUserRecipients,
-            .removeRecipients = rules.removeRecipients,
-            .changeRoles = rules.changeRoles,
-            .changeRules = rules.changeRules,
-            .rotateKey = rules.rotateKey,
-            .editPublicMeta = rules.editPublicMeta,
-            .editPrivateMeta = rules.editPrivateMeta,
-        }
-    );
-    return group::server::SpaceRules{
-        .addGroupRecipients = checked.addGroupRecipients.value(),
-        .addUserRecipients = checked.addUserRecipients.value(),
-        .removeRecipients = checked.removeRecipients.value(),
-        .changeRoles = checked.changeRoles.value(),
-        .changeRules = checked.changeRules.value(),
-        .rotateKey = checked.rotateKey.value(),
-        .editPublicMeta = checked.editPublicMeta.value(),
-        .editPrivateMeta = checked.editPrivateMeta.value(),
-    };
-}
-
 // The cached read is dropped so the next one shows the change.
 void GroupApiImpl::setSpaceRoles(const std::string& spaceId, const std::vector<SpaceRoleChange>& changes) {
     if (changes.empty()) {
@@ -1470,7 +1452,7 @@ void GroupApiImpl::addSpaceRecipients(const std::string& spaceId, const std::vec
     rosterGroups.insert(rosterGroups.end(), statement.addedGroups.begin(), statement.addedGroups.end());
     rosterUsers.insert(rosterUsers.end(), statement.addedUsers.begin(), statement.addedUsers.end());
     statement.rosterHash = keytree::SpaceLog::rosterHash(rosterGroups, rosterUsers);
-    statement = signSpaceStatement(std::move(statement), prior, spaceManagers(space));
+    statement = signSpaceStatement(std::move(statement), prior, managersIn(servedRoles(space)));
     const keytree::SpaceLogState added = keytree::SpaceLog::apply(prior, statement);
     model.statement = keytree::SpaceLog::toWire(statement);
     _serverApi.spaceAddRecipients(model);
@@ -1531,7 +1513,7 @@ std::int64_t GroupApiImpl::replaceSpaceKey(
             users.push_back(core::UserWithPubKey{.userId = user.userId, .pubKey = user.pubKey});
         }
     }
-    const std::set<std::string> managers = spaceManagers(space);
+    const std::set<std::string> managers = managersIn(servedRoles(space));
     const std::int64_t next = space.keyVersion + 1;
     const std::string spaceKey = privmx::crypto::Crypto::randomBytes(32);
     const std::vector<SpaceTarget> targets = spaceTargets(space.contextId, groupIds, users);

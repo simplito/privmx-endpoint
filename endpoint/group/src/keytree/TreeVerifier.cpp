@@ -291,10 +291,12 @@ void TreeVerifier::followChain(
         if (head.seq == 0) {
             // The genesis members, unsigned beside the chain: seq 1's `rosterHash` binds them (`extend`). Served in
             // their roles, which are not signed.
-            std::vector<std::string> genesis = answer.genesisUsers.value_or(std::vector<std::string>());
-            const auto managers = answer.genesisManagers.value_or(std::vector<std::string>());
-            genesis.insert(genesis.end(), managers.begin(), managers.end());
-            head.roster = Roster{.members = asSet(genesis)};
+            head.roster = Roster{};
+            for (const auto* list : {&answer.genesisUsers, &answer.genesisManagers}) {
+                if (list->has_value()) {
+                    head.roster.members.insert(list->value().begin(), list->value().end());
+                }
+            }
         }
         for (const CommitStatement& statement : page) {
             // Each one extends the one before it: the bridge cannot fork or splice the chain.
@@ -753,8 +755,7 @@ void TreeVerifier::verifyListed(const server::GroupInfo& summary, const Environm
         }
         if (pin.seq != 0) {
             if (latest.seq < pin.seq) {
-                creator();
-                return; // `pinnedSeq` tells the caller
+                return; // `pinnedSeq` tells the caller, who takes nothing from it, the creator included
             }
             if (latest.seq == pin.seq) {
                 if (TreeCommits::digest(latest) != pin.digest) {
@@ -919,8 +920,14 @@ TreeVerifier::Openers TreeVerifier::openersAt(
     if (pinned != _pins.end() && !pinned->second.creator.empty() && pinned->second.creator != known.head.creator) {
         throw GroupDataIntegrityException("the pinned creator is not the committer of the group's genesis");
     }
+    // Kept only for a chain that ends at the pin or past it (a latest the caller verified to extend it): one ending
+    // below the pin may be a fork, and the next replay would start from it.
+    const bool onPinnedChain = pinned == _pins.end() ||
+        pinned->second.seq == 0 ||
+        pinSeq > pinned->second.seq ||
+        (pinSeq == pinned->second.seq && pinDigest == pinned->second.digest);
     const auto stored = _openers.get(groupId);
-    if (stored.isNull() || stored->head.seq < known.head.seq) {
+    if (onPinnedChain && (stored.isNull() || stored->head.seq < known.head.seq)) {
         _openers.add(groupId, known);
     }
     return known;

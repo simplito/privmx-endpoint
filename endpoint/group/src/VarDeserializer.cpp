@@ -7,8 +7,11 @@
 
 #include <privmx/endpoint/core/CoreException.hpp>
 
+#include "privmx/endpoint/group/keytree/TreeCommits.hpp"
+
 using namespace privmx::endpoint;
 using namespace privmx::endpoint::core;
+namespace keytree = privmx::endpoint::group::keytree;
 
 namespace {
 
@@ -56,11 +59,7 @@ group::GroupRulesUpdate VarDeserializer::deserialize<group::GroupRulesUpdate>(
 ) {
     core::TypeValidator::validateObject(val, name);
     Poco::JSON::Object::Ptr obj = val.extract<Poco::JSON::Object::Ptr>();
-    requireOnlyRules(
-        obj, name,
-        {"addMembers", "removeMembers", "replaceMemberKeys", "changeRoles", "changeRules", "changeVisibility",
-         "editPublicMeta", "editPrivateMeta"}
-    );
+    requireOnlyRules(obj, name, {keytree::TreeCommits::ruleFields().begin(), keytree::TreeCommits::ruleFields().end()});
     return {
         .addMembers = deserializeOptional<std::string>(obj->get("addMembers"), name + ".addMembers"),
         .removeMembers = deserializeOptional<std::string>(obj->get("removeMembers"), name + ".removeMembers"),

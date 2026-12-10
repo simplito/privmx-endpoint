@@ -188,8 +188,12 @@ private:
         const std::string& self
     );
 
-    // `carry` into the session, so a lost reply still leaves it for `retryPendingCarry`.
-    void registerCarry(const std::string& groupId, const std::optional<PendingCarry>& carry) const;
+    // `send` with `carry` registered in the session first, dropped again on the Bridge's refusal.
+    void sendWithCarry(
+        const std::string& groupId,
+        const std::optional<PendingCarry>& carry,
+        const std::function<void()>& send
+    ) const;
 
     // An unseated read is refused here, at the point of the plan where the climb would be: a group without a key
     // tree, one with a tree this client does not support, or a caller without a seat.

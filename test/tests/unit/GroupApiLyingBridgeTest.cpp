@@ -283,7 +283,14 @@ struct Bridge {
             space.info.privateMetaVersion = 1;
             space.info.keysPrunedBelow = 0;
             space.keys = model.keys;
-            space.info.rules = model.rules;
+            if (model.rules.has_value()) {
+                const auto& r = model.rules.value();
+                space.info.rules = server::SpaceRules{
+                    r.addGroupRecipients.value(), r.addUserRecipients.value(), r.removeRecipients.value(),
+                    r.changeRoles.value(), r.changeRules.value(), r.rotateKey.value(), r.editPublicMeta.value(),
+                    r.editPrivateMeta.value()
+                };
+            }
             applyStatement(space, model.statement, caller, model.recipients);
             return server::SpaceCreateResult{.spaceId = id}.toJSON();
         }
@@ -2299,7 +2306,7 @@ TEST_F(GroupApiLyingBridge, ANarrowingWhoseReplyIsLostIsStillCarriedByTheNextCal
     bool lose = true;
     bridge.afterPolicy = [&] {
         if (std::exchange(lose, false)) {
-            refuse();
+            throw std::runtime_error("connection dropped");
         }
     };
     EXPECT_ANY_THROW(client("alice").updateGroupRules(groupId, METADATA_TO_MANAGERS));
@@ -2338,20 +2345,26 @@ TEST_F(GroupApiLyingBridge, SECURITY_RulesOutsideTheContractAreNeverSigned) {
     EXPECT_EQ(count("alice", "context.groupUpdatePolicy"), 0u);
 }
 
-TEST_F(GroupApiLyingBridge, ARulesChangeIsNotTakenForAnotherThatNamesOtherRules) {
-    // The op key names the fields asked for: a call asking for other values never returns on the earlier one.
+TEST_F(GroupApiLyingBridge, ARefusedNarrowingLeavesNoCarry) {
+    // The Bridge refuses the change: nothing landed, so nothing is carried, now or by a later call; the next change
+    // goes out on its own.
     quiet = true;
     const std::string groupId = createGroup({"alice", "bob", "carol"});
+    client("bob").updateGroupPublicMeta(groupId, core::Buffer::from("bob's"), 1);
     int policies = 0;
     bridge.onPolicy = [&](std::unique_lock<std::mutex>&) {
         if (policies++ == 0) {
             refuse();
         }
     };
-    EXPECT_ANY_THROW(client("alice").updateGroupRules(groupId, policyWith({{"addMembers", "nobody"}})));
+    EXPECT_ANY_THROW(client("alice").updateGroupRules(groupId, METADATA_TO_MANAGERS));
+    const server::GroupMetaEntry before = bridge.rest.publicMeta;
+    client("alice").getGroup(groupId);
+    EXPECT_EQ(bridge.rest.publicMeta.author, "bob") << "nothing re-signed";
+    EXPECT_EQ(bridge.rest.publicMeta.version, before.version);
     EXPECT_NO_THROW(client("alice").updateGroupRules(groupId, policyWith({{"addMembers", "managers"}})));
-    EXPECT_EQ(policies, 2) << "sent again";
-    EXPECT_EQ(bridge.tree.rules().addMembers, "managers") << "the second call returned on the first one's rules";
+    EXPECT_EQ(policies, 2);
+    EXPECT_EQ(bridge.tree.rules().editPublicMeta, "members") << "the refused change did not land";
 }
 
 TEST_F(GroupApiLyingBridge, SECURITY_ASeatTheBridgeAllocatesOutsideTheFreeSeatsIsRefusedBeforeSigning) {
@@ -4870,6 +4883,34 @@ TEST_F(GroupApiLyingBridge, SECURITY_AMembersKeyReadDoesNotReplayTheChainButGetG
     bridge.onRead = [](const std::string&, server::GroupInfo& info) { info.creator = "bob"; };
     EXPECT_ANY_THROW(client("carol").getGroup(groupId)) << "a pin without a creator does not pass for a checked one";
     EXPECT_GT(count("carol", "context.groupGetTreeCommits"), 0u);
+}
+
+TEST_F(GroupApiLyingBridge, SECURITY_NoCreatorFromAStateBelowThePin) {
+    // carol, outside the group, pins seq 2 off a seal (no creator checked). The Bridge then serves seq 1 of a forked
+    // chain, a genuine genesis by bob: getGroupPublicKey hands out no creator from it, and the honest state reads
+    // again afterwards.
+    quiet = true;
+    const std::string groupId = createGroup({"alice", "bob"});
+    bridge.visibleToContext = true; // carol reads its public key
+    const Bridge atSeq1 = bridge;
+    selfUpdateBy("bob");
+    const Bridge honest = bridge;
+    client("carol").encryptAsOutsider(CONTEXT, groupId, message("m1"), core::Buffer::from("x"), {});
+    ASSERT_EQ(GroupApiImplTestAccess::pinnedSeq(client("carol"), groupId), 2u);
+    rollBackTo(atSeq1);
+    CommitStatement foreign = TreeCommits::fromWire(bridge.tree.commits.front());
+    foreign.committer = "bob";
+    foreign.committerSeat = seatOf(bridge.tree.state, "bob").value();
+    TreeCommits::sign(foreign, bridge.users.at("bob"));
+    bridge.tree.commits.front() = TreeCommits::toWire(foreign);
+    bridge.rest.creator = "bob";
+    try {
+        EXPECT_NE(client("carol").getGroupPublicKey(CONTEXT, groupId).creator, "bob");
+    } catch (const core::Exception&) {
+    }
+    rollBackTo(honest);
+    EXPECT_EQ(client("carol").getGroupPublicKey(CONTEXT, groupId).creator, "alice");
+    EXPECT_NO_THROW(client("alice").getGroup(groupId));
 }
 
 TEST_F(GroupApiLyingBridge, AnOutsiderWritesSignedAndCannotReadBack) {

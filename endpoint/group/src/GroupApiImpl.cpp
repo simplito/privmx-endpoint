@@ -201,9 +201,13 @@ GroupPublicKey GroupApiImpl::getGroupPublicKey(const std::string& contextId, con
     if (!creator.has_value()) {
         const server::GroupInfo group = listedFrom(_reader.readPublicKey(groupId));
         _treeVerifier.preverifyListed({group}, VerifiedGroup::treeEnvironment(_serverApi, _connection, std::string()));
-        _treeVerifier.verifyListed(group, VerifiedGroup::treeEnvironment(_serverApi, _connection, group.id));
+        _treeVerifier.verifyListed(group, VerifiedGroup::treeEnvironment(_serverApi, _connection, group.id), true);
         if (group.contextId != contextId) {
             throw GroupDataIntegrityException("group " + groupId + " is of another Context");
+        }
+        // Below the pin `verifyListed` checks nothing, the creator included: refused, as by fetchGroupEpochs.
+        if (group.treeCommit->seq < static_cast<std::int64_t>(_treeVerifier.pinnedSeq(group.id))) {
+            throw GroupDataIntegrityException("group " + groupId + " is served behind its verified state");
         }
         creator = group.creator;
     }
@@ -325,7 +329,7 @@ core::PagingList<GroupLogEntry> GroupApiImpl::getGroupLog(
         throw core::InvalidParamsException("skip >= 0, limit >= 1 and sortOrder \"asc\" or \"desc\" are required");
     }
     // The latest state first, verified and pinned: the history is replayed up to exactly that statement.
-    const GroupRead read = _hooks.read(VerifiedGroup::pathRead(groupId), keytree::TreeVerifier::Scope::Path);
+    const GroupRead read = _hooks.read(VerifiedGroup::pathRead(groupId), keytree::TreeVerifier::Scope::Path, false);
     if (!read.verified.has_value()) {
         throw core::InvalidParamsException("only a member of a group can read its history");
     }
@@ -462,10 +466,7 @@ Group GroupApiImpl::getGroup(const std::string& groupId) {
     // on this same answer: only the verified latest statement says which epoch is current.
     // The one seated read that returns the creator: it holds it to the genesis committer (getGroups and
     // getGroupPublicKey come here too).
-    const GroupRead read = VerifiedGroup::read(
-        _reader, _treeVerifier, _connection, params, keytree::TreeVerifier::Scope::Path, [this] { savePinsIfDue(); },
-        true
-    );
+    const GroupRead read = _hooks.read(params, keytree::TreeVerifier::Scope::Path, true);
     const server::GroupInfo& group = read.group();
     const bool seated = read.verified.has_value();
     // An unseated answer is bound to the chain (`verifyListed`) before the mapper reads any of it; a rollback below
@@ -525,7 +526,8 @@ core::PagingList<GroupSummary> GroupApiImpl::listGroups(
 bool GroupApiImpl::hasVerifiedGrantKey(const server::GroupInfo& group) {
     const SaveDuePins saveAfter{*this};
     try {
-        _treeVerifier.verifyListed(group, VerifiedGroup::treeEnvironment(_serverApi, _connection, group.id));
+        // getGroup returns the creator of this answer.
+        _treeVerifier.verifyListed(group, VerifiedGroup::treeEnvironment(_serverApi, _connection, group.id), true);
     } catch (const std::exception& e) {
         LOG_WARN("[hasVerifiedGrantKey] group ", group.id, " failed verification: ", e.what())
         return false;
@@ -826,7 +828,7 @@ std::pair<core::ModuleKeys, int64_t> GroupApiImpl::getModuleKeysAndVersionFromSe
 VerifiedGroup GroupApiImpl::readGroupForKeys(const std::string& groupId) {
     renewOwnLeafOnce(groupId);
     const SaveDuePins saveAfter{*this};
-    GroupRead read = _hooks.read(VerifiedGroup::pathRead(groupId), keytree::TreeVerifier::Scope::Path);
+    GroupRead read = _hooks.read(VerifiedGroup::pathRead(groupId), keytree::TreeVerifier::Scope::Path, false);
     if (!read.verified.has_value()) {
         throw core::EncryptionKeyValidationException("caller holds no verifiable seat in this group's key tree");
     }
@@ -921,10 +923,10 @@ privmx::crypto::PrivateKey GroupApiImpl::resolveGroupPrivKey(
 GroupApiHooks GroupApiImpl::bindHooks() {
     return GroupApiHooks{
         .read =
-            [this](const server::GroupGetModel& model, keytree::TreeVerifier::Scope scope) {
-                return VerifiedGroup::read(_reader, _treeVerifier, _connection, model, scope, [this] {
-                    savePinsIfDue();
-                });
+            [this](const server::GroupGetModel& model, keytree::TreeVerifier::Scope scope, bool checkCreator) {
+                return VerifiedGroup::read(
+                    _reader, _treeVerifier, _connection, model, scope, [this] { savePinsIfDue(); }, checkCreator
+                );
             },
         .readForKeys = [this](const std::string& groupId) { return readGroupForKeys(groupId); },
         .savePins = [this] { savePins(); },

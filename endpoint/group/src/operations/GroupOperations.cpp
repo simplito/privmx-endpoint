@@ -89,7 +89,7 @@ void GroupOperations::assertRule(
 }
 
 void GroupOperations::assertMayChangeVisibility(const std::string& groupId) const {
-    GroupRead read = deps.facade.read(VerifiedGroup::pathRead(groupId), keytree::TreeVerifier::Scope::Path);
+    GroupRead read = deps.facade.read(VerifiedGroup::pathRead(groupId), keytree::TreeVerifier::Scope::Path, false);
     if (!read.verified.has_value()) {
         throw core::InvalidParamsException("only a member of a group can change its visibility");
     }
@@ -905,7 +905,7 @@ bool GroupOperations::selfUpdate(
         // The need first, on the small path view: by now the node's healer, or anybody's commit through it, has most
         // likely refilled it, and the plan view carries every node record of the tree.
         const GroupRead pathView = deps.facade.read(
-            VerifiedGroup::pathRead(groupId), keytree::TreeVerifier::Scope::Path
+            VerifiedGroup::pathRead(groupId), keytree::TreeVerifier::Scope::Path, false
         );
         if (!pathView.verified.has_value()) {
             return false;
@@ -923,7 +923,7 @@ bool GroupOperations::selfUpdate(
         if (!keytree::GroupKeyResolver::nodeNeedingSelfUpdate(pathView.group()).has_value()) {
             return false;
         }
-        GroupRead planView = deps.facade.read(getModel, keytree::TreeVerifier::Scope::Plan);
+        GroupRead planView = deps.facade.read(getModel, keytree::TreeVerifier::Scope::Plan, false);
         const server::GroupInfo& group = planView.group();
         // Re-checked on a fresh read: somebody's commit through the same nodes may have refilled them meanwhile.
         if (!keytree::GroupKeyResolver::hasTree(group) ||
@@ -1034,30 +1034,45 @@ void GroupOperations::updateRules(
         throw core::InvalidParamsException("field:rules names no rule to change");
     }
     // The read is for the rules in force and the planes a narrowing strands.
-    GroupRead read = deps.facade.read(VerifiedGroup::pathRead(groupId), keytree::TreeVerifier::Scope::Path);
+    GroupRead read = deps.facade.read(VerifiedGroup::pathRead(groupId), keytree::TreeVerifier::Scope::Path, false);
     if (!read.verified.has_value()) {
         throw core::InvalidParamsException("only a member of a group can change its rules");
     }
     const VerifiedGroup& verified = read.verified.value();
     const server::GroupInfo& group = *verified;
     const keytree::GroupRules current = GroupDataSchemaMapper::rulesOf(verified);
-    // Merged here only to judge the narrowing (and to check each value named).
+    // Merged here only to judge the narrowing (and to check each value named). A rules change landing between this
+    // read and the request can leave a plane without its carry.
     const keytree::GroupRules newRules = requestedRules(rulesObject(update, &current));
     const PriorRole prior = GroupDataSchemaMapper::priorOf(verified);
     const Group mapped = mapper.validateDecryptAndConvertGroup(group, keyProvider, keys.resolverOver(&verified), prior);
     const std::string self = keytree::GroupKeyResolver::ownUserId(group).value();
     carry = narrowing(group, mapped, newRules, group.managers, prior, self);
-    registerCarry(groupId, carry);
-    deps.serverApi.groupUpdatePolicy(server::GroupUpdatePolicyModel{.id = groupId, .policy = named});
+    sendWithCarry(groupId, carry, [&] {
+        deps.serverApi.groupUpdatePolicy(server::GroupUpdatePolicyModel{.id = groupId, .policy = named});
+    });
 }
 
-// Registered before the request goes out: a reply that is lost leaves it for `retryPendingCarry`. Should the
-// request not have landed, the carry re-signs only entries it read, which nothing refuses.
-void GroupOperations::registerCarry(const std::string& groupId, const std::optional<PendingCarry>& carry) const {
+// Registered before the request goes out, so a reply lost after the change landed leaves it for
+// `retryPendingCarry`. The Bridge's own refusal (a "Server" error) means nothing landed: the carry goes with it.
+void GroupOperations::sendWithCarry(
+    const std::string& groupId,
+    const std::optional<PendingCarry>& carry,
+    const std::function<void()>& send
+) const {
+    const auto session = deps.sessions.getOrCreate(groupId);
     if (carry.has_value()) {
-        const auto session = deps.sessions.getOrCreate(groupId);
         std::lock_guard<std::mutex> lock(session->mutex);
         session->pendingCarry = carry;
+    }
+    try {
+        send();
+    } catch (const core::Exception& e) {
+        if (carry.has_value() && e.getScope() == "Server") {
+            std::lock_guard<std::mutex> lock(session->mutex);
+            session->pendingCarry.reset();
+        }
+        throw;
     }
 }
 
@@ -1072,7 +1087,7 @@ void GroupOperations::setRoles(
         }
     }
     // The read is for the planes a demotion strands (a demoted manager under the default rules).
-    GroupRead read = deps.facade.read(VerifiedGroup::pathRead(groupId), keytree::TreeVerifier::Scope::Path);
+    GroupRead read = deps.facade.read(VerifiedGroup::pathRead(groupId), keytree::TreeVerifier::Scope::Path, false);
     if (!read.verified.has_value()) {
         throw core::InvalidParamsException("only a member of a group can change roles in it");
     }
@@ -1099,8 +1114,12 @@ void GroupOperations::setRoles(
     carry = narrowing(
         group, mapped, GroupDataSchemaMapper::rulesOf(verified), {managers.begin(), managers.end()}, prior, self
     );
-    registerCarry(groupId, carry);
-    deps.serverApi.groupSetRoles(model);
-    // A role can decide which containers' keys a member is handed: nothing cached outlives it.
+    // A role can decide which containers' keys a member is handed: nothing cached outlives it, whatever the reply.
     deps.facade.invalidateModuleKeys(groupId);
+    struct InvalidateAfter {
+        const std::function<void(const std::string&)>& invalidate;
+        const std::string& groupId;
+        ~InvalidateAfter() { invalidate(groupId); }
+    } after{deps.facade.invalidateModuleKeys, groupId};
+    sendWithCarry(groupId, carry, [&] { deps.serverApi.groupSetRoles(model); });
 }

@@ -69,7 +69,7 @@ public:
         keytree::TreeVerifier::Scope scope,
         const std::function<void()>& afterVerify,
         // Hold the served creator to the genesis committer: only for a read that returns it (TreeVerifier::verify).
-        bool checkCreator = false
+        bool checkCreator
     );
 
 private:

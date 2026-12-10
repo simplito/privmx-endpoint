@@ -495,6 +495,18 @@ JSON_STRUCT(SpaceRules, SPACE_RULES_FIELDS);
 // have not been checked by a pruning manager.
 JSON_STRUCT(SpaceInfo, SPACE_INFO_FIELDS);
 
+// A rules update names some rules (the Bridge merges them and refuses an empty one); a creation names all eight.
+#define SPACE_RULES_UPDATE_FIELDS(F)                                                                                   \
+    F(addGroupRecipients, std::optional<std::string>)                                                                  \
+    F(addUserRecipients, std::optional<std::string>)                                                                   \
+    F(removeRecipients, std::optional<std::string>)                                                                    \
+    F(changeRoles, std::optional<std::string>)                                                                         \
+    F(changeRules, std::optional<std::string>)                                                                         \
+    F(rotateKey, std::optional<std::string>)                                                                           \
+    F(editPublicMeta, std::optional<std::string>)                                                                      \
+    F(editPrivateMeta, std::optional<std::string>)
+JSON_STRUCT(SpaceRulesUpdate, SPACE_RULES_UPDATE_FIELDS);
+
 #define SPACE_CREATE_MODEL_FIELDS(F)                                                                                   \
     F(contextId, std::string)                                                                                          \
     F(resourceId, std::string)                                                                                         \
@@ -504,7 +516,7 @@ JSON_STRUCT(SpaceInfo, SPACE_INFO_FIELDS);
     F(statement, SpaceStatement)                                                                                       \
     F(publicMeta, Poco::Dynamic::Var)                                                                                  \
     F(privateMeta, Poco::Dynamic::Var)                                                                                 \
-    F(rules, std::optional<SpaceRules>)
+    F(rules, std::optional<SpaceRulesUpdate>)
 JSON_STRUCT(SpaceCreateModel, SPACE_CREATE_MODEL_FIELDS);
 
 #define SPACE_CREATE_RESULT_FIELDS(F) F(spaceId, std::string)
@@ -583,18 +595,6 @@ JSON_STRUCT(SpaceRoleChange, SPACE_ROLE_CHANGE_FIELDS);
     F(id, std::string)                                                                                                 \
     F(changes, std::vector<SpaceRoleChange>)
 JSON_STRUCT(SpaceSetRolesModel, SPACE_SET_ROLES_MODEL_FIELDS);
-
-// Only the rules named change: the Bridge merges them into the stored ones, and refuses an empty object.
-#define SPACE_RULES_UPDATE_FIELDS(F)                                                                                   \
-    F(addGroupRecipients, std::optional<std::string>)                                                                  \
-    F(addUserRecipients, std::optional<std::string>)                                                                   \
-    F(removeRecipients, std::optional<std::string>)                                                                    \
-    F(changeRoles, std::optional<std::string>)                                                                         \
-    F(changeRules, std::optional<std::string>)                                                                         \
-    F(rotateKey, std::optional<std::string>)                                                                           \
-    F(editPublicMeta, std::optional<std::string>)                                                                      \
-    F(editPrivateMeta, std::optional<std::string>)
-JSON_STRUCT(SpaceRulesUpdate, SPACE_RULES_UPDATE_FIELDS);
 
 #define SPACE_UPDATE_RULES_MODEL_FIELDS(F)                                                                             \
     F(id, std::string)                                                                                                 \
