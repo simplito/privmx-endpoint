@@ -237,8 +237,7 @@ enum class CommitOp : std::uint8_t {
     Remove = 3,
     SelfUpdate = 4,
     Rotate = 5, // the bridge-side `generateNewGroupKey`
-    Policy = 6, // a policy change: only `policyHash` moves
-    Roles = 7,  // members move between the two lists: `addedUsers` now users, `addedManagers` now managers
+    // 6 and 7 were the signed `policy` and `roles` ops: never reused.
     Reseat = 8, // a removal whose subjects (`removed`) keep their seats and stay on the roster
 };
 
@@ -251,9 +250,9 @@ struct StatementNode {
     std::string subtreeHash;
 };
 
-// What the tree, the roster and the grant key look like after one commit, signed by the committer. The bridge
-// stores the statements and serves them; it cannot forge one, so a state it serves is only as good as the
-// statement whose `treeHash` it matches. Hashes and the signature are raw bytes here, hex/base64 on the wire.
+// What the tree, the members and the grant key look like after one commit, signed by the committer (members only,
+// not their roles). The bridge stores the statements and serves them; it cannot forge one, so a state it serves is
+// only as good as the statement whose `treeHash` it matches. Hashes and the signature are raw bytes here, hex/base64 on the wire.
 struct CommitStatement {
     std::uint64_t seq = 0;
     // `digest` of the statement at `seq - 1`, empty at seq 1: chains every statement to the history it extends, so
@@ -269,9 +268,6 @@ struct CommitStatement {
     std::uint64_t rosterVersion = 0;
     std::string rosterHash;
     std::string treeHash;
-    // `TreeCommits::parseRules(policy, creator).hash` of the group's rules after the commit (the rulesHash), signed into
-    // every statement. Raw bytes.
-    std::string policyHash;
     std::string committer;
     // The committer's Context public key (base58 DER) at signing time; the signature verifies against it, and the
     // UserVerifier vouches for the pair.
@@ -279,22 +275,16 @@ struct CommitStatement {
     std::uint32_t committerSeat = 0;
     // The refreshed nodes, bottom-up, as the transition submitted them.
     std::vector<StatementNode> path;
-    std::vector<std::string> addedUsers;
-    std::vector<std::string> addedManagers;
+    // `added`: who an Add seated. `removed`: who a Remove removed or a Reseat reseated.
+    std::vector<std::string> added;
     std::vector<std::string> removed;
     std::string signature;
-    // Wire only, on `Create` and `Policy`: the group's rules object after the commit. Not signed itself; it counts only
-    // once it hashes to `policyHash`.
-    std::optional<Poco::Dynamic::Var> policy;
 };
 
-// The group's rules, as its statements sign them (`TreeCommits::rules`): who may do what, and the creator, who
-// holds no privilege of its own but stays a signed identity. Each is "managers", "members" or "nobody".
+// The group's rules as the bridge serves them (`TreeCommits::parseRules`). Each is "managers", "members" or "nobody".
 struct GroupRules {
-    std::string creator;
     std::string addMembers, removeMembers, replaceMemberKeys, changeRoles, changeRules, changeVisibility,
         editPublicMeta, editPrivateMeta;
-    std::string hash; // rulesHash (the statements' `policyHash`), raw
 };
 
 } // namespace keytree

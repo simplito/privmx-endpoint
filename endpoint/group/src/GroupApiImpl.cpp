@@ -203,9 +203,13 @@ GroupPublicKey GroupApiImpl::getGroupPublicKey(const std::string& contextId, con
     if (!creator.has_value()) {
         const server::GroupInfo group = listedFrom(_reader.readPublicKey(groupId));
         _treeVerifier.preverifyListed({group}, VerifiedGroup::treeEnvironment(_serverApi, _connection, std::string()));
-        _treeVerifier.verifyListed(group, VerifiedGroup::treeEnvironment(_serverApi, _connection, group.id));
+        _treeVerifier.verifyListed(group, VerifiedGroup::treeEnvironment(_serverApi, _connection, group.id), true);
         if (group.contextId != contextId) {
             throw GroupDataIntegrityException("group " + groupId + " is of another Context");
+        }
+        // Below the pin `verifyListed` checks nothing, the creator included: refused, as by fetchGroupEpochs.
+        if (group.treeCommit->seq < static_cast<std::int64_t>(_treeVerifier.pinnedSeq(group.id))) {
+            throw GroupDataIntegrityException("group " + groupId + " is served behind its verified state");
         }
         creator = group.creator;
     }
@@ -296,11 +300,9 @@ void GroupApiImpl::setGroupRoles(const std::string& groupId, const std::vector<G
         }
     }
     _metadata.retryPendingCarry(groupId);
+    // Not a commit: no `commitWithRetry`.
     std::optional<PendingCarry> carry;
-    CommitEngine::commitWithRetry([&] {
-        carry.reset();
-        _ops.setRoles(groupId, changes, carry);
-    });
+    _ops.setRoles(groupId, changes, carry);
     // A plane whose author lost its rule with its role is refused from now on; carry it under the caller's name.
     if (carry.has_value()) {
         _metadata.runPolicyCarry(groupId, carry.value());
@@ -312,10 +314,7 @@ void GroupApiImpl::setGroupRoles(const std::string& groupId, const std::vector<G
 void GroupApiImpl::updateGroupRules(const std::string& groupId, const GroupRulesUpdate& rules) {
     _metadata.retryPendingCarry(groupId);
     std::optional<PendingCarry> carry;
-    CommitEngine::commitWithRetry([&] {
-        carry.reset();
-        _ops.updateRules(groupId, rules, carry);
-    });
+    _ops.updateRules(groupId, rules, carry);
     if (carry.has_value()) {
         _metadata.runPolicyCarry(groupId, carry.value());
     }
@@ -332,7 +331,7 @@ core::PagingList<GroupLogEntry> GroupApiImpl::getGroupLog(
         throw core::InvalidParamsException("skip >= 0, limit >= 1 and sortOrder \"asc\" or \"desc\" are required");
     }
     // The latest state first, verified and pinned: the history is replayed up to exactly that statement.
-    const GroupRead read = _hooks.read(VerifiedGroup::pathRead(groupId), keytree::TreeVerifier::Scope::Path);
+    const GroupRead read = _hooks.read(VerifiedGroup::pathRead(groupId), keytree::TreeVerifier::Scope::Path, false);
     if (!read.verified.has_value()) {
         throw core::InvalidParamsException("only a member of a group can read its history");
     }
@@ -356,8 +355,7 @@ core::PagingList<GroupLogEntry> GroupApiImpl::getGroupLog(
                 .date = static_cast<int64_t>(statement.date),
                 .keyVersion = static_cast<int64_t>(statement.keyVersion),
                 .rosterVersion = static_cast<int64_t>(statement.rosterVersion),
-                .addedUsers = statement.addedUsers,
-                .addedManagers = statement.addedManagers,
+                .added = statement.added,
                 .removed = statement.removed
             }
         );
@@ -468,7 +466,9 @@ Group GroupApiImpl::getGroup(const std::string& groupId) {
     const server::GroupGetModel params = VerifiedGroup::pathRead(groupId);
     // The head roster entry and the current metadata entry — two entries, whatever the group's age. The tree first,
     // on this same answer: only the verified latest statement says which epoch is current.
-    const GroupRead read = _hooks.read(params, keytree::TreeVerifier::Scope::Path);
+    // The one seated read that returns the creator: it holds it to the genesis committer (getGroups and
+    // getGroupPublicKey come here too).
+    const GroupRead read = _hooks.read(params, keytree::TreeVerifier::Scope::Path, true);
     const server::GroupInfo& group = read.group();
     const bool seated = read.verified.has_value();
     // An unseated answer is bound to the chain (`verifyListed`) before the mapper reads any of it; a rollback below
@@ -481,8 +481,10 @@ Group GroupApiImpl::getGroup(const std::string& groupId) {
         attested
     );
     if (!attested) {
-        // Outsiders seal anonymous envelopes to it: only as the latest statement vouches for it.
+        // Outsiders seal anonymous envelopes to it: only as the latest statement vouches for it. Nor is the creator
+        // handed out unverified.
         result.groupPubKey.clear();
+        result.creator.clear();
         if (!result.error.has_value()) {
             // Planes opened under keys the resolver found, on a policy and roster nobody signed: not handed out.
             result.error = core::toPublicError(GroupDataIntegrityException());
@@ -526,7 +528,8 @@ core::PagingList<GroupSummary> GroupApiImpl::listGroups(
 bool GroupApiImpl::hasVerifiedGrantKey(const server::GroupInfo& group) {
     const SaveDuePins saveAfter{*this};
     try {
-        _treeVerifier.verifyListed(group, VerifiedGroup::treeEnvironment(_serverApi, _connection, group.id));
+        // getGroup returns the creator of this answer.
+        _treeVerifier.verifyListed(group, VerifiedGroup::treeEnvironment(_serverApi, _connection, group.id), true);
     } catch (const std::exception& e) {
         LOG_WARN("[hasVerifiedGrantKey] group ", group.id, " failed verification: ", e.what())
         return false;
@@ -563,7 +566,8 @@ std::optional<GroupApiImpl::RosterView> GroupApiImpl::publicRosterOf(
             return std::nullopt;
         }
         _treeVerifier.preverifyListed({group}, VerifiedGroup::treeEnvironment(_serverApi, _connection, std::string()));
-        _treeVerifier.verifyListed(group, VerifiedGroup::treeEnvironment(_serverApi, _connection, group.id));
+        // The roster is what this reads, not the creator: no chain replay for it.
+        _treeVerifier.verifyListed(group, VerifiedGroup::treeEnvironment(_serverApi, _connection, group.id), false);
         if (group.treeCommit->seq < static_cast<std::int64_t>(_treeVerifier.pinnedSeq(group.id))) {
             return std::nullopt;
         }
@@ -675,7 +679,10 @@ std::unordered_map<std::string, core::GroupEpochInfo> GroupApiImpl::fetchGroupEp
                 continue;
             }
             try {
-                _treeVerifier.verifyListed(group, VerifiedGroup::treeEnvironment(_serverApi, _connection, group.id));
+                // The creator is not what this reads: no chain replay for it.
+                _treeVerifier.verifyListed(
+                    group, VerifiedGroup::treeEnvironment(_serverApi, _connection, group.id), false
+                );
             } catch (const std::exception& e) {
                 LOG_WARN("[fetchGroupEpochs] group ", group.id, " failed verification: ", e.what())
                 continue;
@@ -787,7 +794,7 @@ void GroupApiImpl::processNotificationEvent(const std::string& type, const core:
             auto data = Mapper::mapToGroupDeletedEventData(raw);
             auto event = core::EventBuilder::buildEvent<GroupDeletedEvent>("context", data, notification);
             _eventMiddleware->emitApiEvent(event);
-        } else if (type == "spaceCreated" || type == "spaceUpdated" || type == "spaceDeleted") {
+        } else if (type == "spaceCreated" || type == "spaceUpdated") {
             auto raw = server::SpaceChangedEventData::fromJSON(notification.data);
             // The cached read only. The pinned history stays: the event is the bridge's word alone, and the next
             // read of the Space verifies whatever it says against that pin.
@@ -798,9 +805,22 @@ void GroupApiImpl::processNotificationEvent(const std::string& type, const core:
                 .keyVersion = raw.keyVersion.value_or(0),
                 .publicMetaVersion = raw.publicMetaVersion.value_or(0),
                 .privateMetaVersion = raw.privateMetaVersion.value_or(0),
-                .changeKind = type == "spaceDeleted" ? "deleted" : raw.changeKind.value_or("")
+                .changeKind = raw.changeKind.value_or("")
             };
-            auto event = core::EventBuilder::buildEvent<SpaceChangedEvent>("context", data, notification);
+            if (type == "spaceCreated") {
+                _eventMiddleware->emitApiEvent(
+                    core::EventBuilder::buildEvent<SpaceCreatedEvent>("context", data, notification)
+                );
+            } else {
+                _eventMiddleware->emitApiEvent(
+                    core::EventBuilder::buildEvent<SpaceUpdatedEvent>("context", data, notification)
+                );
+            }
+        } else if (type == "spaceDeleted") {
+            auto raw = server::SpaceDeletedEventData::fromJSON(notification.data);
+            _spaces.erase(raw.spaceId);
+            SpaceDeletedEventData data{.spaceId = raw.spaceId, .contextId = raw.contextId};
+            auto event = core::EventBuilder::buildEvent<SpaceDeletedEvent>("context", data, notification);
             _eventMiddleware->emitApiEvent(event);
         } else {
             LOG_ERROR("UNRESOLVED EVENT in CPP layer: '", type, "'");
@@ -846,7 +866,7 @@ std::pair<core::ModuleKeys, int64_t> GroupApiImpl::getModuleKeysAndVersionFromSe
 VerifiedGroup GroupApiImpl::readGroupForKeys(const std::string& groupId) {
     renewOwnLeafOnce(groupId);
     const SaveDuePins saveAfter{*this};
-    GroupRead read = _hooks.read(VerifiedGroup::pathRead(groupId), keytree::TreeVerifier::Scope::Path);
+    GroupRead read = _hooks.read(VerifiedGroup::pathRead(groupId), keytree::TreeVerifier::Scope::Path, false);
     if (!read.verified.has_value()) {
         throw core::EncryptionKeyValidationException("caller holds no verifiable seat in this group's key tree");
     }
@@ -941,10 +961,10 @@ privmx::crypto::PrivateKey GroupApiImpl::resolveGroupPrivKey(
 GroupApiHooks GroupApiImpl::bindHooks() {
     return GroupApiHooks{
         .read =
-            [this](const server::GroupGetModel& model, keytree::TreeVerifier::Scope scope) {
-                return VerifiedGroup::read(_reader, _treeVerifier, _connection, model, scope, [this] {
-                    savePinsIfDue();
-                });
+            [this](const server::GroupGetModel& model, keytree::TreeVerifier::Scope scope, bool checkCreator) {
+                return VerifiedGroup::read(
+                    _reader, _treeVerifier, _connection, model, scope, [this] { savePinsIfDue(); }, checkCreator
+                );
             },
         .readForKeys = [this](const std::string& groupId) { return readGroupForKeys(groupId); },
         .savePins = [this] { savePins(); },

@@ -46,7 +46,7 @@ privmx::crypto::PrivateKey GroupKeys::resolveGroupPrivKey(
     // supported tree, or a caller without a seat, is left to the resolver, which refuses both without a key.
     std::optional<GroupRead> fresh;
     if (!reuse) {
-        fresh = deps.facade.read(VerifiedGroup::pathRead(groupId), keytree::TreeVerifier::Scope::Path);
+        fresh = deps.facade.read(VerifiedGroup::pathRead(groupId), keytree::TreeVerifier::Scope::Path, false);
     }
     const VerifiedGroup* verified = reuse ? seatedRead :
                                             (fresh->verified.has_value() ? &fresh->verified.value() : nullptr);

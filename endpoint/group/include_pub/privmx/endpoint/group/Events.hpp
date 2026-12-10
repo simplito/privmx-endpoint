@@ -114,8 +114,8 @@ struct GroupCustomEventData {
 };
 
 /**
- * Holds what changed about a Space. The event is the Bridge's word alone: treat it as a hint to read the Space
- * again, which verifies its signed history.
+ * Holds what changed about a Space, for SpaceCreatedEvent and SpaceUpdatedEvent. The event is the Bridge's word
+ * alone: treat it as a hint to read the Space again, which verifies its signed history.
  */
 struct SpaceChangedEventData {
 
@@ -130,7 +130,7 @@ struct SpaceChangedEventData {
     std::string contextId;
 
     /**
-     * version of the Space key after the change (0 when the Space was deleted)
+     * version of the Space key after the change
      */
     int64_t keyVersion;
 
@@ -145,20 +145,34 @@ struct SpaceChangedEventData {
     int64_t privateMetaVersion;
 
     /**
-     * "created", "recipientsAdded", "recipientsRemoved", "keyRotated", "keyStale", "metaUpdated" or "deleted"
+     * "created", "recipientsAdded", "recipientsRemoved", "keyRotated", "keyStale", "metaUpdated", "rolesChanged"
+     * (GroupApi::setSpaceRoles) or "rulesUpdated" (GroupApi::updateSpaceRules)
      */
     std::string changeKind;
 };
 
+struct SpaceDeletedEventData {
+
+    /**
+     * Space ID
+     */
+    std::string spaceId;
+
+    /**
+     * Context ID
+     */
+    std::string contextId;
+};
+
 /**
- * Holds data of event that arrives when a Space the user can read is created, changed or deleted.
+ * Holds data of event that arrives when a Space the user can read is created.
  */
-struct SpaceChangedEvent : public core::Event {
+struct SpaceCreatedEvent : public core::Event {
 
     /**
      * Event constructor
      */
-    SpaceChangedEvent() : core::Event("spaceChanged") {}
+    SpaceCreatedEvent() : core::Event("spaceCreated") {}
 
     /**
      * Get Event as JSON string
@@ -176,6 +190,62 @@ struct SpaceChangedEvent : public core::Event {
      * what changed about the Space
      */
     SpaceChangedEventData data;
+};
+
+/**
+ * Holds data of event that arrives when a Space the user can read is changed.
+ */
+struct SpaceUpdatedEvent : public core::Event {
+
+    /**
+     * Event constructor
+     */
+    SpaceUpdatedEvent() : core::Event("spaceUpdated") {}
+
+    /**
+     * Get Event as JSON string
+     *
+     * @return JSON string
+     */
+    std::string toJSON() const override;
+
+    /**
+     * //doc-gen:ignore
+     */
+    std::shared_ptr<core::SerializedEvent> serialize() const override;
+
+    /**
+     * what changed about the Space
+     */
+    SpaceChangedEventData data;
+};
+
+/**
+ * Holds data of event that arrives when a Space the user can read is deleted.
+ */
+struct SpaceDeletedEvent : public core::Event {
+
+    /**
+     * Event constructor
+     */
+    SpaceDeletedEvent() : core::Event("spaceDeleted") {}
+
+    /**
+     * Get Event as JSON string
+     *
+     * @return JSON string
+     */
+    std::string toJSON() const override;
+
+    /**
+     * //doc-gen:ignore
+     */
+    std::shared_ptr<core::SerializedEvent> serialize() const override;
+
+    /**
+     * which Space is gone
+     */
+    SpaceDeletedEventData data;
 };
 
 /**
@@ -336,14 +406,34 @@ public:
     static GroupCustomEvent extractGroupCustomEvent(const core::EventHolder& eventHolder);
 
     /**
-     * Checks whether event held in the 'EventHolder' is a 'SpaceChangedEvent'
+     * Checks whether event held in the 'EventHolder' is a 'SpaceCreatedEvent'
      */
-    static bool isSpaceChangedEvent(const core::EventHolder& eventHolder);
+    static bool isSpaceCreatedEvent(const core::EventHolder& eventHolder);
 
     /**
-     * Gets Event held in the 'EventHolder' as a 'SpaceChangedEvent'
+     * Gets Event held in the 'EventHolder' as a 'SpaceCreatedEvent'
      */
-    static SpaceChangedEvent extractSpaceChangedEvent(const core::EventHolder& eventHolder);
+    static SpaceCreatedEvent extractSpaceCreatedEvent(const core::EventHolder& eventHolder);
+
+    /**
+     * Checks whether event held in the 'EventHolder' is a 'SpaceUpdatedEvent'
+     */
+    static bool isSpaceUpdatedEvent(const core::EventHolder& eventHolder);
+
+    /**
+     * Gets Event held in the 'EventHolder' as a 'SpaceUpdatedEvent'
+     */
+    static SpaceUpdatedEvent extractSpaceUpdatedEvent(const core::EventHolder& eventHolder);
+
+    /**
+     * Checks whether event held in the 'EventHolder' is a 'SpaceDeletedEvent'
+     */
+    static bool isSpaceDeletedEvent(const core::EventHolder& eventHolder);
+
+    /**
+     * Gets Event held in the 'EventHolder' as a 'SpaceDeletedEvent'
+     */
+    static SpaceDeletedEvent extractSpaceDeletedEvent(const core::EventHolder& eventHolder);
 };
 
 } // namespace group

@@ -152,6 +152,18 @@ struct RosterAfterChange {
         };
         return RosterAfterChange{.users = toBare(users), .managers = toBare(managers)};
     }
+
+    // Every member's id, whatever its role: what a commit statement signs.
+    std::vector<std::string> memberIds() const {
+        std::vector<std::string> ids;
+        ids.reserve(users.size() + managers.size());
+        for (const auto* list : {&users, &managers}) {
+            for (const core::UserWithPubKey& user : *list) {
+                ids.push_back(user.userId);
+            }
+        }
+        return ids;
+    }
 };
 
 // A plan whose base is behind the pin (the client's own commit, or a read, moved it meanwhile). Retryable: a fresh

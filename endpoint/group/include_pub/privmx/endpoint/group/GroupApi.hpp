@@ -21,13 +21,23 @@ class GroupApiImpl;
 /**
  * 'GroupApi' is a class representing Endpoint's API for Groups.
  *
+ * Trust model: who is a member of a Group, its keys and their history are signed by the members and verified by
+ * this client. The members' roles ("user" or "manager") and the Group's rules (GroupRules) are not: they grant no
+ * key material, so the Bridge keeps and enforces them, and this client takes them on the Bridge's word (as
+ * Signal and Matrix do for admin rights). Confidentiality is unchanged, since a member already holds the Group's key
+ * and could pass on the data; what a member colluding with the Bridge gains is control over membership (add, remove,
+ * reseat, metadata edits) regardless of the rules. Every such change is still signed by that member: membership
+ * changes are attributable in the group log (getGroupLog), metadata edits by their author. The Bridge alone cannot
+ * add, remove or reseat anyone. The creator is signed (it signs the Group's first statement) and verified.
+ *
  * A Group created before group rules existed (Bridge 3.1.0) is refused with server::GroupRulesUnsupportedException
  * on every commit: it must be recreated.
  *
- * A membership, key or rules change that failed may still take effect: the Bridge may have applied it and lost or
+ * A membership or key change that failed may still take effect: the Bridge may have applied it and lost or
  * refused the answer. For a bounded time, or until the Group changes in some other way, this client resends that
  * change before it makes any other change to the Group: a retry of the same call resends it (and returns once it is
- * found applied), and a different call completes it first. Key refreshes never hold anything back.
+ * found applied), and a different call completes it first. Key refreshes never hold anything back. Role and rules
+ * changes are plain requests, not commits: neither resent nor waited for, and safe to retry.
  *
  * This client runs no thread of its own. Upkeep it finds due (key refreshes of its own path, repairs of the epoch
  * ladder) runs at the end of a later call on the same Group that succeeded (addGroupMembers, removeGroupMembers,
@@ -65,7 +75,7 @@ public:
      * rights) to the created Group
      * @param publicMeta public (unencrypted) metadata
      * @param privateMeta private (encrypted) metadata
-     * @param rules Group's rules (GroupRules), signed into the Group's state with the creator; an unset one takes
+     * @param rules Group's rules (GroupRules), kept and enforced by the Bridge (not signed); an unset one takes
      * its default ("managers"). GroupRulesUpdate::createImmutable is the preset of a Group
      * whose membership, roles and rules never change. The creator must hold `editPublicMeta` and `editPrivateMeta`
      * under them, or it could not write the Group's metadata.
@@ -205,11 +215,10 @@ public:
     int64_t replaceGroupMemberKeys(const std::string& groupId, const std::vector<std::string>& userIds);
 
     /**
-     * Changes the role of members already in the Group. No key moves: a role decides what the Bridge and the other
-     * members accept from somebody, not what they can read.
+     * Changes the role of members already in the Group: a plain request, nothing signed and no key moves.
      *
-     * Allowed by the `changeRoles` rule. Refused when it would leave a Group that has managers with none. A failed
-     * call may still take effect (see the class note).
+     * Allowed by the `changeRoles` rule. Refused when it would leave a Group that has managers with none. Naming
+     * members for the roles they have already succeeds and changes nothing, so a retry after a lost reply is safe.
      *
      * A demotion refuses a metadata plane written by an author who loses that plane's rule with it: carried
      * forward under the caller's name as for updateGroupRules.
@@ -217,7 +226,7 @@ public:
      * A manager that wrote the Group's metadata cannot take its own role away, even with another manager in the
      * Group: it would leave that metadata with an author the rules no longer let write it, and the caller would
      * have lost the rule to carry it forward. Such a call throws GroupChangeNeedsAnotherManagerException before
-     * anything is signed; another manager has to make the change.
+     * anything is sent; another manager has to make the change.
      *
      * @param groupId ID of the Group
      * @param changes the members and the role each takes ("user" or "manager")
@@ -225,16 +234,13 @@ public:
     void setGroupRoles(const std::string& groupId, const std::vector<GroupRoleChange>& changes);
 
     /**
-     * Changes the Group's rules (GroupRules), as a signed commit by a member the current rules allow `changeRules`.
-     *
-     * The rules and the creator are part of the Group's signed state; every member follows the change along the
-     * commit chain. The call is refused for non-members and, before anything is signed, for a member without
-     * `changeRules`. It may be retried internally when another commit lands concurrently. No key, epoch or roster
-     * moves, and neither metadata version moves.
+     * Changes the Group's rules (GroupRules) it names; the others stay as they are. A plain request: nothing
+     * signed, no key, epoch, roster or metadata version moves, and a retry after a lost reply is safe. Allowed by the
+     * `changeRules` rule; refused for non-members, and for an update that names no rule.
      *
      * A narrowing of `editPublicMeta` or `editPrivateMeta` refuses that plane when its author loses the rule: this
      * call carries such a plane forward under the caller's name, and throws GroupChangeNeedsAnotherManagerException
-     * before signing when the caller itself would lose that plane's rule while such a plane exists — a member that
+     * before sending when the caller itself would lose that plane's rule while such a plane exists — a member that
      * keeps the rule, a manager under the default rules, has to make the change. Until that carry-forward completes
      * (it is retried by this client's next call on the Group if it fails), `getGroup` returns a set `error` for such
      * a plane, also to concurrent readers; any write of the plane by a member holding its rule repairs it.
@@ -246,7 +252,8 @@ public:
 
     /**
      * The Group's history: every signed statement since its creation, verified from the first to the one the Group
-     * is at now (the chain, what each kind of statement may change, the role of whoever signed it).
+     * is at now (the chain, what each kind of statement may change, that whoever signed it was a member). Role and
+     * rules changes are not statements: they are the Bridge's state and not in the log.
      *
      * Reads the whole chain on every call, so its cost grows with the Group's age, not with `limit`.
      *
@@ -714,7 +721,9 @@ public:
     // who is no recipient: a statement needs a recipient's own signature, or the key of a recipient Group.
     // A statement carries only what it changes (recipients added, removed, or a recipient Group's key moved to a
     // later epoch) and a hash of the whole list after it, so its size does not grow with the number of recipients;
-    // the list itself is what the verified statements add up to.
+    // the list itself is what the verified statements add up to. Roles and rules are the Bridge's, as for a Group
+    // (see the trust model above): a recipient colluding with the Bridge acts whatever the rules say, and each change
+    // of recipients or key stays signed by that recipient and in the Space's log (getSpaceLog).
     //
     // A stale key. When a recipient Group removes a member, that member still holds the Space's key. The Bridge
     // marks the Space (SpaceState::keyIsStale), and the next write by someone who can reach every recipient
@@ -733,7 +742,7 @@ public:
     // Files and sequences use the chunk and item calls above with the handles returned here.
     //
     // ponytail: the Space is read from the Bridge at most every 5 seconds per Space, not on every write. A writer
-    // notices a stale key up to that much later, unless it is subscribed to the Space's events (SpaceChangedEvent):
+    // notices a stale key up to that much later, unless it is subscribed to the Space's events (SpaceUpdatedEvent):
     // each one drops the cached read, so the next write reads the Space again.
 
     /**
@@ -743,6 +752,8 @@ public:
      * @param publicMeta, privateMeta at most 64 KiB of content per plane (the Bridge's limit)
      * @param idSeed when set, the Space's ID is deriveSpaceId(contextId, idSeed) instead of random. The ID of a
      * deleted Space is never taken again: creating under its seed is refused (server::DuplicateResourceIdException).
+     * @param rules the Space's rules (SpaceRules); when unset, the defaults. Kept and enforced by the Bridge, not
+     * signed.
      * @return the Space's ID
      */
     std::string createSpace(
@@ -750,7 +761,8 @@ public:
         const std::vector<SpaceRecipient>& recipients,
         const core::Buffer& publicMeta,
         const core::Buffer& privateMeta,
-        const std::optional<core::Buffer>& idSeed = std::nullopt
+        const std::optional<core::Buffer>& idSeed = std::nullopt,
+        const std::optional<SpaceRules>& rules = std::nullopt
     );
     static std::string deriveSpaceId(const std::string& contextId, const core::Buffer& idSeed);
     /**
@@ -771,6 +783,10 @@ public:
      * in the Space, in the role and (for a user) with the key given, the call succeeds and does nothing: a retry
      * after a lost reply cannot be told from this. An empty list, a recipient named twice, a mix of present and
      * absent recipients, or one present in another role or with another key throws InvalidParamsException.
+     *
+     * Allowed by the Space's `addGroupRecipients` rule for Groups and `addUserRecipients` for users (both for an
+     * addition of both kinds; "nobody" means nobody may add that kind of recipient), and `changeRoles` too for a
+     * manager. The Bridge enforces the rules; the client does not check them.
      */
     void addSpaceRecipients(const std::string& spaceId, const std::vector<SpaceRecipient>& recipients);
     /**
@@ -792,6 +808,19 @@ public:
      * @return the new key version
      */
     int64_t rotateSpaceKey(const std::string& spaceId);
+    /**
+     * Changes the roles of recipients already in the Space: a plain request, nothing signed and no new key. Allowed
+     * by the `changeRoles` rule; a Space keeps a manager. Naming recipients for the roles they have already succeeds
+     * and changes nothing, so a retry after a lost reply is safe.
+     * @param changes each recipient at most once, by `groupId` or `userId`, with its new role
+     */
+    void setSpaceRoles(const std::string& spaceId, const std::vector<SpaceRoleChange>& changes);
+    /**
+     * Changes the Space's rules named in `rules`; rules not named are unchanged. A plain request: nothing signed,
+     * no new key, and a retry after a lost reply is safe. Allowed by the `changeRules` rule. An update that names no
+     * rule, or a value a rule does not take, throws InvalidParamsException.
+     */
+    void updateSpaceRules(const std::string& spaceId, const SpaceRulesUpdate& rules);
     /** `meta`: at most 64 KiB of content per plane (the Bridge's limit), here and for updateSpacePrivateMeta. */
     void updateSpacePublicMeta(const std::string& spaceId, const core::Buffer& meta, int64_t version);
     void updateSpacePrivateMeta(const std::string& spaceId, const core::Buffer& meta, int64_t version);

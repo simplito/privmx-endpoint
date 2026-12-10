@@ -78,7 +78,7 @@ VerifiedGroup CommitEngine::rereadVerified(
     const server::GroupGetModel& model,
     keytree::TreeVerifier::Scope scope
 ) const {
-    GroupRead read = deps.facade.read(model, scope);
+    GroupRead read = deps.facade.read(model, scope, false);
     if (!read.verified.has_value()) {
         throw GroupDataIntegrityException("the read after an earlier commit landed carries no tree this client checks");
     }
@@ -94,7 +94,7 @@ std::optional<GroupRead> CommitEngine::readForCommit(
 ) const {
     // Every record a plan reads and every node it wraps to, checked against the statements members signed. `settle`
     // only after a read that verified: it goes by the pin, and the bridge's unverified word moves nothing.
-    GroupRead read = deps.facade.read(model, scope);
+    GroupRead read = deps.facade.read(model, scope, false);
     if (!read.verified.has_value()) {
         if (refuseUnverified) {
             refuseUnverified();
@@ -120,16 +120,11 @@ void CommitEngine::chainTo(keytree::CommitStatement& statement, const VerifiedGr
     // past its tolerance, so this never freezes; keep the max: the exception is equality, not "anything later".
     statement.date = std::max(statement.date, previous.date);
     // What every reader will check, checked before this member signs it: without it a mistaken app call by an
-    // honest member gives a malicious bridge a genuinely signed out-of-role statement to land.
-    const std::set<std::string> users(group->users.begin(), group->users.end());
-    const std::set<std::string> managers(group->managers.begin(), group->managers.end());
-    if (const auto problem = keytree::TreeCommits::deltasProblem(statement, users, managers)) {
+    // honest member gives a malicious bridge a genuinely signed statement that breaks the chain.
+    const std::vector<std::string> all = keytree::TreeCommits::memberIds(group->users, group->managers);
+    const std::set<std::string> members(all.begin(), all.end());
+    if (const auto problem = keytree::TreeCommits::deltasProblem(statement, members)) {
         throw core::InvalidParamsException(problem.value());
-    }
-    if (!keytree::TreeCommits::permits(GroupDataSchemaMapper::rulesOf(group), statement, users, managers)) {
-        throw GroupUnauthorizedSignerException(
-            "the group's signed policy does not give this member the role this commit needs"
-        );
     }
 }
 

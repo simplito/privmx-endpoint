@@ -94,6 +94,9 @@ template<>
 Poco::Dynamic::Var VarSerializer::serialize<group::SpaceState>(const group::SpaceState& val);
 
 template<>
+Poco::Dynamic::Var VarSerializer::serialize<group::SpaceRules>(const group::SpaceRules& val);
+
+template<>
 Poco::Dynamic::Var VarSerializer::serialize<group::SpaceOrigin>(const group::SpaceOrigin& val);
 
 template<>
@@ -155,7 +158,16 @@ template<>
 Poco::Dynamic::Var VarSerializer::serialize<group::SpaceChangedEventData>(const group::SpaceChangedEventData& val);
 
 template<>
-Poco::Dynamic::Var VarSerializer::serialize<group::SpaceChangedEvent>(const group::SpaceChangedEvent& val);
+Poco::Dynamic::Var VarSerializer::serialize<group::SpaceDeletedEventData>(const group::SpaceDeletedEventData& val);
+
+template<>
+Poco::Dynamic::Var VarSerializer::serialize<group::SpaceCreatedEvent>(const group::SpaceCreatedEvent& val);
+
+template<>
+Poco::Dynamic::Var VarSerializer::serialize<group::SpaceUpdatedEvent>(const group::SpaceUpdatedEvent& val);
+
+template<>
+Poco::Dynamic::Var VarSerializer::serialize<group::SpaceDeletedEvent>(const group::SpaceDeletedEvent& val);
 
 } // namespace core
 } // namespace endpoint

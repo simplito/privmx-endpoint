@@ -34,9 +34,10 @@ public:
     // (`ConnectionImpl::localStateScope`). Labels select the MAC key per kind.
     static constexpr const char* GROUP_PINS = "group-pins";
     static constexpr const char* GROUP_PINS_LABEL = "privmx/group/pins";
-    // 2: the pin blob's eight group rules. A blob of an earlier version (still authentic under it) holds nothing this
-    // build reads: taken as no pins at all, never as a corrupted slot.
-    static constexpr std::uint8_t GROUP_PINS_VERSION = 2;
+    // 2: the pin blob's eight group rules. 3: rules and roles left the pins (one member set, no rules). A blob of an
+    // earlier version (still authentic under it) holds nothing this build reads: taken as no pins at all, never as a
+    // corrupted slot.
+    static constexpr std::uint8_t GROUP_PINS_VERSION = 3;
     // The keys key continuity pinned (KeyContinuityVerifier::save).
     static constexpr const char* KEY_PINS = "key-pins";
     static constexpr const char* KEY_PINS_LABEL = "privmx/core/key-pins";

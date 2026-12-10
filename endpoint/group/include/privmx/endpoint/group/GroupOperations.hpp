@@ -83,8 +83,7 @@ public:
         PriorRole& prior,
         bool reseat = false
     ) const;
-    // Moves members between the two lists (op `roles`): a roster entry, no node, no epoch. `carry` is set when a
-    // metadata plane's author loses that plane's rule with its role.
+    // Not a commit. `carry`: the planes whose author loses the plane's rule with its role.
     void setRoles(
         const std::string& groupId,
         const std::vector<GroupRoleChange>& changes,
@@ -101,21 +100,20 @@ public:
         const std::string& op,
         bool mayCompleteOther
     ) const;
-    // A rules commit (op "policy") over the verified rules with `update`'s set fields replaced. `carry` is set when
-    // the change narrows a plane's rule under that plane's author.
+    // Not a commit; only the rules named are sent. `carry`: the planes whose author the change leaves without the rule.
     void updateRules(
         const std::string& groupId,
         const GroupRulesUpdate& update,
         std::optional<PendingCarry>& carry
     ) const;
 
-    // The rules object a creator or a rules change signs: `update`'s set fields over `base` (nullptr: the defaults,
-    // "managers" for every rule).
+    // `update`'s set fields over `base` (nullptr: the defaults, "managers" for every rule): what a creator sends,
+    // and what a rules change is judged by.
     static Poco::Dynamic::Var rulesObject(const GroupRulesUpdate& update, const keytree::GroupRules* base);
     static std::vector<const std::optional<std::string>*> fieldsOf(const GroupRulesUpdate& update);
 
-    // Refuses (GroupUnauthorizedSignerException) when the caller, on `group`'s roster and rules (a verified read),
-    // does not hold `rule`: for the rules only the Bridge enforces, checked before the call is made.
+    // Refuses (GroupUnauthorizedSignerException) when the caller, on `group`'s served roles and rules, does not hold
+    // `rule`: the Bridge enforces it too, this only refuses before anything is sent.
     static void assertRule(
         const server::GroupInfo& group,
         std::string keytree::GroupRules::* rule,
@@ -154,7 +152,6 @@ public:
         const std::string& contextId,
         const keytree::CommitStatement& statement,
         const RosterAfterChange& roster,
-        const keytree::GroupRules& rules,
         const privmx::crypto::PrivateKey& grantKey
     ) const;
 
@@ -175,8 +172,8 @@ private:
         const server::GroupGetKeyArchiveResult& archive
     );
 
-    // The rules the caller asks to sign: an unknown value is the caller's error.
-    static keytree::GroupRules requestedRules(const Poco::Dynamic::Var& policy, const std::string& creator);
+    // The rules the caller asks for: an unknown value is the caller's error.
+    static keytree::GroupRules requestedRules(const Poco::Dynamic::Var& policy);
 
     // The planes of `group` whose author loses the plane's rule under `rules`: nullopt when none. Throws
     // InvalidParamsException when the caller (`self`) would lose the rule of a plane it has to carry.
@@ -188,6 +185,13 @@ private:
         const PriorRole& prior,
         const std::string& self
     );
+
+    // `send` with `carry` registered in the session first, dropped again on the Bridge's refusal.
+    void sendWithCarry(
+        const std::string& groupId,
+        const std::optional<PendingCarry>& carry,
+        const std::function<void()>& send
+    ) const;
 
     // An unseated read is refused here, at the point of the plan where the climb would be: a group without a key
     // tree, one with a tree this client does not support, or a caller without a seat.

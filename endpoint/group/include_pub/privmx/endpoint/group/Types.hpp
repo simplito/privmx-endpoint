@@ -52,7 +52,8 @@ struct GroupRoleChange {
 };
 
 /**
- * Who may do what in a Group, as the Group's signed statements bind it. Every rule is "managers", "members" or
+ * Who may do what in a Group. Kept and enforced by the Bridge, not signed: the client takes them, and the members'
+ * roles, on the Bridge's word. Every rule is "managers", "members" or
  * "nobody", and defaults to "managers". An operation needs every rule it touches: adding a manager needs `addMembers`
  * and `changeRoles`, removing one `removeMembers` and `changeRoles`. Fixed, with no rule: any member
  * may rotate the Group key (GroupApi::rotateGroupKey) and renew its own leaf; nobody removes themselves (another
@@ -114,8 +115,8 @@ struct GroupLogEntry {
     /** 1 for the creation, one more for each later statement. */
     int64_t seq;
     /**
-     * "create", "add", "remove", "reseat" (a member's key replaced, see GroupApi::replaceGroupMemberKeys), "roles",
-     * "rotate", "policy" (a change of the Group's rules) or "selfUpdate".
+     * "create", "add", "remove", "reseat" (a member's key replaced, see GroupApi::replaceGroupMemberKeys), "rotate"
+     * or "selfUpdate". Role and rule changes are not in the log: they are the Bridge's, not signed statements.
      */
     std::string kind;
     /** The member who signed it, and the identity key it was signed with. */
@@ -126,9 +127,8 @@ struct GroupLogEntry {
     /** The Group's key epoch and roster version after it. */
     int64_t keyVersion;
     int64_t rosterVersion;
-    /** For "add": who joined as a user or as a manager. For "roles": who became one. */
-    std::vector<std::string> addedUsers;
-    std::vector<std::string> addedManagers;
+    /** For "add": who joined (in whichever role: roles are not signed). */
+    std::vector<std::string> added;
     /** For "remove": who left. For "reseat": whose key was replaced. */
     std::vector<std::string> removed;
 };
@@ -234,7 +234,8 @@ struct Group {
     std::string visibleTo;
 
     /**
-     * the Group's signed rules (GroupRules). Empty strings when the rules served do not parse
+     * the Group's rules (GroupRules), as the Bridge serves them: enforced by the Bridge, not verified by the client.
+     * Empty strings when the rules served do not parse
      */
     GroupRules rules;
 };
@@ -275,7 +276,8 @@ struct GroupSummary {
     int64_t createDate;
 
     /**
-     * ID of user who created the Group
+     * ID of user who created the Group, as the Bridge's listing serves it: not verified. For a verified creator (the
+     * committer of the Group's first statement) use GroupApi::getGroupPublicKey or GroupApi::getGroup.
      */
     std::string creator;
 
@@ -305,7 +307,7 @@ struct GroupSummary {
     int64_t rosterVersion;
 
     /**
-     * Group's rules as the listing serves them, unverified (a listing carries no signed statement). Empty strings
+     * Group's rules as the listing serves them: the Bridge's, never signed (see GroupRules). Empty strings
      * when they do not parse
      */
     GroupRules rules;
@@ -498,8 +500,8 @@ struct GroupPublicKey {
     /** Base58-DER. */
     std::string pubKey;
     /**
-     * Who created the Group. The Bridge's field, held to the Group's latest signed statement: the creator is
-     * part of the rules every statement signs.
+     * Who created the Group: the member who signed its first statement, held to it (and pinned). It holds no
+     * privilege of its own; an app checks it before trusting a Group found under a derived id.
      */
     std::string creator;
 };
@@ -618,7 +620,10 @@ struct SequenceMarkInfo {
 struct SpaceRecipient {
     std::string groupId;
     std::optional<core::UserWithPubKey> user;
-    /** "manager" may change the recipients and the meta. Everyone may write, read, and replace the key. */
+    /**
+     * "manager" or "user". What each may do is the Space's rules (SpaceRules); everyone may write and read. The
+     * Bridge's state, enforced by it and not signed.
+     */
     std::string role;
 };
 
@@ -628,8 +633,43 @@ struct SpaceRecipientRef {
     std::string userId;
 };
 
+/** A recipient's new role, for GroupApi::setSpaceRoles. Exactly one of `groupId` and `userId` is set. */
+struct SpaceRoleChange {
+    std::string groupId;
+    std::string userId;
+    /** "user" or "manager". */
+    std::string role;
+};
+
+/**
+ * Who of a Space's recipients may do what. Each rule is "managers" (a recipient whose role, its own or that of a
+ * recipient Group it acts through, is "manager"), "members" (any recipient) or "nobody"; `rotateKey` is never
+ * "nobody", so a stale key stays replaceable. Adding a Group takes `addGroupRecipients` and adding a user
+ * `addUserRecipients` (an addition of both kinds takes both); adding or removing a manager also takes
+ * `changeRoles`; deleting the Space is the managers'. Kept and enforced by the Bridge, not verified by the client (see GroupApi).
+ */
+struct SpaceRules {
+    /** Who may add recipient Groups ("nobody": nobody adds a Group). Default "managers". */
+    std::string addGroupRecipients = "managers";
+    /** Who may add recipient users ("nobody": nobody adds a user). Default "managers". */
+    std::string addUserRecipients = "managers";
+    /** Who may remove recipients. Default "managers". */
+    std::string removeRecipients = "managers";
+    /** Who may change recipients' roles (GroupApi::setSpaceRoles). Default "managers". */
+    std::string changeRoles = "managers";
+    /** Who may change these rules (GroupApi::updateSpaceRules). Default "managers". */
+    std::string changeRules = "managers";
+    /** Who may move the Space to a new key without removing anybody: "managers" or "members". Default "members". */
+    std::string rotateKey = "members";
+    /** Who may rewrite the public metadata. Default "managers". */
+    std::string editPublicMeta = "managers";
+    /** Who may rewrite the private metadata. Default "managers". */
+    std::string editPrivateMeta = "managers";
+};
+
 struct SpaceGroupRecipient {
     std::string groupId;
+    /** The Bridge's word, not signed. Empty in SpaceLogEntry::refreshedGroups: the history has no roles. */
     std::string role;
     /** The Group's epoch the current key is wrapped for. */
     int64_t keyVersion;
@@ -638,6 +678,7 @@ struct SpaceGroupRecipient {
 struct SpaceUserRecipient {
     std::string userId;
     std::string pubKey;
+    /** The Bridge's word, not signed. */
     std::string role;
 };
 
@@ -663,6 +704,20 @@ struct SpaceState {
     core::Buffer privateMeta;
     int64_t publicMetaVersion;
     int64_t privateMetaVersion;
+    /** The Space's rules, as the Bridge serves them (not signed). Empty strings for a Space that has none. */
+    SpaceRules rules;
+};
+
+/** A change of some of a Space's rules (GroupApi::updateSpaceRules): a rule left unset stays as it is. */
+struct SpaceRulesUpdate {
+    std::optional<std::string> addGroupRecipients;
+    std::optional<std::string> addUserRecipients;
+    std::optional<std::string> removeRecipients;
+    std::optional<std::string> changeRoles;
+    std::optional<std::string> changeRules;
+    std::optional<std::string> rotateKey;
+    std::optional<std::string> editPublicMeta;
+    std::optional<std::string> editPrivateMeta;
 };
 
 /** How the author of a value in a Space had access to it. */

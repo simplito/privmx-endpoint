@@ -1,12 +1,30 @@
 #include "privmx/endpoint/group/VarDeserializer.hpp"
 
+#include <set>
+
 #include <Poco/JSON/Array.h>
 #include <Poco/JSON/Object.h>
 
 #include <privmx/endpoint/core/CoreException.hpp>
 
+#include "privmx/endpoint/group/keytree/TreeCommits.hpp"
+
 using namespace privmx::endpoint;
 using namespace privmx::endpoint::core;
+namespace keytree = privmx::endpoint::group::keytree;
+
+namespace {
+
+// A misspelt key would otherwise be dropped, and the rule or recipient it meant left as it was.
+void requireOnlyKeys(const Poco::JSON::Object::Ptr& obj, const std::string& name, std::set<std::string> keys) {
+    for (const auto& [key, value] : *obj) {
+        if (keys.count(key) == 0) {
+            throw InvalidParamsException("field:" + name + "." + key + " is not one of its fields");
+        }
+    }
+}
+
+} // namespace
 
 template<>
 group::GroupMemberToAdd VarDeserializer::deserialize<group::GroupMemberToAdd>(
@@ -41,6 +59,7 @@ group::GroupRulesUpdate VarDeserializer::deserialize<group::GroupRulesUpdate>(
 ) {
     core::TypeValidator::validateObject(val, name);
     Poco::JSON::Object::Ptr obj = val.extract<Poco::JSON::Object::Ptr>();
+    requireOnlyKeys(obj, name, {keytree::TreeCommits::ruleFields().begin(), keytree::TreeCommits::ruleFields().end()});
     return {
         .addMembers = deserializeOptional<std::string>(obj->get("addMembers"), name + ".addMembers"),
         .removeMembers = deserializeOptional<std::string>(obj->get("removeMembers"), name + ".removeMembers"),
@@ -153,6 +172,69 @@ group::SpaceRecipientRef VarDeserializer::deserialize<group::SpaceRecipientRef>(
     return {
         .groupId = deserializeOptional<std::string>(obj->get("groupId"), name + ".groupId").value_or(std::string()),
         .userId = deserializeOptional<std::string>(obj->get("userId"), name + ".userId").value_or(std::string())
+    };
+}
+
+template<>
+group::SpaceRoleChange VarDeserializer::deserialize<group::SpaceRoleChange>(
+    const Poco::Dynamic::Var& val,
+    const std::string& name
+) {
+    core::TypeValidator::validateObject(val, name);
+    Poco::JSON::Object::Ptr obj = val.extract<Poco::JSON::Object::Ptr>();
+    requireOnlyKeys(obj, name, {"groupId", "userId", "role"});
+    return {
+        .groupId = deserializeOptional<std::string>(obj->get("groupId"), name + ".groupId").value_or(std::string()),
+        .userId = deserializeOptional<std::string>(obj->get("userId"), name + ".userId").value_or(std::string()),
+        .role = deserialize<std::string>(obj->get("role"), name + ".role")
+    };
+}
+
+// A rule left out stays unset: an update changes only the rules it names.
+template<>
+group::SpaceRulesUpdate VarDeserializer::deserialize<group::SpaceRulesUpdate>(
+    const Poco::Dynamic::Var& val,
+    const std::string& name
+) {
+    core::TypeValidator::validateObject(val, name);
+    Poco::JSON::Object::Ptr obj = val.extract<Poco::JSON::Object::Ptr>();
+    requireOnlyKeys(
+        obj, name,
+        {"addGroupRecipients", "addUserRecipients", "removeRecipients", "changeRoles", "changeRules", "rotateKey",
+         "editPublicMeta", "editPrivateMeta"}
+    );
+    const auto rule = [&](const char* field) {
+        return deserializeOptional<std::string>(obj->get(field), name + "." + field);
+    };
+    return {
+        .addGroupRecipients = rule("addGroupRecipients"),
+        .addUserRecipients = rule("addUserRecipients"),
+        .removeRecipients = rule("removeRecipients"),
+        .changeRoles = rule("changeRoles"),
+        .changeRules = rule("changeRules"),
+        .rotateKey = rule("rotateKey"),
+        .editPublicMeta = rule("editPublicMeta"),
+        .editPrivateMeta = rule("editPrivateMeta")
+    };
+}
+
+// As an update, a rule left out taking its default.
+template<>
+group::SpaceRules VarDeserializer::deserialize<group::SpaceRules>(
+    const Poco::Dynamic::Var& val,
+    const std::string& name
+) {
+    const auto set = deserialize<group::SpaceRulesUpdate>(val, name);
+    const group::SpaceRules defaults;
+    return {
+        .addGroupRecipients = set.addGroupRecipients.value_or(defaults.addGroupRecipients),
+        .addUserRecipients = set.addUserRecipients.value_or(defaults.addUserRecipients),
+        .removeRecipients = set.removeRecipients.value_or(defaults.removeRecipients),
+        .changeRoles = set.changeRoles.value_or(defaults.changeRoles),
+        .changeRules = set.changeRules.value_or(defaults.changeRules),
+        .rotateKey = set.rotateKey.value_or(defaults.rotateKey),
+        .editPublicMeta = set.editPublicMeta.value_or(defaults.editPublicMeta),
+        .editPrivateMeta = set.editPrivateMeta.value_or(defaults.editPrivateMeta),
     };
 }
 
