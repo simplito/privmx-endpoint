@@ -114,6 +114,7 @@ DECLARE_ENDPOINT_EXCEPTION(EndpointGroupException, GroupAlreadyExistsException, 
 DECLARE_ENDPOINT_EXCEPTION(EndpointGroupException, GroupWrongCreatorException, "The Group or Space was created by someone other than the expected user", 0x0022)
 // 0x0023 was GroupSubjectReboundException (removed with pinGroupToSubject): reserved, never reused.
 DECLARE_ENDPOINT_EXCEPTION(EndpointGroupException, CannotExtractSpaceChangedEventException, "Cannot extract SpaceChangedEvent", 0x0024)
+DECLARE_ENDPOINT_EXCEPTION(EndpointGroupException, GroupChangeNeedsAnotherManagerException, "Another manager has to make this change: it would leave the Group's metadata with no author allowed to write it", 0x0025)
 // clang-format on
 } // namespace group
 } // namespace endpoint

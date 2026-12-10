@@ -1228,6 +1228,32 @@ TEST_F(GroupTest, a_role_change_is_a_statement_every_member_verifies) {
     );
 }
 
+TEST_F(GroupTest, a_manager_that_wrote_the_metadata_cannot_demote_itself) {
+    // The refusal an app has to tell apart from any other bad call: another manager is there, so the change can be
+    // made - just not by this caller, whose metadata would be left with an author no rule lets write it.
+    std::string groupId = createGroupOf({user(1), user(2)});
+    const std::string user1 = userId(1);
+    const std::string user2 = userId(2);
+    ASSERT_NO_THROW({
+        groupApi->setGroupRoles(groupId, {group::GroupRoleChange{.userId = user2, .role = "manager"}});
+    });
+    EXPECT_THROW(
+        { groupApi->setGroupRoles(groupId, {group::GroupRoleChange{.userId = user1, .role = "user"}}); },
+        group::GroupChangeNeedsAnotherManagerException
+    );
+
+    disconnect();
+    connectAs(2);
+    ASSERT_NO_THROW({ groupApi->setGroupRoles(groupId, {group::GroupRoleChange{.userId = user1, .role = "user"}}); });
+    group::Group demoted;
+    ASSERT_NO_THROW({ demoted = groupApi->getGroup(groupId); });
+    EXPECT_EQ(errCode(demoted), 0);
+    EXPECT_EQ(demoted.publicMeta.stdString(), "public") << "carried forward by the manager that made the change";
+    EXPECT_EQ(std::find(demoted.managers.begin(), demoted.managers.end(), user1), demoted.managers.end());
+    disconnect();
+    connectAs(1);
+}
+
 TEST_F(GroupTest, the_rules_split_adding_from_removing) {
     std::string groupId = groupApi->createGroup(
         reader->getString("Context_1.contextId"), {user(1), user(2)}, {user(1)}, core::Buffer::from("public"),

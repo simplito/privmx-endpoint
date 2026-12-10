@@ -2470,7 +2470,8 @@ TEST_F(GroupApiLyingBridge, ANarrowingThatWouldStrandAPlaneIsRefusedBeforeSignin
     const std::string groupId = createGroup({"alice", "bob", "carol"});
     client("bob").updateGroupPublicMeta(groupId, core::Buffer::from("bob's"), 1);
     EXPECT_THROW(
-        client("alice").updateGroupRules(groupId, policyWith({{"editPublicMeta", "nobody"}})), core::InvalidParamsException
+        client("alice").updateGroupRules(groupId, policyWith({{"editPublicMeta", "nobody"}})),
+        GroupChangeNeedsAnotherManagerException
     );
     EXPECT_EQ(count("alice", "context.groupUpdatePolicy"), 0u);
     EXPECT_NO_THROW(client("alice").updateGroupRules(groupId, METADATA_TO_MANAGERS))
