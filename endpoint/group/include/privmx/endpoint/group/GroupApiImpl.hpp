@@ -531,7 +531,7 @@ private:
     void rememberSpaceLog(const keytree::SpaceLogState& state);
     std::map<std::string, keytree::SpaceLogState> storedSpacePins();
     void storeSpacePin(const keytree::SpaceLogState& state);
-    // `managers`: the recipients the Bridge names as managers ("g:" groupId, "u:" userId); a manager's standing is
+    // `managers`: the recipients the Bridge names as managers (by the recipient key of GroupApiImplSpaces.cpp); a manager's standing is
     // signed in first, so the Bridge's check of the caller's role finds it. Roles themselves are not signed.
     keytree::SpaceStatement signSpaceStatement(
         keytree::SpaceStatement statement,

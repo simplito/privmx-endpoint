@@ -67,6 +67,23 @@ void requireRole(const std::string& role) {
     }
 }
 
+// One key per recipient, whichever kind: a group and a user of the same id are two recipients.
+std::string recipientKey(bool isGroup, const std::string& id) {
+    return (isGroup ? "g:" : "u:") + id;
+}
+
+// Each recipient the Bridge serves, by `recipientKey`, with the role it gives it (the Bridge's word, not signed).
+std::map<std::string, std::string> servedRoles(const privmx::endpoint::group::server::SpaceInfo& space) {
+    std::map<std::string, std::string> roles;
+    for (const auto& group : space.groups) {
+        roles[recipientKey(true, group.groupId)] = group.role;
+    }
+    for (const auto& user : space.users) {
+        roles[recipientKey(false, user.userId)] = user.role;
+    }
+    return roles;
+}
+
 } // namespace
 
 std::string GroupApiImpl::deriveSpaceId(const std::string& contextId, const core::Buffer& idSeed) {
@@ -313,16 +330,10 @@ keytree::SpaceLogState GroupApiImpl::verifySpace(group::server::SpaceInfo& space
     // From here on the Space is what its statements say. The Bridge's own recipients and creator are replaced, not
     // compared: a caller of this never sees a recipient or a creator that nobody signed. Each recipient's role is the
     // Bridge's word (roles are not signed); a signed recipient it gives none is refused.
-    std::map<std::string, std::string> servedRoles;
-    for (const group::server::SpaceGroup& group : space.groups) {
-        servedRoles["g:" + group.groupId] = group.role;
-    }
-    for (const group::server::SpaceUser& user : space.users) {
-        servedRoles["u:" + user.userId] = user.role;
-    }
+    const std::map<std::string, std::string> roles = servedRoles(space);
     const auto roleOf = [&](const std::string& key) {
-        const auto found = servedRoles.find(key);
-        if (found == servedRoles.end() || (found->second != "user" && found->second != "manager")) {
+        const auto found = roles.find(key);
+        if (found == roles.end() || (found->second != "user" && found->second != "manager")) {
             throw GroupDataIntegrityException("Space " + space.id + ": a recipient the Bridge serves no role for");
         }
         return found->second;
@@ -333,7 +344,7 @@ keytree::SpaceLogState GroupApiImpl::verifySpace(group::server::SpaceInfo& space
     for (const keytree::SpaceLogGroup& group : state->groups) {
         group::server::SpaceGroup entry;
         entry.groupId = group.groupId;
-        entry.role = roleOf("g:" + group.groupId);
+        entry.role = roleOf(recipientKey(true, group.groupId));
         entry.groupKeyVersion = static_cast<std::int64_t>(group.groupKeyVersion);
         entry.groupPubKey = group.groupPubKey;
         space.groups.push_back(std::move(entry));
@@ -343,7 +354,7 @@ keytree::SpaceLogState GroupApiImpl::verifySpace(group::server::SpaceInfo& space
         group::server::SpaceUser entry;
         entry.userId = user.userId;
         entry.pubKey = user.pubKey;
-        entry.role = roleOf("u:" + user.userId);
+        entry.role = roleOf(recipientKey(false, user.userId));
         space.users.push_back(std::move(entry));
     }
     return state.value();
@@ -481,14 +492,9 @@ std::optional<std::string> GroupApiImpl::refusedRefresh(
 
 std::set<std::string> GroupApiImpl::spaceManagers(const group::server::SpaceInfo& space) {
     std::set<std::string> managers;
-    for (const group::server::SpaceGroup& group : space.groups) {
-        if (group.role == "manager") {
-            managers.insert("g:" + group.groupId);
-        }
-    }
-    for (const group::server::SpaceUser& user : space.users) {
-        if (user.role == "manager") {
-            managers.insert("u:" + user.userId);
+    for (const auto& [key, role] : servedRoles(space)) {
+        if (role == "manager") {
+            managers.insert(key);
         }
     }
     return managers;
@@ -513,14 +519,14 @@ keytree::SpaceStatement GroupApiImpl::signSpaceStatement(
         for (const keytree::SpaceLogUser& user : users) {
             if (user.userId == statement.signer &&
                 user.pubKey == ownPubKey &&
-                (managers.count("u:" + user.userId) != 0) == asManager) {
+                (managers.count(recipientKey(false, user.userId)) != 0) == asManager) {
                 statement.via.clear();
                 keytree::SpaceLog::sign(statement, _userPrivKey, std::nullopt);
                 return statement;
             }
         }
         for (const keytree::SpaceLogGroup& group : groups) {
-            if ((managers.count("g:" + group.groupId) != 0) != asManager) {
+            if ((managers.count(recipientKey(true, group.groupId)) != 0) != asManager) {
                 continue;
             }
             std::optional<privmx::crypto::PrivateKey> groupKey;
@@ -1175,7 +1181,10 @@ std::string GroupApiImpl::createSpace(
     std::set<std::string> managers;
     for (const SpaceRecipient& recipient : recipients) {
         if (recipient.role == "manager") {
-            managers.insert(recipient.user.has_value() ? "u:" + recipient.user->userId : "g:" + recipient.groupId);
+            managers.insert(
+                recipient.user.has_value() ? recipientKey(false, recipient.user->userId) :
+                                             recipientKey(true, recipient.groupId)
+            );
         }
     }
     statement = signSpaceStatement(std::move(statement), std::nullopt, managers);
@@ -1351,7 +1360,7 @@ void GroupApiImpl::setSpaceRoles(const std::string& spaceId, const std::vector<S
         }
         requireRole(change.role);
         const bool isGroup = !change.groupId.empty();
-        if (!named.insert((isGroup ? "g:" : "u:") + (isGroup ? change.groupId : change.userId)).second) {
+        if (!named.insert(recipientKey(isGroup, isGroup ? change.groupId : change.userId)).second) {
             throw core::InvalidParamsException("a recipient is named twice");
         }
         model.changes.push_back(
@@ -1393,7 +1402,7 @@ void GroupApiImpl::addSpaceRecipients(const std::string& spaceId, const std::vec
     for (const SpaceRecipient& recipient : recipients) {
         const bool isUser = recipient.user.has_value();
         const std::string id = isUser ? recipient.user->userId : recipient.groupId;
-        if (!named.insert((isUser ? "u:" : "g:") + id).second) {
+        if (!named.insert(recipientKey(!isUser, id)).second) {
             throw core::InvalidParamsException("recipient " + id + " is named twice");
         }
         // Present by the verified history; in which role by the Bridge's word.
@@ -1580,7 +1589,9 @@ std::int64_t GroupApiImpl::replaceSpaceKey(
     // A manager's rotation checks the ladder since the last prune, repairs what does not hold, and prunes the
     // earlier wraps only when all of it does: a recipient's garbage rungs never cost anyone the history. A manager by
     // the Bridge's roles, which it checks again: the standing signed in, a manager's when the caller has one.
-    if (managers.count(statement.via.empty() ? "u:" + statement.signer : "g:" + statement.via) != 0) {
+    if (managers.count(
+            statement.via.empty() ? recipientKey(false, statement.signer) : recipientKey(true, statement.via)
+        ) != 0) {
         auto [repairs, prune] = spaceLadderRepairs(space, MAX_SPACE_RUNGS_PER_REQUEST - model.rungs.size());
         if (!repairs.empty()) {
             model.repairRungs = std::move(repairs);
