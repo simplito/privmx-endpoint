@@ -24,9 +24,9 @@ JSON_STRUCT_EXT(EncryptedGroupRosterV5, core::dynamic::VersionedData, ENCRYPTED_
 
 // Written only by `updateGroupPublicMeta`; its DIO checksums cover `publicMeta` and `meta` and nothing else,
 // which is what makes the two planes separately writable and lets them sit at different epochs.
+// The bytes travel once: the Bridge parses them itself for the copy it filters on.
 #define ENCRYPTED_GROUP_PUBLIC_META_V5_FIELDS(F)                                                                       \
     F(publicMeta, std::string)                                                                                         \
-    F(publicMetaObject, Poco::Dynamic::Var)                                                                            \
     F(meta, std::string)                                                                                               \
     F(authorPubKey, std::string)                                                                                       \
     F(dio, std::string)
