@@ -270,7 +270,8 @@ Poco::Dynamic::Var VarSerializer::serialize<group::SpaceRules>(const group::Spac
     if (_options.addType) {
         obj->set("__type", "group$SpaceRules");
     }
-    obj->set("addRecipients", serialize(val.addRecipients));
+    obj->set("addGroupRecipients", serialize(val.addGroupRecipients));
+    obj->set("addUserRecipients", serialize(val.addUserRecipients));
     obj->set("removeRecipients", serialize(val.removeRecipients));
     obj->set("changeRoles", serialize(val.changeRoles));
     obj->set("changeRules", serialize(val.changeRules));

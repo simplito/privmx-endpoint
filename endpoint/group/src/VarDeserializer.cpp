@@ -180,7 +180,8 @@ group::SpaceRules VarDeserializer::deserialize<group::SpaceRules>(
     Poco::JSON::Object::Ptr obj = val.extract<Poco::JSON::Object::Ptr>();
     group::SpaceRules rules;
     for (auto [field, value] : std::initializer_list<std::pair<const char*, std::string*>>{
-             {"addRecipients", &rules.addRecipients},
+             {"addGroupRecipients", &rules.addGroupRecipients},
+             {"addUserRecipients", &rules.addUserRecipients},
              {"removeRecipients", &rules.removeRecipients},
              {"changeRoles", &rules.changeRoles},
              {"changeRules", &rules.changeRules},

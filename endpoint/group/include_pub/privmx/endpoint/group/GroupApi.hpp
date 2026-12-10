@@ -782,6 +782,10 @@ public:
      * in the Space, in the role and (for a user) with the key given, the call succeeds and does nothing: a retry
      * after a lost reply cannot be told from this. An empty list, a recipient named twice, a mix of present and
      * absent recipients, or one present in another role or with another key throws InvalidParamsException.
+     *
+     * Allowed by the Space's `addGroupRecipients` rule for Groups and `addUserRecipients` for users (both for an
+     * addition of both kinds; "nobody" means nobody may add that kind of recipient), and `changeRoles` too for a
+     * manager. The Bridge enforces the rules; the client does not check them.
      */
     void addSpaceRecipients(const std::string& spaceId, const std::vector<SpaceRecipient>& recipients);
     /**

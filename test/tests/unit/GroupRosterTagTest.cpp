@@ -942,12 +942,17 @@ TEST(SpaceEvents, OnePathOneEventType) {
 }
 
 TEST(SpaceRulesVar, ARuleLeftOutTakesItsDefaultAndEveryRuleSurvives) {
-    const auto json = privmx::utils::Utils::parseJsonObject(R"({"addRecipients": "members", "rotateKey": "managers"})");
+    const auto json = privmx::utils::Utils::parseJsonObject(
+        R"({"addGroupRecipients": "members", "addUserRecipients": "nobody", "rotateKey": "managers"})"
+    );
     const SpaceRules rules = core::VarDeserializer().deserialize<SpaceRules>(json, "rules");
-    EXPECT_EQ(rules.addRecipients, "members");
+    EXPECT_EQ(rules.addGroupRecipients, "members");
+    EXPECT_EQ(rules.addUserRecipients, "nobody");
     EXPECT_EQ(rules.rotateKey, "managers");
     EXPECT_EQ(rules.removeRecipients, "managers");
     const auto back = core::VarSerializer({}).serialize(rules).extract<Poco::JSON::Object::Ptr>();
-    EXPECT_EQ(back->size(), 7u);
-    EXPECT_EQ(back->getValue<std::string>("addRecipients"), "members");
+    EXPECT_EQ(back->size(), 8u);
+    EXPECT_EQ(back->getValue<std::string>("addGroupRecipients"), "members");
+    EXPECT_EQ(back->getValue<std::string>("addUserRecipients"), "nobody");
+    EXPECT_FALSE(back->has("addRecipients"));
 }

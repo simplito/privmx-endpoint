@@ -540,7 +540,8 @@ TEST_F(GroupSpaceTest, roles_and_rules_are_the_bridges_and_move_no_key) {
     );
     SpaceState state = groupApi->getSpace(spaceId);
     EXPECT_EQ(state.rules.editPublicMeta, "members");
-    EXPECT_EQ(state.rules.addRecipients, "managers");
+    EXPECT_EQ(state.rules.addGroupRecipients, "managers");
+    EXPECT_EQ(state.rules.addUserRecipients, "managers");
     switchTo(2);
     // A user may rewrite the public metadata under these rules, not the private.
     ASSERT_NO_THROW({ groupApi->updateSpacePublicMeta(spaceId, text("p2"), 1); });

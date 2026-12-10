@@ -1213,7 +1213,8 @@ SpaceState GroupApiImpl::toSpaceState(const group::server::SpaceInfo& space) {
         // The Bridge's word, as served: rules are not signed.
         .rules = space.rules.has_value() ?
             SpaceRules{
-                .addRecipients = space.rules->addRecipients,
+                .addGroupRecipients = space.rules->addGroupRecipients,
+                .addUserRecipients = space.rules->addUserRecipients,
                 .removeRecipients = space.rules->removeRecipients,
                 .changeRoles = space.rules->changeRoles,
                 .changeRules = space.rules->changeRules,
@@ -1221,7 +1222,7 @@ SpaceState GroupApiImpl::toSpaceState(const group::server::SpaceInfo& space) {
                 .editPublicMeta = space.rules->editPublicMeta,
                 .editPrivateMeta = space.rules->editPrivateMeta,
             } :
-            SpaceRules{"", "", "", "", "", "", ""},
+            SpaceRules{"", "", "", "", "", "", "", ""},
     };
     for (const group::server::SpaceGroup& group : space.groups) {
         state.groups.push_back(
@@ -1299,7 +1300,8 @@ group::server::SpaceRules GroupApiImpl::spaceRulesToWire(const SpaceRules& rules
         return value;
     };
     return group::server::SpaceRules{
-        .addRecipients = who(rules.addRecipients, "addRecipients", true),
+        .addGroupRecipients = who(rules.addGroupRecipients, "addGroupRecipients", true),
+        .addUserRecipients = who(rules.addUserRecipients, "addUserRecipients", true),
         .removeRecipients = who(rules.removeRecipients, "removeRecipients", true),
         .changeRoles = who(rules.changeRoles, "changeRoles", true),
         .changeRules = who(rules.changeRules, "changeRules", true),

@@ -460,7 +460,8 @@ JSON_STRUCT(SpaceGetStatementsResult, SPACE_GET_STATEMENTS_RESULT_FIELDS);
 // A Space's rules: the Bridge's state, enforced by it and not signed. Each "managers", "members" or "nobody";
 // `rotateKey` never "nobody".
 #define SPACE_RULES_FIELDS(F)                                                                                          \
-    F(addRecipients, std::string)                                                                                      \
+    F(addGroupRecipients, std::string)                                                                                 \
+    F(addUserRecipients, std::string)                                                                                  \
     F(removeRecipients, std::string)                                                                                   \
     F(changeRoles, std::string)                                                                                        \
     F(changeRules, std::string)                                                                                        \

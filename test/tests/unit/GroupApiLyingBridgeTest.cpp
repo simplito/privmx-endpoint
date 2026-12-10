@@ -404,6 +404,18 @@ struct Bridge {
         }
         if (method == "spaceAddRecipients") {
             const auto model = server::SpaceAddRecipientsModel::fromJSON(params);
+            // The kind's rule, as the Bridge enforces it (no rules stored: the defaults, managers).
+            const bool manager = std::any_of(space.info.users.begin(), space.info.users.end(), [&](const auto& u) {
+                return u.userId == caller && u.role == "manager";
+            });
+            for (const auto& recipient : model.recipients) {
+                const std::string rule = !space.info.rules.has_value() ? std::string("managers") :
+                    recipient.groupId.has_value()                     ? space.info.rules->addGroupRecipients :
+                                                                        space.info.rules->addUserRecipients;
+                if (rule == "nobody" || (rule == "managers" && !manager)) {
+                    bridgeError<srv::AccessDeniedException>();
+                }
+            }
             if (std::any_of(model.keys.begin(), model.keys.end(), [&](const auto& e) {
                     return e.keyVersion != space.info.keyVersion;
                 })) {
@@ -5537,14 +5549,15 @@ protected:
 TEST_F(GroupApiLyingBridgeSpaces, RolesAndRulesAreTheBridgesStateAndNoStatement) {
     quiet = true;
     SpaceRules rules;
-    rules.addRecipients = "members";
+    rules.addUserRecipients = "members";
     rules.rotateKey = "managers";
     const std::string spaceId = client("alice").createSpace(
         CONTEXT, {person("alice", "manager"), person("bob", "user")}, core::Buffer::from("pub"), core::Buffer::from("priv"),
         std::nullopt, rules
     );
     ASSERT_TRUE(bridge.spaces.at(spaceId).info.rules.has_value());
-    EXPECT_EQ(bridge.spaces.at(spaceId).info.rules->addRecipients, "members");
+    EXPECT_EQ(bridge.spaces.at(spaceId).info.rules->addUserRecipients, "members");
+    EXPECT_EQ(bridge.spaces.at(spaceId).info.rules->addGroupRecipients, "managers");
     EXPECT_EQ(client("bob").getSpace(spaceId).rules.rotateKey, "managers");
     const std::size_t statements = bridge.spaces.at(spaceId).statements.size();
 
@@ -5568,6 +5581,22 @@ TEST_F(GroupApiLyingBridgeSpaces, RolesAndRulesAreTheBridgesStateAndNoStatement)
     );
     EXPECT_EQ(count("alice", "context.spaceUpdateRules"), 1u);
     EXPECT_EQ(count("alice", "context.spaceSetRoles"), 1u);
+}
+
+TEST_F(GroupApiLyingBridgeSpaces, AddingAUserIsTheAddUserRecipientsRule) {
+    quiet = true;
+    addUsers({"dave", "erin"});
+    SpaceRules rules;
+    rules.addUserRecipients = "members";
+    const std::string spaceId = client("alice").createSpace(
+        CONTEXT, {person("alice", "manager"), person("bob", "user")}, core::Buffer::from("pub"), core::Buffer::from("priv"),
+        std::nullopt, rules
+    );
+    EXPECT_NO_THROW(client("bob").addSpaceRecipients(spaceId, {person("dave", "user")})) << "any recipient adds a user";
+    rules.addUserRecipients = "nobody";
+    client("alice").updateSpaceRules(spaceId, rules);
+    EXPECT_ANY_THROW(client("alice").addSpaceRecipients(spaceId, {person("erin", "user")})) << "nobody, a manager neither";
+    EXPECT_EQ(client("alice").getSpace(spaceId).users.size(), 3u);
 }
 
 TEST_F(GroupApiLyingBridgeSpaces, TheServedRolesAreTakenButNotTheServedRecipients) {
