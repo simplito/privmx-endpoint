@@ -105,7 +105,9 @@ auto UsersKeysResolver::init(
     auto deletedUsersIds{core::EndpointUtils::getDifference(oldUsersIds, newUsersIds)};
     auto addedUsersIds{core::EndpointUtils::getDifference(newUsersIds, oldUsersIds)};
 
-    if (moduleCurrentKey.dataStructureVersion < 2) {
+    // The diff is by userId, so a user given a new Context pubkey shows none: `forceGenerateNewKey` is how a
+    // manager re-wraps the history to the roster's current pubkeys. A V1 key is unsigned, so it is replaced.
+    if (moduleCurrentKey.dataStructureVersion < 2 || forceGenerateNewKey) {
         _usersToAddMissingKey = _new_users;
     } else {
         for (auto new_user : _new_users) {

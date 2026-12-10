@@ -19,6 +19,8 @@
 #include <Poco/Util/IniFileConfiguration.h>
 #include <privmx/endpoint/core/EventQueueImpl.hpp>
 #include <privmx/crypto/Crypto.hpp>
+#include <privmx/crypto/ecc/PrivateKey.hpp>
+#include <privmx/endpoint/core/BackendRequester.hpp>
 #include <privmx/utils/Utils.hpp>
 #include <privmx/endpoint/core/VarSerializer.hpp>
 #include <privmx/endpoint/core/Connection.hpp>
@@ -427,6 +429,48 @@ TEST_F(ThreadTest, updateThread_rewraps_keys_for_a_newly_added_user) {
     });
     disconnect();
     connectAs(ConnectionType::User2);
+    thread::Message message;
+    EXPECT_NO_THROW({ message = threadApi->getMessage(messageId(1)); });
+    EXPECT_EQ(errCode(message), 0);
+}
+
+TEST_F(ThreadTest, updateThread_rewraps_keys_for_a_member_given_a_new_context_key) {
+    // user_2 joins and so holds the key the seeded message was written under.
+    ASSERT_NO_THROW({
+        threadApi->updateThread(
+            threadId(1), users({1, 2}), users({1, 2}),
+            core::Buffer::from("public"), core::Buffer::from("private"), 1, false, false
+        );
+    });
+    const auto replacementKey = privmx::crypto::PrivateKey::generateRandom();
+    const core::UserWithPubKey rekeyed{
+        .userId=user(2).userId, .pubKey=replacementKey.getPublicKey().toBase58DER()
+    };
+    // The Context hands user_2 a new key, which leaves every key entry of theirs wrapped to the old one.
+    const std::string response = core::BackendRequester::backendRequest(
+        getPlatformUrl(), reader->getString("Api.apiKeyId"), reader->getString("Api.apiKeySecret"), 0,
+        "context/addUserToContext",
+        "{\"contextId\": \"" + contextId() + "\", \"userId\": \"" + rekeyed.userId + "\", \"userPubKey\": \"" +
+            rekeyed.pubKey + "\"}"
+    );
+    ASSERT_EQ(response.find("\"error\""), std::string::npos) << response;
+    // The roster diff is by userId, so this update shows none: the forced key generation is what carries
+    // the thread's history over to the new key.
+    ASSERT_NO_THROW({
+        threadApi->updateThread(
+            threadId(1), {user(1), rekeyed}, {user(1), rekeyed},
+            core::Buffer::from("public"), core::Buffer::from("private"), 2, false, true
+        );
+    });
+    disconnect();
+    connection = std::make_shared<core::Connection>(
+        core::Connection::connect(
+            replacementKey.toWIF(),
+            reader->getString("Login.solutionId"),
+            getPlatformUrl(reader->getString("Login.instanceUrl"))
+        )
+    );
+    threadApi = std::make_shared<thread::ThreadApi>(thread::ThreadApi::create(*connection));
     thread::Message message;
     EXPECT_NO_THROW({ message = threadApi->getMessage(messageId(1)); });
     EXPECT_EQ(errCode(message), 0);
