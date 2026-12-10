@@ -4792,6 +4792,30 @@ TEST_F(GroupApiLyingBridge, SECURITY_EachReadingCallTakesOneKindOfEnvelope) {
     EXPECT_EQ(client("bob").decryptAnonymous(groupId, message("m1"), anonymous).keyVersion, 1);
 }
 
+TEST_F(GroupApiLyingBridge, SECURITY_OnlyAReadThatReturnsTheCreatorReplaysTheChainForIt) {
+    // Sealing to a group's key (fetchGroupEpochs) does not use the creator: a fresh client reads the latest statement
+    // only, no walk from genesis. A later read that returns the creator still holds it to the chain's genesis.
+    quiet = true;
+    const std::string groupId = createGroup({"alice", "bob"});
+    selfUpdateBy("bob"); // seq 2: the creator is no longer the latest statement's committer
+    client("carol").encryptAsOutsider(CONTEXT, groupId, message("m1"), core::Buffer::from("x"), {});
+    EXPECT_EQ(count("carol", "context.groupGetTreeCommits"), 0u) << "no genesis walk for a seal";
+
+    // A genuine genesis of the same id by bob (a group deleted and recreated), served below the real chain.
+    CommitStatement foreign = TreeCommits::fromWire(bridge.tree.commits.front());
+    foreign.committer = "bob";
+    foreign.committerSeat = seatOf(bridge.tree.state, "bob").value();
+    TreeCommits::sign(foreign, bridge.users.at("bob"));
+    bridge.onCommits = [&](std::uint64_t from, std::uint64_t, server::GroupGetTreeCommitsResult& result) {
+        if (from == 0 && !result.commits.empty()) {
+            result.commits.front() = TreeCommits::toWire(foreign);
+        }
+    };
+    bridge.onRead = [](const std::string&, server::GroupInfo& info) { info.creator = "bob"; };
+    EXPECT_ANY_THROW(client("carol").getGroupPublicKey(CONTEXT, groupId));
+    EXPECT_GT(count("carol", "context.groupGetTreeCommits"), 0u) << "the creator is checked off the chain";
+}
+
 TEST_F(GroupApiLyingBridge, AnOutsiderWritesSignedAndCannotReadBack) {
     quiet = true;
     const std::string groupId = createGroup({"alice", "bob"});

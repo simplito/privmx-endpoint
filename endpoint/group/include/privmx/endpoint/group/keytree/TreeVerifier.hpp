@@ -82,7 +82,10 @@ public:
 
     // A `groupGet` answer for a reader or writer that may hold no seat: its latest statement is genuine and describes
     // the served grant key, counters and members. No tree is checked. Throws GroupDataIntegrityException.
-    void verifyListed(const server::GroupInfo& summary, const Environment& environment);
+    // `checkCreator`: the served creator is held to the genesis committer (`assertCreator`, a chain replay on first
+    // contact). Only for a read that returns the creator; without it, a pin it stores gets no creator, which a later
+    // check fills in.
+    void verifyListed(const server::GroupInfo& summary, const Environment& environment, bool checkCreator = true);
 
     // The latest statements of several `groupGet` answers, put to the UserVerifier in one call, so that
     // `verifyListed` on each finds its statement checked already. Refuses nothing itself.

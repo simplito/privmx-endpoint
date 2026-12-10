@@ -560,7 +560,8 @@ std::optional<GroupApiImpl::RosterView> GroupApiImpl::publicRosterOf(
             return std::nullopt;
         }
         _treeVerifier.preverifyListed({group}, VerifiedGroup::treeEnvironment(_serverApi, _connection, std::string()));
-        _treeVerifier.verifyListed(group, VerifiedGroup::treeEnvironment(_serverApi, _connection, group.id));
+        // The roster is what this reads, not the creator: no chain replay for it.
+        _treeVerifier.verifyListed(group, VerifiedGroup::treeEnvironment(_serverApi, _connection, group.id), false);
         if (group.treeCommit->seq < static_cast<std::int64_t>(_treeVerifier.pinnedSeq(group.id))) {
             return std::nullopt;
         }
@@ -637,7 +638,10 @@ std::unordered_map<std::string, core::GroupEpochInfo> GroupApiImpl::fetchGroupEp
                 continue;
             }
             try {
-                _treeVerifier.verifyListed(group, VerifiedGroup::treeEnvironment(_serverApi, _connection, group.id));
+                // The creator is not what this reads: no chain replay for it.
+                _treeVerifier.verifyListed(
+                    group, VerifiedGroup::treeEnvironment(_serverApi, _connection, group.id), false
+                );
             } catch (const std::exception& e) {
                 LOG_WARN("[fetchGroupEpochs] group ", group.id, " failed verification: ", e.what())
                 continue;

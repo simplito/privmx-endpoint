@@ -70,8 +70,9 @@ std::string TreeVerifier::assertCreator(
         // Taken only off a chain verified from seq 1 to `latest`: a genesis served on its own could be a genuine one
         // of an earlier group under the same derived id. `latest` is verified by the caller, so at seq 1 it is the
         // genesis itself.
-        // ponytail: O(chain length) once per group per device (memoized by `openersAt`); a genesis digest in every
-        // statement would make it one fetch.
+        // ponytail: O(chain length) once per group per device (memoized by `openersAt`), and only on reads that
+        // return the creator (member reads, getGroup, getGroupPublicKey); a genesis digest in every statement would
+        // make it one fetch.
         creator = latest.seq == 1 ?
             (latest.op == CommitOp::Create ? latest.committer : std::string()) :
             openersAt(groupId, contextId, latest.seq, TreeCommits::digest(latest), environment).head.creator;
@@ -720,7 +721,7 @@ void TreeVerifier::storeLocked(
     stored.seenAt = nowMs();
 }
 
-void TreeVerifier::verifyListed(const server::GroupInfo& summary, const Environment& environment) {
+void TreeVerifier::verifyListed(const server::GroupInfo& summary, const Environment& environment, bool checkCreator) {
     if (!summary.treeCommit.has_value() || !inItsContext(summary)) {
         throw GroupDataIntegrityException("no latest statement, or a group id that is not its context's");
     }
@@ -731,7 +732,8 @@ void TreeVerifier::verifyListed(const server::GroupInfo& summary, const Environm
     bool checkedNow = movesPin(summary.id, latest);
     verifyStatements(summary.id, summary.contextId, {latest}, environment, checkedNow);
     const auto creator = [&] {
-        return assertCreator(summary.id, summary.contextId, summary.creator, latest, environment);
+        return checkCreator ? assertCreator(summary.id, summary.contextId, summary.creator, latest, environment) :
+                              std::string(); // pinned without one: never taken as a checked creator
     };
 
     // A group this process has verified is taken only as a continuation of that state; below the pin is the caller's.

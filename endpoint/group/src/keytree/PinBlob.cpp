@@ -253,6 +253,12 @@ Pin PinBlob::higher(const Pin* mine, const Pin* other) {
             kept.seenAt = std::max(kept.seenAt, side->seenAt);
         }
     }
+    // A group has one creator: a record pinned without it (a read that did not check it) takes the other's.
+    for (const Pin* side : {m, r}) {
+        if (kept.seq > 0 && kept.creator.empty() && side != nullptr && side->contextId == kept.contextId) {
+            kept.creator = side->creator;
+        }
+    }
     return kept;
 }
 

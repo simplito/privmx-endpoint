@@ -276,7 +276,8 @@ struct GroupSummary {
     int64_t createDate;
 
     /**
-     * ID of user who created the Group
+     * ID of user who created the Group, as the Bridge's listing serves it: not verified. For a verified creator (the
+     * committer of the Group's first statement) use GroupApi::getGroupPublicKey or GroupApi::getGroup.
      */
     std::string creator;
 
