@@ -10,6 +10,7 @@
 #include <privmx/endpoint/group/GroupApi.hpp>
 #include <privmx/endpoint/group/GroupException.hpp>
 #include <privmx/endpoint/group/VarSerializer.hpp>
+#include <privmx/endpoint/core/ConvertedExceptions.hpp>
 #include <privmx/endpoint/core/CoreException.hpp>
 
 using namespace privmx::endpoint;
@@ -757,11 +758,29 @@ TEST_F(GroupTest, envelope_signed_by_a_non_member) {
 
     disconnect();
     connectAs(2);
-    // A group shows its key to nobody outside it until a manager says so: there is nothing to seal to.
-    EXPECT_ANY_THROW({ groupApi->getGroupPublicKey(contextId, groupId); });
-    EXPECT_ANY_THROW({
-        groupApi->encryptAsOutsider(contextId, groupId, messagePath("lab1"), core::Buffer::from("a signed result"));
-    });
+    // A group shows its key to nobody outside it until a manager says so: there is nothing to seal to. What the
+    // bridge answered is what the caller is told, never an integrity failure.
+    EXPECT_THROW(
+        { groupApi->getGroupPublicKey(contextId, groupId); }, server::GroupDoesNotExistException
+    );
+    EXPECT_THROW(
+        {
+            groupApi->encryptAsOutsider(
+                contextId, groupId, messagePath("lab1"), core::Buffer::from("a signed result")
+            );
+        },
+        server::GroupDoesNotExistException
+    );
+    // Naming it as a further recipient of an envelope of one's own group is the same refusal.
+    const std::string ownGroup = createGroupOf({user(2)});
+    group::EncryptOptions alsoForHidden;
+    alsoForHidden.alsoFor.push_back({.groupId = groupId, .user = std::nullopt});
+    EXPECT_THROW(
+        {
+            groupApi->encrypt(ownGroup, messagePath("d1"), core::Buffer::from("a note"), alsoForHidden);
+        },
+        server::GroupDoesNotExistException
+    );
     // And only a manager can say so.
     EXPECT_ANY_THROW({ groupApi->setGroupVisibility(groupId, "context"); });
 
