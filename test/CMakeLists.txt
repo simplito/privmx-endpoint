@@ -99,9 +99,6 @@ target_link_libraries(test_e2e_SearchConcurrencyTest privmx privmxendpointcore p
 
 add_executable(test_e2e_SearchOptimizationTest ${CMAKE_CURRENT_SOURCE_DIR}/tests/e2e/SearchOptimizationTest.cpp)
 target_link_libraries(test_e2e_SearchOptimizationTest privmx privmxendpointcore privmxendpointstore privmxendpointkvdb privmxendpointlock privmxendpointsearch Poco::Foundation Poco::Util GTest::GTest GTest::Main)
-# Timings under latency, run by hand (all cases DISABLED_), see the file
-add_executable(test_e2e_SearchBenchmark ${CMAKE_CURRENT_SOURCE_DIR}/tests/e2e/SearchBenchmark.cpp)
-target_link_libraries(test_e2e_SearchBenchmark privmx privmxendpointcore privmxendpointstore privmxendpointkvdb privmxendpointlock privmxendpointsearch Poco::Foundation Poco::Util GTest::GTest)
 # Crash safety of commits, run by hand (all cases DISABLED_), see the file
 add_executable(test_e2e_SearchCrashTest ${CMAKE_CURRENT_SOURCE_DIR}/tests/e2e/SearchCrashTest.cpp)
 target_link_libraries(test_e2e_SearchCrashTest privmx privmxendpointcore privmxendpointstore privmxendpointkvdb privmxendpointlock privmxendpointsearch Poco::Foundation Poco::Util GTest::GTest)
