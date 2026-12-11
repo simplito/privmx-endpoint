@@ -30,7 +30,7 @@ class GroupApiImpl;
  * changes are attributable in the group log (getGroupLog), metadata edits by their author. The Bridge alone cannot
  * add, remove or reseat anyone. The creator is signed (it signs the Group's first statement) and verified.
  *
- * A Group created before group rules existed (Bridge 3.1.0) is refused with server::GroupRulesUnsupportedException
+ * A Group created before group rules existed (Bridge 4.0.0) is refused with server::GroupRulesUnsupportedException
  * on every commit: it must be recreated.
  *
  * A membership or key change that failed may still take effect: the Bridge may have applied it and lost or

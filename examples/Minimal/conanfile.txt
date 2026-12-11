@@ -1,5 +1,5 @@
 [requires]
-privmx-endpoint/2.2.5
+privmx-endpoint/2.9.0
 
 [generators]
 CMakeDeps
