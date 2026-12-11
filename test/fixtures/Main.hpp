@@ -6,6 +6,9 @@
 
 std::string BRIDGE_URL;
 std::string INI_FILE_PATH;
+// Set by the runner when the test shares a long-lived bridge: fixtures that support it then work in a context of
+// their own instead of the dataset's, so tests neither see nor disturb each other's data.
+bool OWN_CONTEXT = false;
 
 
 int main(int argc, char** argv) {
@@ -17,6 +20,8 @@ int main(int argc, char** argv) {
             BRIDGE_URL = argv[++i];
         } else if ((arg == "--ini_file_path" || arg == "-i") && i + 1 < argc) {
             INI_FILE_PATH = argv[++i];
+        } else if (arg == "--own_context") {
+            OWN_CONTEXT = true;
         }
     }
 

@@ -2,10 +2,16 @@
 #define _PRIVMXLIB_TEST_BASEGROUPTEST_HPP_
 
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <gtest/gtest.h>
 #include "./BaseTest.hpp"
+#include <vector>
+#include <Poco/JSON/Object.h>
 #include <Poco/Util/IniFileConfiguration.h>
+#include <privmx/crypto/ecc/PrivateKey.hpp>
+#include <privmx/endpoint/core/BackendRequester.hpp>
+#include <privmx/utils/Utils.hpp>
 #include <privmx/endpoint/core/Connection.hpp>
 #include <privmx/endpoint/core/EventQueueImpl.hpp>
 #include <privmx/endpoint/core/Types.hpp>
@@ -28,6 +34,10 @@
  * already holds must disconnect() first.
  *
  * Group creation and container grants stay in the individual test files: what a group is for differs per module.
+ *
+ * With --own_context (OWN_CONTEXT) openReader() creates a fresh Context in the dataset's Solution and registers
+ * user_1..user_3 in it under the same ids but freshly generated keys; privKeyOf/user/contextId answer from it.
+ * A test that only reaches the dataset through these helpers can then run on a long-lived shared bridge.
  */
 
 namespace privmx {
@@ -39,10 +49,48 @@ protected:
 
     void openReader() {
         reader = new Poco::Util::IniFileConfiguration(INI_FILE_PATH);
+        if (OWN_CONTEXT) {
+            createOwnContext();
+        }
     }
 
     std::string privKeyOf(int index) {
+        if (!ownContextId.empty()) {
+            return ownKeys.at(index - 1).toWIF();
+        }
         return reader->getString("Login.user_" + std::to_string(index) + "_privKey");
+    }
+
+    std::string managementRequest(const std::string& method, Poco::JSON::Object::Ptr params) {
+        const std::string response = privmx::endpoint::core::BackendRequester::backendRequest(
+            getPlatformUrl(), reader->getString("Api.apiKeyId"), reader->getString("Api.apiKeySecret"), 0,
+            method, privmx::utils::Utils::stringify(params)
+        );
+        if (response.find("\"error\"") != std::string::npos) {
+            throw std::runtime_error(method + " failed: " + response);
+        }
+        return response;
+    }
+
+    void createOwnContext() {
+        Poco::JSON::Object::Ptr context = new Poco::JSON::Object();
+        context->set("solution", reader->getString("Login.solutionId"));
+        context->set("name", "e2e-" + randomReadableString(12));
+        context->set("description", "own context of one e2e test");
+        context->set("scope", "private");
+        const auto created = privmx::utils::Utils::parseJsonObject(managementRequest("context/createContext", context));
+        const std::string newContextId = created->getObject("result")->getValue<std::string>("contextId");
+        std::vector<privmx::crypto::PrivateKey> keys;
+        for (int index = 1; index <= 3; ++index) {
+            keys.push_back(privmx::crypto::PrivateKey::generateRandom());
+            Poco::JSON::Object::Ptr user = new Poco::JSON::Object();
+            user->set("contextId", newContextId);
+            user->set("userId", userId(index));
+            user->set("userPubKey", keys.back().getPublicKey().toBase58DER());
+            managementRequest("context/addUserToContext", user);
+        }
+        ownContextId = newContextId;
+        ownKeys = keys;
     }
 
     std::string userId(int index) {
@@ -54,12 +102,13 @@ protected:
         const std::string n = std::to_string(index);
         return privmx::endpoint::core::UserWithPubKey{
             .userId = reader->getString("Login.user_" + n + "_id"),
-            .pubKey = reader->getString("Login.user_" + n + "_pubKey")
+            .pubKey = ownContextId.empty() ? reader->getString("Login.user_" + n + "_pubKey")
+                                           : ownKeys.at(index - 1).getPublicKey().toBase58DER()
         };
     }
 
     std::string contextId() {
-        return reader->getString("Context_1.contextId");
+        return ownContextId.empty() ? reader->getString("Context_1.contextId") : ownContextId;
     }
 
     // getPlatformUrl answers from BRIDGE_URL and ignores what it is handed; the ini key goes in for the record.
@@ -78,6 +127,9 @@ protected:
     }
 
     Poco::Util::IniFileConfiguration::Ptr reader;
+    // Set only under OWN_CONTEXT: the test's own Context and user_1..user_3's keys in it.
+    std::string ownContextId;
+    std::vector<privmx::crypto::PrivateKey> ownKeys;
 };
 
 class BaseGroupTest : public BaseGroupIdentityTest {

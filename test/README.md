@@ -36,6 +36,8 @@ docker compose down
 
 `run_tests.sh` and `bridge.sh` bring this up and tear it down for you; do it by hand only when driving `e2e_runner.py` yourself.
 
+To run beside other stacks on the same docker host, point the runner elsewhere with `PRIVMX_E2E_MONGO_PORT` (27017), `PRIVMX_E2E_MONGO_HOST` (Mongo's name in the network, `test_mongodb`), `PRIVMX_E2E_NETWORK`, `PRIVMX_E2E_BRIDGE_PORT` (first Bridge host port, 3001) and `PRIVMX_E2E_NAME_PREFIX` (container and database names, `privmx_e2e`).
+
 ### Python
 
 The runner keeps its own virtual environment in `test/runner/.venv`, built from `runner/requirements.txt` (`requests`, `pymongo`). It bootstraps and re-executes itself on the first run that finds the dependencies missing, so setup is usually automatic. To do it up front:
@@ -113,7 +115,7 @@ python3 test/runner/e2e_runner.py
 | `--index N` | Worker index for `--start-bridge`: container name and host port `3001 + N` |
 | `--docker-image IMAGE` | Bridge image (default: `hub.simplito.com/privmx/privmx-bridge:dev`) |
 
-Each test gets a **freshly created Bridge container and database**, seeded from the dataset and dropped afterwards, and a failing test is retried once. Paths are resolved relative to the current directory, then `test/runner/`, then `test/`, then the repository root, so both of these work:
+The dataset is migrated and snapshotted once at the start, so every Bridge boots only once, on a database that is already seeded. Suites listed in `SHARED_BRIDGE_SUITES` (`runner/e2e_tests.py`) run with `--own_context`: their fixture (`BaseGroupIdentityTest`) creates a Context and user_1..user_3 with fresh keys of its own through the management API, so they share **one long-lived Bridge per worker** with nothing reset in between. Every other test still gets a **freshly seeded Bridge** of its own, because it reads dataset containers, `Context_1`/`Context_2` directly or instance-wide listings. A failing test gets a fresh Bridge and is retried once. If MongoDB itself stops answering, the run aborts. Paths are resolved relative to the current directory, then `test/runner/`, then `test/`, then the repository root, so both of these work:
 
 ```bash
 python3 test/runner/e2e_runner.py --tests-dir build --dataset-dir env/datasets/Dataset
@@ -139,12 +141,12 @@ python3 test/runner/e2e_runner.py -- --gtest_repeat=2 --gtest_break_on_failure
 
 ## Datasets
 
-A dataset is a snapshot of a seeded Bridge. The runner recreates that state for every test, from:
+A dataset is a snapshot of a seeded Bridge. The runner restores that state before every test, from:
 
 | Entry | Purpose |
 |-------|---------|
 | `ServerData.ini` | Solution, context ids, API key, and user keys the tests log in with |
-| `mongo_collections/*.json` | Collections inserted into the fresh per-test database |
+| `mongo_collections/*.json` | Collections inserted into the database before each test |
 | `storage/` | Files copied into the Bridge container |
 | `migration.json` | Pins the Bridge to the migration the dataset was created at |
 

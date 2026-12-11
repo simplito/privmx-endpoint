@@ -14,7 +14,7 @@ import e2e_common
 requests = None
 MongoClient = None
 
-DOCKER_NETWORK = "endpoint_e2e_testing_network"
+DOCKER_NETWORK = e2e_common.DOCKER_NETWORK
 BACKEND_READY_TIMEOUT_SECONDS = 5
 # Per-test writes ride out an election or a container restart, like the bridge start timeout.
 MONGO_PRIMARY_TIMEOUT_SECONDS = 30
@@ -42,6 +42,10 @@ def load_runtime_dependencies() -> None:
     MongoClient = mongo_client_class
 
 
+class MongoUnavailable(RuntimeError):
+    """Mongo itself is down, so every further test would fail the same way; the run aborts instead."""
+
+
 def wait_for_writable_primary(client: Any, timeout_seconds: int = MONGO_PRIMARY_TIMEOUT_SECONDS) -> None:
     # directConnection skips primary selection, so a write during an election fails with
     # NotWritablePrimary. Mongo runs as a one-node replica set, so it elects itself shortly.
@@ -55,7 +59,7 @@ def wait_for_writable_primary(client: Any, timeout_seconds: int = MONGO_PRIMARY_
         except Exception as exc:
             last_state = str(exc)
         if time.monotonic() >= deadline:
-            raise RuntimeError(f"MongoDB did not become a writable primary in {timeout_seconds}s ({last_state}).")
+            raise MongoUnavailable(f"MongoDB did not become a writable primary in {timeout_seconds}s ({last_state}).")
         time.sleep(0.2)
 
 
@@ -64,7 +68,7 @@ def check_backend_ready() -> None:
 
     try:
         client = MongoClient(
-            "mongodb://localhost:27017/?directConnection=true",
+            f"mongodb://localhost:{e2e_common.MONGO_PORT}/?directConnection=true",
             serverSelectionTimeoutMS=BACKEND_READY_TIMEOUT_SECONDS * 1000,
         )
         try:
@@ -72,7 +76,7 @@ def check_backend_ready() -> None:
         finally:
             client.close()
     except Exception as exc:
-        raise RuntimeError(f"MongoDB is not usable at localhost:27017: {exc} {hint}") from exc
+        raise RuntimeError(f"MongoDB is not usable at localhost:{e2e_common.MONGO_PORT}: {exc} {hint}") from exc
 
     rc, _, _ = e2e_common.run_command(["docker", "network", "inspect", DOCKER_NETWORK])
     if rc != 0:
@@ -114,27 +118,57 @@ def load_mongo_dataset(db: Any, dataset_path: str) -> None:
             print(f"Failed to load {file_path.name}: {exc}")
 
 
-def load_bridge_dataset(dataset_path: str, bridge_container_name: str) -> None:
+def stage_storage(dataset_path: str) -> Path | None:
+    # Staged once per run: docker cp keeps the modes, and the bridge user needs to write the files.
     full_path = Path(dataset_path) / "storage"
     if not full_path.exists():
+        return None
+    staged_storage = Path(tempfile.mkdtemp(prefix="privmx_e2e_storage_")) / "storage"
+    shutil.copytree(full_path, staged_storage)
+    for entry in (staged_storage, *staged_storage.rglob("*")):
+        os.chmod(entry, 0o777)
+    return staged_storage
+
+
+def copy_storage(storage_dir: Path | None, bridge_container_name: str) -> None:
+    if storage_dir is None:
         return
-
-    staging_dir = Path(tempfile.mkdtemp(prefix="privmx_e2e_storage_"))
-    try:
-        staged_storage = staging_dir / "storage"
-        shutil.copytree(full_path, staged_storage)
-        for entry in (staged_storage, *staged_storage.rglob("*")):
-            os.chmod(entry, 0o777)
-        e2e_common.require_command_success(
-            ["docker", "cp", str(staged_storage), f"{bridge_container_name}:/work/privmx-bridge"],
-            action="Loading bridge dataset",
-        )
-    finally:
-        shutil.rmtree(staging_dir, ignore_errors=True)
+    e2e_common.require_command_success(
+        ["docker", "cp", str(storage_dir), f"{bridge_container_name}:/work/privmx-bridge"],
+        action="Loading bridge dataset",
+    )
 
 
-def stop_container(container_name: str) -> None:
-    e2e_common.run_command(["docker", "stop", "-t", str(e2e_common.STOP_GRACE_SECONDS), container_name])
+@dataclass
+class Dataset:
+    # collection name -> (index specs, documents), taken from a migrated and seeded database
+    collections: dict[str, tuple[list[Any], list[Any]]]
+    storage_dir: Path | None
+    migration_id: str | None
+
+
+def snapshot_database(db: Any) -> dict[str, tuple[list[Any], list[Any]]]:
+    snapshot = {}
+    for name in db.list_collection_names():
+        if name.startswith("system."):
+            continue
+        indexes = [
+            {key: value for key, value in spec.items() if key not in ("v", "ns")}
+            for spec in db[name].list_indexes()
+            if spec["name"] != "_id_"
+        ]
+        snapshot[name] = (indexes, list(db[name].find()))
+    return snapshot
+
+
+def restore_database(db: Any, dataset: Dataset) -> None:
+    wait_for_writable_primary(db.client)
+    for name, (indexes, docs) in dataset.collections.items():
+        db.create_collection(name)
+        if indexes:
+            db.command("createIndexes", name, indexes=indexes)
+        if docs:
+            db[name].insert_many(docs)
 
 
 def ensure_container_running(container_name: str) -> None:
@@ -152,7 +186,7 @@ def ensure_container_running(container_name: str) -> None:
         raise RuntimeError(f"Container {container_name} stopped unexpectedly.")
 
 
-def wait_for_server_ready(port: int, container_name: str, timeout_seconds: int = 30) -> None:
+def wait_for_server_ready(port: int, container_name: str, timeout_seconds: int = 60) -> None:
     url = f"http://localhost:{port}/privmx-configuration.json"
     deadline = time.time() + timeout_seconds
     next_container_check = 0.0
@@ -199,14 +233,13 @@ def resolve_dataset_migration_id(dataset_dir_path: str) -> str | None:
     return latest["_id"]
 
 
-def create_bridge_docker(index: int, docker_image: str, dataset_dir_path: str) -> BridgeInfo:
-    host_port = 3001 + index
-    container_name = f"privmx_e2e_worker_{index}"
-    db_name = f"privmx_e2e_db_{index}"
-    internal_mongo_url = f"mongodb://test_mongodb:27017/{db_name}"
-    local_mongo_url = f"mongodb://localhost:27017/{db_name}?directConnection=true"
-
-    migration_id = resolve_dataset_migration_id(dataset_dir_path)
+def create_bridge_docker(index: int, docker_image: str, dataset: Dataset) -> BridgeInfo:
+    """Seeds the database and storage before the first boot, so the bridge starts only once."""
+    host_port = e2e_common.BRIDGE_BASE_PORT + index
+    container_name = f"{e2e_common.NAME_PREFIX}_worker_{index}"
+    db_name = f"{e2e_common.NAME_PREFIX}_db_{index}"
+    internal_mongo_url = f"mongodb://{e2e_common.MONGO_HOST_IN_NETWORK}:27017/{db_name}"
+    local_mongo_url = f"mongodb://localhost:{e2e_common.MONGO_PORT}/{db_name}?directConnection=true"
 
     env_list = [
         "PRIVMX_PORT=3000",
@@ -219,52 +252,52 @@ def create_bridge_docker(index: int, docker_image: str, dataset_dir_path: str) -
         "PMX_STREAMS_TURN_SERVER=turn:127.0.0.1:3478",
         "PMX_STREAMS_TURN_SERVER_SECRET=my-secret-key",
     ]
-    if migration_id:
-        env_list.append(f"PMX_MIGRATION={migration_id}")
+    if dataset.migration_id:
+        env_list.append(f"PMX_MIGRATION={dataset.migration_id}")
 
     # Keep server selection well under the primary wait, so an unreachable mongo still gets retried.
     mongo_client = MongoClient(local_mongo_url, serverSelectionTimeoutMS=BACKEND_READY_TIMEOUT_SECONDS * 1000)
-    e2e_common.run_command(["docker", "rm", "-f", container_name])
-    wait_for_writable_primary(mongo_client)
-    mongo_client.drop_database(db_name)
-
-    cmd = [
-        "docker",
-        "run",
-        "-d",
-        "--name",
-        container_name,
-        "-p",
-        f"{host_port}:3000",
-        "--network",
-        DOCKER_NETWORK,
-        "--label",
-        "com.docker.compose.project=endpoint_e2e_testing",
-        "--label",
-        "com.docker.compose.service=e2e_worker",
-        "--label",
-        "com.docker.compose.oneoff=False",
-    ]
-    for env_var in env_list:
-        cmd.extend(["-e", env_var])
-    cmd.extend(
-        [
-            "--add-host",
-            "host.docker.internal:host-gateway",
-            docker_image,
-        ]
-    )
-
-    e2e_common.require_command_success(cmd, action=f"Starting bridge container {container_name}")
-    wait_for_server_ready(host_port, container_name)
-
-    return BridgeInfo(
+    bridge_info = BridgeInfo(
         host_port=host_port,
         container_name=container_name,
         mongo_url=internal_mongo_url,
         db=mongo_client[db_name],
         mongo_client=mongo_client,
     )
+    try:
+        e2e_common.run_command(["docker", "rm", "-f", container_name])
+        wait_for_writable_primary(mongo_client)
+        mongo_client.drop_database(db_name)
+        restore_database(bridge_info.db, dataset)
+
+        cmd = [
+            "docker",
+            "create",
+            "--name",
+            container_name,
+            "-p",
+            f"{host_port}:3000",
+            "--network",
+            DOCKER_NETWORK,
+            "--label",
+            "com.docker.compose.project=endpoint_e2e_testing",
+            "--label",
+            "com.docker.compose.service=e2e_worker",
+            "--label",
+            "com.docker.compose.oneoff=False",
+        ]
+        for env_var in env_list:
+            cmd.extend(["-e", env_var])
+        cmd.extend(["--add-host", "host.docker.internal:host-gateway", docker_image])
+
+        e2e_common.require_command_success(cmd, action=f"Creating bridge container {container_name}")
+        copy_storage(dataset.storage_dir, container_name)
+        e2e_common.require_command_success(["docker", "start", container_name], action=f"Starting {container_name}")
+        wait_for_server_ready(host_port, container_name)
+    except Exception:
+        destroy_bridge_docker(bridge_info)
+        raise
+    return bridge_info
 
 
 def destroy_bridge_docker(bridge_info: BridgeInfo) -> None:
@@ -276,19 +309,26 @@ def destroy_bridge_docker(bridge_info: BridgeInfo) -> None:
     e2e_common.run_command(["docker", "rm", "-f", bridge_info.container_name])
 
 
-def prepare_bridge_context(bridge_info: BridgeInfo, dataset_dir_path: str) -> None:
-    container_name = bridge_info.container_name
-    host_port = bridge_info.host_port
+def prepare_dataset(index: int, docker_image: str, dataset_dir_path: str) -> Dataset:
+    """Pays the two boots every test used to need once per run, and snapshots the result.
 
-    try:
-        # create_bridge_docker already booted the container once, so it only needs stopping to be seeded.
-        stop_container(container_name)
+    The first boot migrates an empty database up to PMX_MIGRATION; the second runs the migrations past it on the
+    seeded data. Test bridges then start on a fully migrated database and boot only once.
+    """
+    dataset = Dataset(collections={}, storage_dir=None, migration_id=resolve_dataset_migration_id(dataset_dir_path))
+    for seed in (True, False):
+        bridge_info = create_bridge_docker(index, docker_image, dataset)
+        try:
+            e2e_common.run_command(["docker", "rm", "-f", bridge_info.container_name])
+            if seed:
+                load_mongo_dataset(bridge_info.db, dataset_dir_path)
+            dataset.collections = snapshot_database(bridge_info.db)
+        finally:
+            destroy_bridge_docker(bridge_info)
+    dataset.storage_dir = stage_storage(dataset_dir_path)
+    return dataset
 
-        load_mongo_dataset(bridge_info.db, dataset_dir_path)
-        load_bridge_dataset(dataset_dir_path, container_name)
 
-        e2e_common.require_command_success(["docker", "start", container_name], action=f"Restarting {container_name}")
-        wait_for_server_ready(host_port, container_name)
-    except Exception:
-        stop_container(container_name)
-        raise
+def discard_dataset(dataset: Dataset) -> None:
+    if dataset.storage_dir is not None:
+        shutil.rmtree(dataset.storage_dir.parent, ignore_errors=True)

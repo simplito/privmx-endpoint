@@ -21,10 +21,13 @@ RUNTIME_LIBRARY_PATH_ENV_VAR = "PRIVMX_RUNTIME_LD_LIBRARY_PATH"
 MAX_WORKERS = 4
 TIMEOUT_PER_TEST = 300
 RETRY_COUNT = 1
-RETRY_DELAY = 5
 DEFAULT_BRIDGE_DOCKER_IMAGE = "hub.simplito.com/privmx/privmx-bridge:dev"
-# The bridge container is disposable, so it does not need docker's default 10s grace period.
-STOP_GRACE_SECONDS = 1
+# Overridable so a run can live beside other stacks on the same docker host.
+MONGO_PORT = int(os.environ.get("PRIVMX_E2E_MONGO_PORT", "27017"))
+MONGO_HOST_IN_NETWORK = os.environ.get("PRIVMX_E2E_MONGO_HOST", "test_mongodb")
+DOCKER_NETWORK = os.environ.get("PRIVMX_E2E_NETWORK", "endpoint_e2e_testing_network")
+BRIDGE_BASE_PORT = int(os.environ.get("PRIVMX_E2E_BRIDGE_PORT", "3001"))
+NAME_PREFIX = os.environ.get("PRIVMX_E2E_NAME_PREFIX", "privmx_e2e")
 
 timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
 
