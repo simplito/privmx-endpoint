@@ -15,10 +15,13 @@ from e2e_bridge import (
     check_backend_ready,
     create_bridge_docker,
     destroy_bridge_docker,
+    discard_dataset,
+    MongoUnavailable,
     load_runtime_dependencies,
-    prepare_bridge_context,
+    prepare_dataset,
 )
 from e2e_tests import (
+    BridgePool,
     build_list_passthrough_args,
     discover_test_files,
     list_tests,
@@ -277,12 +280,11 @@ def run_standalone_bridge(index: int, docker_image: str, dataset_dir_path: str) 
     ini_file_path = resolve_dataset_ini_path(dataset_dir_path)
 
     print(f"Starting bridge (index={index}, image={docker_image}) with dataset {dataset_dir_path} ...")
-    bridge_info = create_bridge_docker(index, docker_image, dataset_dir_path)
+    dataset = prepare_dataset(index, docker_image, dataset_dir_path)
     try:
-        prepare_bridge_context(bridge_info, dataset_dir_path)
-    except Exception:
-        destroy_bridge_docker(bridge_info)
-        raise
+        bridge_info = create_bridge_docker(index, docker_image, dataset)
+    finally:
+        discard_dataset(dataset)
 
     print("\n=========================")
     print(f"Bridge URL  : http://localhost:{bridge_info.host_port}")
@@ -347,25 +349,30 @@ def main(
     started_clock = e2e_common.clock_now()
     e2e_common.log(f"[RUN-START] {len(scheduled)} tests on {max_workers} workers at {started_clock}")
 
-    with ThreadPoolExecutor(max_workers=max_workers) as executor:
-        futures = [
-            executor.submit(
-                run_single_test,
-                idx,
-                str(test_file),
-                test_name,
-                init_file_path,
-                dataset_dir_path,
-                run_passthrough_args,
-            )
-            for idx, (test_file, test_name) in enumerate(scheduled)
-        ]
+    dataset = prepare_dataset(max_workers, e2e_common.DEFAULT_BRIDGE_DOCKER_IMAGE, dataset_dir_path)
+    e2e_common.log(f"[DATASET] migrated and snapshotted in {time.time() - run_started_at:.2f}s")
+    pool = BridgePool(max_workers, dataset)
 
-        for future in as_completed(futures):
-            test_name, success, rc, out, err = future.result()
-            print_result(test_name, success, rc, out, err)
-            if not success:
-                failed.append(test_name)
+    try:
+        with ThreadPoolExecutor(max_workers=max_workers) as executor:
+            futures = [
+                executor.submit(run_single_test, pool, str(test_file), test_name, init_file_path, run_passthrough_args)
+                for test_file, test_name in scheduled
+            ]
+
+            for future in as_completed(futures):
+                try:
+                    test_name, success, rc, out, err = future.result()
+                except MongoUnavailable as exc:
+                    print(f"Aborting the run, MongoDB is unavailable: {exc}")
+                    executor.shutdown(wait=False, cancel_futures=True)
+                    return 1
+                print_result(test_name, success, rc, out, err)
+                if not success:
+                    failed.append(test_name)
+    finally:
+        pool.close()
+        discard_dataset(dataset)
 
     total_elapsed = e2e_common.format_elapsed(time.time() - run_started_at)
     e2e_common.log(

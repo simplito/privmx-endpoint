@@ -20,6 +20,7 @@ using namespace privmx::endpoint;
  */
 class LockUsingGroupsTest : public privmx::test::BaseGroupTest {
 protected:
+    std::vector<privmx::test::DatasetChunk> datasetChunks() const override { return {privmx::test::DatasetChunk::GROUPS}; }
     void setUpModuleApis() override {
         storeApi = std::make_shared<store::StoreApi>(store::StoreApi::create(*connection, *groupApi));
         lockApi = std::make_shared<lock::LockApi>(lock::LockApi::create(*connection));

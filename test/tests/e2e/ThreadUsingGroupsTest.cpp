@@ -20,6 +20,7 @@ using namespace privmx::endpoint;
 
 class ThreadUsingGroupsTest : public privmx::test::BaseGroupTest {
 protected:
+    std::vector<privmx::test::DatasetChunk> datasetChunks() const override { return {privmx::test::DatasetChunk::GROUPS, privmx::test::DatasetChunk::CONTEXT_2}; }
     void setUpModuleApis() override {
         threadApi = std::make_shared<thread::ThreadApi>(thread::ThreadApi::create(*connection, *groupApi));
     }

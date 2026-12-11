@@ -1,13 +1,20 @@
 from __future__ import annotations
 
 import fnmatch
+import queue
 import re
 import time
 from pathlib import Path
 from typing import Sequence
 
 import e2e_common
-from e2e_bridge import BridgeInfo, create_bridge_docker, destroy_bridge_docker, prepare_bridge_context
+from e2e_bridge import (
+    BridgeInfo,
+    Dataset,
+    MongoUnavailable,
+    create_bridge_docker,
+    destroy_bridge_docker,
+)
 
 TEST_CMAKE_FILE = e2e_common.TEST_DIR / "CMakeLists.txt"
 
@@ -38,20 +45,36 @@ def list_tests(test_file_path: str, passthrough_args: Sequence[str]) -> list[str
     return tests
 
 
-def pre_test(index: int, dataset_dir_path: str, test_name: str) -> BridgeInfo:
-    e2e_common.log(f"[PRE-TEST] {test_name}")
-    bridge_info = create_bridge_docker(index, e2e_common.DEFAULT_BRIDGE_DOCKER_IMAGE, dataset_dir_path)
-    try:
-        prepare_bridge_context(bridge_info, dataset_dir_path)
-        return bridge_info
-    except Exception:
-        destroy_bridge_docker(bridge_info)
-        raise
+class BridgePool:
+    """One long-lived Bridge per worker slot, nothing reset between tests.
 
+    Every test runs with --own_context, so its fixture builds the dataset it reads in Contexts of its own
+    (test/fixtures/OwnDataset.hpp) and never sees another test's data. Only a failed test's Bridge is replaced,
+    since the test may have left it in any state.
+    """
 
-def post_test(test_name: str, bridge_info: BridgeInfo) -> None:
-    e2e_common.log(f"[POST-TEST] {test_name}")
-    destroy_bridge_docker(bridge_info)
+    def __init__(self, size: int, dataset: Dataset) -> None:
+        self.dataset = dataset
+        self.free: queue.SimpleQueue[int] = queue.SimpleQueue()
+        for index in range(size):
+            self.free.put(index)
+        self.bridges: dict[int, BridgeInfo] = {}
+
+    def acquire(self, index: int) -> BridgeInfo:
+        if index in self.bridges:
+            return self.bridges.pop(index)
+        return create_bridge_docker(index, e2e_common.DEFAULT_BRIDGE_DOCKER_IMAGE, self.dataset)
+
+    def release(self, index: int, bridge_info: BridgeInfo, healthy: bool) -> None:
+        if healthy:
+            self.bridges[index] = bridge_info
+        else:
+            destroy_bridge_docker(bridge_info)
+
+    def close(self) -> None:
+        for bridge_info in self.bridges.values():
+            destroy_bridge_docker(bridge_info)
+        self.bridges.clear()
 
 
 def execute_test(
@@ -67,6 +90,7 @@ def execute_test(
         init_file_path,
         "-b",
         f"localhost:{bridge_info.host_port}",
+        "--own_context",
         *passthrough_args,
         f"--gtest_filter={test_name}",
     ]
@@ -78,24 +102,25 @@ def execute_test(
 
 
 def run_single_test(
-    index: int,
+    pool: BridgePool,
     test_file_path: str,
     test_name: str,
     init_file_path: str,
-    dataset_dir_path: str,
     passthrough_args: Sequence[str],
 ) -> tuple[str, bool, int, bytes | str, bytes | str]:
     last_result: tuple[str, bool, int, bytes | str, bytes | str] = (test_name, False, -1, b"", b"")
     started_at = time.time()
     started_clock = e2e_common.clock_now()
     e2e_common.log(f"[START] {test_name} at {started_clock}")
+    index = pool.free.get()
 
     try:
         for attempt in range(1, e2e_common.RETRY_COUNT + 2):
             bridge_info: BridgeInfo | None = None
+            success = False
             try:
                 setup_started_at = time.time()
-                bridge_info = pre_test(index, dataset_dir_path, test_name)
+                bridge_info = pool.acquire(index)
                 e2e_common.log(f"[SETUP] {test_name} (attempt {attempt}) took {time.time() - setup_started_at:.2f}s")
 
                 print(f"Running: {test_name}")
@@ -111,18 +136,18 @@ def run_single_test(
                 last_result = (test_name, success, rc, out, err)
                 if success:
                     return last_result
+            except MongoUnavailable:
+                raise
             except Exception as exc:
                 e2e_common.log(f"[ERROR] {test_name}: {exc}")
                 last_result = (test_name, False, -1, b"", str(exc))
             finally:
                 if bridge_info is not None:
-                    post_test(test_name, bridge_info)
-
-            if attempt <= e2e_common.RETRY_COUNT:
-                time.sleep(e2e_common.RETRY_DELAY)
+                    pool.release(index, bridge_info, success)
 
         return last_result
     finally:
+        pool.free.put(index)
         e2e_common.log(
             f"[STOP] {test_name} | start={started_clock} stop={e2e_common.clock_now()} "
             f"total={time.time() - started_at:.2f}s"

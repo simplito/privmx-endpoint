@@ -18,6 +18,7 @@ using namespace privmx::endpoint;
 
 class KvdbUsingGroupsTest : public privmx::test::BaseGroupTest {
 protected:
+    std::vector<privmx::test::DatasetChunk> datasetChunks() const override { return {privmx::test::DatasetChunk::GROUPS, privmx::test::DatasetChunk::CONTEXT_2}; }
     void setUpModuleApis() override {
         kvdbApi = std::make_shared<kvdb::KvdbApi>(kvdb::KvdbApi::create(*connection, *groupApi));
     }

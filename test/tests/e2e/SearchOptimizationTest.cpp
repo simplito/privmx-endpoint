@@ -78,7 +78,7 @@ protected:
     }
 
     void customSetUp() override {
-        reader = new Poco::Util::IniFileConfiguration(INI_FILE_PATH);
+        reader = privmx::test::openDataset({});
         client = connectAs("user_1");
     }
 
@@ -95,7 +95,7 @@ protected:
 
     Client client;
     std::vector<std::string> createdIndexes;
-    Poco::Util::IniFileConfiguration::Ptr reader;
+    privmx::test::DatasetPtr reader;
 };
 
 // A WITHOUT_CONTENT index created before could neither delete nor update a document (contentless_delete was off)

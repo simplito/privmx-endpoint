@@ -18,6 +18,7 @@ using namespace privmx::endpoint;
 
 class StoreEventTest : public privmx::test::BaseEndpointEventTest {
 protected:
+    std::vector<privmx::test::DatasetChunk> datasetChunks() const override { return {privmx::test::DatasetChunk::STORES}; }
     void setUpModuleApis() override {
         storeApi = std::make_shared<store::StoreApi>(
             store::StoreApi::create(*connection)
