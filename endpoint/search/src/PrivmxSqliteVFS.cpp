@@ -294,17 +294,14 @@ int privmxCheckReservedLock(sqlite3_file* pFile, int* pResOut) {
     }
 }
 
-// sqlite asks for a batch atomic commit only when built with SQLITE_ENABLE_BATCH_ATOMIC_WRITE; otherwise it keeps its
-// rollback journal, and this VFS writes it as before.
+// sqlite uses batch atomic writes only when built with SQLITE_ENABLE_BATCH_ATOMIC_WRITE.
 static bool batchAtomicWriteSupported() {
     static const bool supported = sqlite3_compileoption_used("ENABLE_BATCH_ATOMIC_WRITE") != 0;
     return supported;
 }
 
-// Batch atomic write: sqlite brackets a commit's page writes with BEGIN and COMMIT, and keeps its journal in memory.
-// The batch reaches the server as one write, applied atomically, so no journal file is created, written and deleted
-// on the server. A batch too large for one request answers COMMIT with SQLITE_IOERR, on which sqlite rolls the batch
-// back and commits again through a journal file. Any other failure is returned as an error: the commit fails.
+// A commit's page writes reach the server as one atomic write, with no journal file. A batch too large for one
+// request answers COMMIT with SQLITE_IOERR, and sqlite commits again through a journal file.
 int privmxFileControl(sqlite3_file* pFile, int op, void* /*pArg*/) {
     if (op != SQLITE_FCNTL_BEGIN_ATOMIC_WRITE &&
         op != SQLITE_FCNTL_COMMIT_ATOMIC_WRITE &&
@@ -371,10 +368,9 @@ const sqlite3_io_methods PrivmxIoMethods = {
 
 int privmxOpen(sqlite3_vfs* pVfs, const char* zName, sqlite3_file* pFile, int flags, int* pOutFlags) {
     privmx_file* file = (privmx_file*)pFile;
-    // pMethods stays null until the open succeeds: sqlite then never calls xClose on the half-opened file
+    // pMethods is set only on success, so sqlite never closes a half-opened file.
     std::memset(file, 0, sizeof(privmx_file));
-    // A temporary file (a sort or a statement journal spilling to disk) has no name. The index connection keeps them
-    // in memory (temp_store=MEMORY) and this VFS is not the process default, so one reaching here is refused.
+    // Temporary files have no name; the index connection keeps them in memory.
     if (zName == nullptr) {
         LOG_ERROR("privmxOpen - temporary files are not supported, flags: ", flags)
         return SQLITE_CANTOPEN;

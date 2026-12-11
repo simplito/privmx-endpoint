@@ -92,10 +92,8 @@ bool PrivmxFile::isJournal() const {
     return path.size() >= 8 && path.compare(path.size() - 8, 8, "-journal") == 0;
 }
 
-// A change to the database may reach the server only after the journal entries written before it: a crash between
-// the two then leaves a journal that undoes it. sqlite syncs the journal before writing the database itself, except
-// when a batch atomic commit turns out too large: it then writes the journal and the database pages back to back,
-// and the database's chunks, flushed as they pile up, could overtake the journal's.
+// Sends the journal before any later database write, so a crash in between leaves a journal that undoes it.
+// sqlite skips this sync when a too-large batch atomic commit falls back to a journal file.
 void PrivmxFile::flushJournalFirst() {
     if (isJournal()) {
         return;
@@ -112,8 +110,7 @@ int64_t PrivmxFile::getFileSize() {
 
 bool PrivmxFile::lock(LockLevel level) {
     auto result = session->lockApi.lock(fileId, _uuid, static_cast<lock::LockLevel>(level));
-    // Only a SHARED lock can find the file changed: while it is held no one else gets EXCLUSIVE, so the escalations
-    // that follow it would each fetch the same file again
+    // Only a SHARED lock can find the file changed: while it is held nobody else can write.
     if (result.success && level == LockLevel::SHARED) {
         session->storeApi.syncFile(fh);
     }
@@ -121,8 +118,7 @@ bool PrivmxFile::lock(LockLevel level) {
 }
 
 bool PrivmxFile::unlock(LockLevel level) {
-    // sqlite drops a write lock to SHARED at the end of a transaction and to NONE right after. The server keeps the
-    // stronger lock until then: one request instead of two, and others wait a moment longer, never less.
+    // Keeps the server lock until NONE, which sqlite requests right after: one request instead of two.
     if (level == LockLevel::SHARED) {
         return true;
     }

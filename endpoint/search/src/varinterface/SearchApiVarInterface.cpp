@@ -49,7 +49,7 @@ Poco::Dynamic::Var SearchApiVarInterface::create(const Poco::Dynamic::Var& args)
 }
 
 Poco::Dynamic::Var SearchApiVarInterface::createSearchIndex(const Poco::Dynamic::Var& args) {
-    // `detail` was added as a 9th argument: callers built before it pass 8
+    // `detail`, the 9th argument, is optional.
     auto argsArr = core::VarInterfaceUtil::validateAndExtractArray(args, 8, 9);
     auto contextId = _deserializer.deserialize<std::string>(argsArr->get(0), "contextId");
     auto users = _deserializer.deserializeVector<core::UserWithPubKey>(argsArr->get(1), "users");
@@ -175,7 +175,7 @@ Poco::Dynamic::Var SearchApiVarInterface::listDocuments(const Poco::Dynamic::Var
 }
 
 Poco::Dynamic::Var SearchApiVarInterface::searchDocuments(const Poco::Dynamic::Var& args) {
-    // `withTotal` was added as a 4th argument: callers built before it pass 3
+    // `withTotal`, the 4th argument, is optional.
     auto argsArr = core::VarInterfaceUtil::validateAndExtractArray(args, 3, 4);
     auto indexHandle = _deserializer.deserialize<int64_t>(argsArr->get(0), "indexHandle");
     auto searchQuery = _deserializer.deserialize<std::string>(argsArr->get(1), "searchQuery");

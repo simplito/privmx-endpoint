@@ -494,15 +494,15 @@ bool StoreApiImpl::commitAtomicWrite(const int64_t handle) {
             e.rethrow();
         }
     }
-    // Re-keyed meanwhile, as in `flushFile`. The batch is still pending, and the size check already passed.
+    // Re-keyed meanwhile, as in `flushFile`: commit the pending batch again.
     try {
         rw_handle->file->refreshEncKey(getCurrentFileEncKey(rw_handle->getFileId()));
-        rw_handle->file->flush();
+        return rw_handle->file->commitAtomicWrite();
     } catch (const core::Exception& e) {
         rw_handle->file->discardPending();
         e.rethrow();
     }
-    return true;
+    return false;
 }
 
 void StoreApiImpl::rollbackAtomicWrite(const int64_t handle) {

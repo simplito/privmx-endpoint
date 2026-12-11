@@ -64,9 +64,8 @@ public:
     void flush();
     void refreshEncKey(const core::DecryptedEncKey& fileEncKey);
     void discardPending();
-    // Batch atomic write: the writes from begin to commit reach the server as one request, which the server applies
-    // atomically, or not at all. `commitAtomicWrite` returns false, and drops the batch, when it does not fit in one
-    // request; the caller then writes it another way (sqlite falls back to its rollback journal).
+    // Batch atomic write: writes between begin and commit reach the server as one request. commitAtomicWrite
+    // returns false and drops the batch when it does not fit in one.
     void beginAtomicWrite();
     bool commitAtomicWrite();
     void rollbackAtomicWrite();
@@ -88,7 +87,8 @@ private:
 
     void loadChunkIntoDirty(uint64_t chunkIndex);
     size_t chunksPerRequest();
-    size_t pendingUploadChunkCountUpperBound() const;
+    // With `atomic`, uploads only as one request; when it would take more, sends nothing and returns false.
+    bool upload(bool atomic);
     bool isMidTruncateActive() const;
     uint64_t midTruncateClearStart() const;
     uint64_t committedChunkCount() const;

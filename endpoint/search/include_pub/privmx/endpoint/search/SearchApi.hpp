@@ -327,9 +327,10 @@ public:
     );
 
     /**
-     * Merges the Index's internal segments into one, so later searches read fewer pages. It reads and rewrites the
-     * whole Index: call it where the Index is already cached (after a run of writes, or when idle), not on a device
-     * that has just opened it.
+     * Merges the Index's internal segments into one, so later searches read fewer pages. It works in small steps, each
+     * a transaction of its own, so other members are never locked out for long; still, it reads and rewrites the whole
+     * Index: call it where the Index is already cached (after a run of writes, or when idle), not on a device that
+     * has just opened it.
      *
      * @param indexHandle Handle of the Index to optimize
      */

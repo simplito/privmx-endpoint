@@ -51,7 +51,7 @@ void FileHandler::write(uint64_t offset, const core::Buffer& data, bool truncate
             uint64_t writeTo = std::min(writeEnd, chunkBase + _plainChunkSize);
             if (_dirtyChunks.find(ci) == _dirtyChunks.end()) {
                 if (writeFrom == chunkBase && writeTo == chunkBase + _plainChunkSize) {
-                    // Replaced whole: its old content would be fetched and decrypted only to be overwritten
+                    // Overwritten whole: no need to fetch it.
                     _dirtyChunks[ci] = std::string();
                 } else {
                     loadChunkIntoDirty(ci);
@@ -141,6 +141,10 @@ uint64_t FileHandler::getFileSize() {
 }
 
 void FileHandler::flush() {
+    upload(false);
+}
+
+bool FileHandler::upload(bool atomic) {
     bool isTruncate = _pendingPlainfileSize < _plainfileSize;
     // hasMidTruncate: truncate happened mid-session but file was later extended beyond the truncate point;
     // chunks in [clearStart, numCommitted) are logically zero on the client but still have old data on the server
@@ -153,9 +157,7 @@ void FileHandler::flush() {
             loadChunkIntoDirty(boundaryChunk);
             _dirtyChunks[boundaryChunk].resize(offsetInChunk);
         }
-        // The last chunk uploaded carries the truncate, on the server and in the hash list. On a cut at a chunk
-        // boundary that must be the last chunk kept, changed or not: with only lower chunks changed the truncate
-        // landed on the highest of them, cutting off chunks the new size still counts, and the file no longer opened.
+        // The truncate rides on the last uploaded chunk, so on a cut at a chunk boundary that must be the last chunk kept.
         if (offsetInChunk == 0 && boundaryChunk > 0 && _dirtyChunks.find(boundaryChunk - 1) == _dirtyChunks.end()) {
             loadChunkIntoDirty(boundaryChunk - 1);
         }
@@ -170,7 +172,7 @@ void FileHandler::flush() {
     }
 
     if (_dirtyChunks.empty() && _pendingPlainfileSize == _plainfileSize && !hasMidTruncate)
-        return;
+        return true;
 
     uint64_t numCommitted = committedChunkCount();
     uint64_t numPending = _pendingPlainfileSize == 0 ? 0 :
@@ -222,6 +224,10 @@ void FileHandler::flush() {
     // Batch boundaries are determined up front: encrypted chunk size is fixed, so
     // chunksPerBatch is computable without actually encrypting anything.
     const size_t chunksPerBatch = chunksPerRequest();
+    // Checked on the exact upload set, so an atomic batch is never split.
+    if (atomic && pendingChunks.size() > chunksPerBatch) {
+        return false;
+    }
 
     size_t batchStart = 0;
     while (batchStart < pendingChunks.size()) {
@@ -280,6 +286,7 @@ void FileHandler::flush() {
         " | _encryptedFileSize: " +
         std::to_string(_encryptedFileSize)
     );
+    return true;
 }
 
 void FileHandler::close() {
@@ -291,8 +298,7 @@ void FileHandler::sync(
     const store::FileDecryptionParams& newParms,
     const core::DecryptedEncKey& fileEncKey
 ) {
-    // Unchanged on the server since this handle last wrote or synced it: the checksums it holds are the current ones,
-    // and fetching them again would cost a request on every sqlite lock
+    // Same version and top hash: the checksums held are current.
     if (newParms.version != _version || newParms.hmac != _hashList->getTopHash()) {
         _hashList->sync(newParms.key, newParms.hmac, _chunkDataProvider->getCurrentChecksumsFromBridge());
     }
@@ -325,11 +331,10 @@ void FileHandler::beginAtomicWrite() {
 
 bool FileHandler::commitAtomicWrite() {
     _atomicWrite = false;
-    if (pendingUploadChunkCountUpperBound() > chunksPerRequest()) {
+    if (!upload(true)) {
         discardPending();
         return false;
     }
-    flush();
     return true;
 }
 
@@ -340,24 +345,6 @@ void FileHandler::rollbackAtomicWrite() {
 
 size_t FileHandler::chunksPerRequest() {
     return std::max<size_t>(1, MAX_UPDATE_SERVER_BYTES / (_encryptedChunkSize + _hashList->getHashSize()));
-}
-
-// Bounds the chunks `flush` uploads: the dirty ones, the gap up to the new end, the range a mid-session truncate
-// clears, and the boundary chunks `flush` itself loads for a truncate or an extension. Overlaps count twice.
-size_t FileHandler::pendingUploadChunkCountUpperBound() const {
-    uint64_t numCommitted = committedChunkCount();
-    uint64_t numPending = (_pendingPlainfileSize + _plainChunkSize - 1) / _plainChunkSize;
-    uint64_t count = _dirtyChunks.size() + 2;
-    if (numPending > numCommitted) {
-        count += numPending - numCommitted;
-    }
-    if (isMidTruncateActive()) {
-        uint64_t clearStart = midTruncateClearStart();
-        if (numCommitted > clearStart) {
-            count += numCommitted - clearStart;
-        }
-    }
-    return static_cast<size_t>(count);
 }
 
 // hasMidTruncate: truncate happened during the session but the file was later extended beyond it

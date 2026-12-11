@@ -116,8 +116,7 @@ public:
         const int64_t size
     );
     void updateFileMeta(const std::string& fileId, const core::Buffer& publicMeta, const core::Buffer& privateMeta);
-    // `readSegmentSize` sets how much a random-write handle fetches per read request, the server's request chunk size
-    // when unset. A caller reading scattered pages (the search VFS) wants it small.
+    // `readSegmentSize`: bytes per read request of a random-write handle (default: the server's request chunk size).
     int64_t openFile(const std::string& fileId, std::optional<size_t> readSegmentSize = std::nullopt);
     void writeToFile(const int64_t handle, const core::Buffer& dataChunk, bool truncate = false);
     core::Buffer readFromFile(const int64_t handle, const int64_t length);

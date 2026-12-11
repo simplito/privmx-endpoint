@@ -43,12 +43,10 @@ struct PrivmxSession {
     std::weak_ptr<PrivmxFile> journal;
 };
 
-// An index file's sqlite page and its Store chunk are one size, so writing a page replaces a chunk whole and never
-// fetches it first (see `store::FileHandler::write`). Files created before keep their own page and chunk size.
+// Page size of new index files, equal to their Store chunk size: a page write replaces a whole chunk.
 constexpr size_t INDEX_PAGE_SIZE = 16 * 1024;
 
-// What one read request of an index file fetches. sqlite reads scattered pages one at a time: with the server's
-// request chunk (5 MiB) the first read of an index smaller than that downloaded all of it.
+// Bytes per read request of an index file: sqlite reads scattered pages, one at a time.
 constexpr size_t INDEX_READ_SEGMENT_SIZE = 64 * 1024;
 
 enum LockLevel {

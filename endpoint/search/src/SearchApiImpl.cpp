@@ -262,7 +262,7 @@ void SearchApiImpl::setIndexData(
     _kvdbApi.getImpl()->setEntry(indexId, "data", {}, {}, serializeIndexData(indexData), 0);
 }
 
-// An Index created before the detail was chosable has none recorded: it was created with FULL
+// Indexes created before `detail` existed have none recorded: FULL.
 IndexDetail SearchApiImpl::detailOf(const dynamic::IndexData& data) {
     return data.detail.has_value() && data.detail.value() == static_cast<int64_t>(IndexDetail::NONE) ?
         IndexDetail::NONE :
