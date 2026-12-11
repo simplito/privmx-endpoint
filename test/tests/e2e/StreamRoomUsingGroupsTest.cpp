@@ -29,6 +29,7 @@ using namespace privmx::endpoint;
  */
 class StreamRoomUsingGroupsTest : public privmx::test::BaseGroupTest {
 protected:
+    std::vector<privmx::test::DatasetChunk> datasetChunks() const override { return {privmx::test::DatasetChunk::GROUPS}; }
     void setUpModuleApis() override {
         streamApi = std::make_shared<stream::StreamApiLow>(stream::StreamApiLow::create(*connection, *groupApi));
     }

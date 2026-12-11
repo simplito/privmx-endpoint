@@ -99,7 +99,7 @@ protected:
         inboxApi.reset();
     }
     void customSetUp() override {
-        reader = new Poco::Util::IniFileConfiguration(INI_FILE_PATH);
+        reader = privmx::test::openDataset({privmx::test::DatasetChunk::INBOXES});
         connectAs(ConnectionType::User1);
     }
     void customTearDown() override { // tmp segfault fix
@@ -325,7 +325,7 @@ protected:
     std::shared_ptr<thread::ThreadApi> threadApi;
     std::shared_ptr<store::StoreApi> storeApi;
     std::shared_ptr<inbox::InboxApi> inboxApi;
-    Poco::Util::IniFileConfiguration::Ptr reader;
+    privmx::test::DatasetPtr reader;
     core::VarSerializer _serializer = core::VarSerializer({});
 };
 

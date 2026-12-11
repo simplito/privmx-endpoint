@@ -19,6 +19,7 @@ using namespace privmx::endpoint;
 
 class StoreUsingGroupsTest : public privmx::test::BaseGroupTest {
 protected:
+    std::vector<privmx::test::DatasetChunk> datasetChunks() const override { return {privmx::test::DatasetChunk::GROUPS, privmx::test::DatasetChunk::CONTEXT_2}; }
     void setUpModuleApis() override {
         storeApi = std::make_shared<store::StoreApi>(store::StoreApi::create(*connection, *groupApi));
     }

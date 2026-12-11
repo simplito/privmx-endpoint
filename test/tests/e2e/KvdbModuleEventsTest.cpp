@@ -17,6 +17,7 @@ using namespace privmx::endpoint;
 
 class KvdbEventTest : public privmx::test::BaseEndpointEventTest {
 protected:
+    std::vector<privmx::test::DatasetChunk> datasetChunks() const override { return {privmx::test::DatasetChunk::KVDBS}; }
     void setUpModuleApis() override {
         kvdbApi = std::make_shared<kvdb::KvdbApi>(
             kvdb::KvdbApi::create(*connection)

@@ -2,6 +2,7 @@
 #define _PRIVMXLIB_TEST_BASETEST_HPP_
 
 #include "./Main.hpp"
+#include "./OwnDataset.hpp"
 
 #include <chrono>
 #include <exception>

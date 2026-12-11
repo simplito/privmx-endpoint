@@ -6,8 +6,8 @@
 
 std::string BRIDGE_URL;
 std::string INI_FILE_PATH;
-// Set by the runner when the test shares a long-lived bridge: fixtures that support it then work in a context of
-// their own instead of the dataset's, so tests neither see nor disturb each other's data.
+// Set by the runner, whose tests share a long-lived bridge: openDataset() then builds the dataset in Contexts of
+// the test's own (OwnDataset.hpp), so tests neither see nor disturb each other's data.
 bool OWN_CONTEXT = false;
 
 

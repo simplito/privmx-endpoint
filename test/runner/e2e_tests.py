@@ -45,55 +45,36 @@ def list_tests(test_file_path: str, passthrough_args: Sequence[str]) -> list[str
     return tests
 
 
-# Suites whose fixture honours --own_context (BaseGroupIdentityTest): each test creates its own Context and users,
-# so they share one long-lived bridge per worker with no reset in between. Every other suite still reads dataset
-# containers, Context_1/Context_2 directly or instance-wide listings, and keeps a freshly seeded bridge per test.
-SHARED_BRIDGE_SUITES = {
-    "GroupKeyTreeTest",
-    "GroupKeyTreeIntegrityTest",
-    "GroupSpaceTest",
-    "GroupCustomEventsTest",
-    "SearchDocumentPagingTest",
-    "SearchGroupRejectedWriteTest",
-    "ThreadGroupScenarioTest",
-    "StoreGroupScenarioTest",
-    "KvdbGroupScenarioTest",
-    "InboxGroupScenarioTest",
-}
-
-
-def runs_on_shared_bridge(test_name: str) -> bool:
-    return test_name.split(".", 1)[0] in SHARED_BRIDGE_SUITES
-
-
 class BridgePool:
-    """Worker slots. Slot i owns a long-lived shared bridge (index i) and boots per-test bridges at index size + i."""
+    """One long-lived Bridge per worker slot, nothing reset between tests.
+
+    Every test runs with --own_context, so its fixture builds the dataset it reads in Contexts of its own
+    (test/fixtures/OwnDataset.hpp) and never sees another test's data. Only a failed test's Bridge is replaced,
+    since the test may have left it in any state.
+    """
 
     def __init__(self, size: int, dataset: Dataset) -> None:
-        self.size = size
         self.dataset = dataset
         self.free: queue.SimpleQueue[int] = queue.SimpleQueue()
         for index in range(size):
             self.free.put(index)
-        self.shared: dict[int, BridgeInfo] = {}
+        self.bridges: dict[int, BridgeInfo] = {}
 
-    def acquire(self, index: int, shared: bool) -> BridgeInfo:
-        if shared and index in self.shared:
-            return self.shared.pop(index)
-        bridge_index = index if shared else self.size + index
-        return create_bridge_docker(bridge_index, e2e_common.DEFAULT_BRIDGE_DOCKER_IMAGE, self.dataset)
+    def acquire(self, index: int) -> BridgeInfo:
+        if index in self.bridges:
+            return self.bridges.pop(index)
+        return create_bridge_docker(index, e2e_common.DEFAULT_BRIDGE_DOCKER_IMAGE, self.dataset)
 
-    def release(self, index: int, bridge_info: BridgeInfo, shared: bool, healthy: bool) -> None:
-        # A failed test may have left the bridge in any state, so its retry gets a fresh one.
-        if shared and healthy:
-            self.shared[index] = bridge_info
+    def release(self, index: int, bridge_info: BridgeInfo, healthy: bool) -> None:
+        if healthy:
+            self.bridges[index] = bridge_info
         else:
             destroy_bridge_docker(bridge_info)
 
     def close(self) -> None:
-        for bridge_info in self.shared.values():
+        for bridge_info in self.bridges.values():
             destroy_bridge_docker(bridge_info)
-        self.shared.clear()
+        self.bridges.clear()
 
 
 def execute_test(
@@ -102,7 +83,6 @@ def execute_test(
     init_file_path: str,
     bridge_info: BridgeInfo,
     passthrough_args: Sequence[str],
-    shared: bool,
 ) -> tuple[bool, int, bytes, bytes]:
     command = [
         test_file_path,
@@ -110,7 +90,7 @@ def execute_test(
         init_file_path,
         "-b",
         f"localhost:{bridge_info.host_port}",
-        *(["--own_context"] if shared else []),
+        "--own_context",
         *passthrough_args,
         f"--gtest_filter={test_name}",
     ]
@@ -133,7 +113,6 @@ def run_single_test(
     started_clock = e2e_common.clock_now()
     e2e_common.log(f"[START] {test_name} at {started_clock}")
     index = pool.free.get()
-    shared = runs_on_shared_bridge(test_name)
 
     try:
         for attempt in range(1, e2e_common.RETRY_COUNT + 2):
@@ -141,7 +120,7 @@ def run_single_test(
             success = False
             try:
                 setup_started_at = time.time()
-                bridge_info = pool.acquire(index, shared)
+                bridge_info = pool.acquire(index)
                 e2e_common.log(f"[SETUP] {test_name} (attempt {attempt}) took {time.time() - setup_started_at:.2f}s")
 
                 print(f"Running: {test_name}")
@@ -152,7 +131,6 @@ def run_single_test(
                     init_file_path,
                     bridge_info,
                     passthrough_args,
-                    shared,
                 )
                 e2e_common.log(f"[TEST] {test_name} (attempt {attempt}) took {time.time() - execution_started_at:.2f}s")
                 last_result = (test_name, success, rc, out, err)
@@ -165,7 +143,7 @@ def run_single_test(
                 last_result = (test_name, False, -1, b"", str(exc))
             finally:
                 if bridge_info is not None:
-                    pool.release(index, bridge_info, shared, success)
+                    pool.release(index, bridge_info, success)
 
         return last_result
     finally:
