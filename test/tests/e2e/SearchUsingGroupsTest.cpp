@@ -758,6 +758,39 @@ TEST_F(SearchUsingGroupsTest, rotateSearchIndexKeys_clears_staleGroups_after_the
     EXPECT_EQ(countMatches(indexId, "epoch"), 1);
 }
 
+TEST_F(SearchUsingGroupsTest, a_write_to_a_stale_index_re_keys_both_of_its_containers) {
+    // A batch atomic commit writes no journal file, so a document write sends nothing to the KVDB half: unless the
+    // write re-keys it explicitly, the KVDB stays wrapped to the superseded epoch and `staleGroups` never clears.
+    std::string groupId;
+    ASSERT_NO_THROW({
+        groupId = groupApi->createGroup(
+            reader->getString("Context_1.contextId"),
+            std::vector<core::UserWithPubKey>{user(1), user(2), user(3)},
+            std::vector<core::UserWithPubKey>{user(1)},
+            core::Buffer::from("idx_grp_pub"),
+            core::Buffer::from("idx_grp_priv")
+        );
+    });
+    group::Group group;
+    ASSERT_NO_THROW({ group = groupApi->getGroup(groupId); });
+
+    std::string indexId;
+    ASSERT_NO_THROW({ indexId = createIndexWithGroups(reader->getString("Context_1.contextId"), {group}); });
+    ASSERT_NO_THROW({ seedDocuments(indexId, {{"doc-1", "epoch one document"}}); });
+
+    ASSERT_NO_THROW({ groupApi->removeGroupMembers(groupId, {reader->getString("Login.user_3_id")}); });
+    search::SearchIndex stale;
+    ASSERT_NO_THROW({ stale = searchApi->getSearchIndex(indexId); });
+    ASSERT_EQ(stale.staleGroups.size(), 1);
+
+    ASSERT_NO_THROW({ seedDocuments(indexId, {{"doc-2", "epoch two document"}}); });
+
+    search::SearchIndex healed;
+    ASSERT_NO_THROW({ healed = searchApi->getSearchIndex(indexId); });
+    EXPECT_EQ(healed.staleGroups.size(), 0);
+    EXPECT_EQ(countMatches(indexId, "epoch"), 2);
+}
+
 // -- the Index's access list, case 1: the grantee group user_2 belongs to is revoked --
 
 // The Group is untouched; what goes away is the Index's grant, and with it user_2's only route to its key.
