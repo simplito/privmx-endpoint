@@ -130,21 +130,7 @@ class PrivmxEndpointDevRecipe(ConanFile):
     def package_info(self):
         self.cpp_info.set_property("cmake_file_name", "privmxendpoint")
 
-        if self.options.private_headers:
-            self.cpp_info.components["privmx"].libs = ["privmx"]
-            self.cpp_info.components["privmx"].set_property("cmake_target_name", "privmxendpoint::privmx")
-            self.cpp_info.components["privmx"].requires = [
-                "gmp::gmp",
-                "pson::Pson",
-                "poco::poco",
-                "privmxdrvcrypto::privmxdrvcrypto",
-                "privmxdrvecc::privmxdrvecc",
-                "privmxdrvnet::privmxdrvnet",
-            ]
-
-        self.cpp_info.components["privmxendpointcore"].libs = ["privmxendpointcore"]
-        self.cpp_info.components["privmxendpointcore"].set_property("cmake_target_name", "privmxendpoint::privmxendpointcore")
-        self.cpp_info.components["privmxendpointcore"].requires = [
+        external = [
             "gmp::gmp",
             "pson::Pson",
             "poco::poco",
@@ -152,122 +138,42 @@ class PrivmxEndpointDevRecipe(ConanFile):
             "privmxdrvecc::privmxdrvecc",
             "privmxdrvnet::privmxdrvnet",
         ]
+        stream_external = (external + ["libwebrtc::libwebrtc"]) if self.options.with_webrtc else external
 
-        self.cpp_info.components["privmxendpointcrypto"].libs = ["privmxendpointcrypto"]
-        self.cpp_info.components["privmxendpointcrypto"].set_property("cmake_target_name", "privmxendpoint::privmxendpointcrypto")
-        self.cpp_info.components["privmxendpointcrypto"].requires = [
-            "gmp::gmp",
-            "privmxdrvcrypto::privmxdrvcrypto",
-            "privmxdrvecc::privmxdrvecc",
-        ]
+        # libprivmx carries privfs, utils, crypto and rpc; every endpoint library links it,
+        # so it is a component even when its private headers are not installed
+        components = {
+            "privmx": ([], external),
+            "privmxendpointcore": (["privmx"], external),
+            "privmxendpointcrypto": (["privmx", "privmxendpointcore"], external),
+            "privmxendpointevent": (["privmx", "privmxendpointcore"], external),
+            "privmxendpointgroup": (["privmx", "privmxendpointcore"], external),
+            "privmxendpointthread": (["privmx", "privmxendpointcore", "privmxendpointgroup"], external),
+            "privmxendpointstore": (["privmx", "privmxendpointcore", "privmxendpointgroup"], external),
+            "privmxendpointkvdb": (["privmx", "privmxendpointcore", "privmxendpointgroup"], external),
+            "privmxendpointlock": (["privmx", "privmxendpointcore"], external),
+            "privmxendpointinbox": (
+                ["privmx", "privmxendpointcore", "privmxendpointgroup", "privmxendpointstore", "privmxendpointthread"],
+                external,
+            ),
+            "privmxendpointsearch": (
+                [
+                    "privmx",
+                    "privmxendpointcore",
+                    "privmxendpointgroup",
+                    "privmxendpointstore",
+                    "privmxendpointkvdb",
+                    "privmxendpointlock",
+                ],
+                external + ["sqlite3::sqlite"],
+            ),
+            "privmxendpointstream": (
+                ["privmx", "privmxendpointcore", "privmxendpointevent", "privmxendpointgroup"],
+                stream_external,
+            ),
+        }
 
-        self.cpp_info.components["privmxendpointthread"].libs = ["privmxendpointthread"]
-        self.cpp_info.components["privmxendpointthread"].set_property("cmake_target_name", "privmxendpoint::privmxendpointthread")
-        self.cpp_info.components["privmxendpointthread"].requires = [
-            "gmp::gmp",
-            "pson::Pson",
-            "poco::poco",
-            "privmxdrvcrypto::privmxdrvcrypto",
-            "privmxdrvecc::privmxdrvecc",
-            "privmxdrvnet::privmxdrvnet",
-        ]
-
-        self.cpp_info.components["privmxendpointstore"].libs = ["privmxendpointstore"]
-        self.cpp_info.components["privmxendpointstore"].set_property("cmake_target_name", "privmxendpoint::privmxendpointstore")
-        self.cpp_info.components["privmxendpointstore"].requires = [
-            "gmp::gmp",
-            "pson::Pson",
-            "poco::poco",
-            "privmxdrvcrypto::privmxdrvcrypto",
-            "privmxdrvecc::privmxdrvecc",
-            "privmxdrvnet::privmxdrvnet",
-        ]
-
-        self.cpp_info.components["privmxendpointinbox"].libs = ["privmxendpointinbox"]
-        self.cpp_info.components["privmxendpointinbox"].set_property("cmake_target_name", "privmxendpoint::privmxendpointinbox")
-        self.cpp_info.components["privmxendpointinbox"].requires = [
-            "gmp::gmp",
-            "pson::Pson",
-            "poco::poco",
-            "privmxdrvcrypto::privmxdrvcrypto",
-            "privmxdrvecc::privmxdrvecc",
-            "privmxdrvnet::privmxdrvnet",
-        ]
-
-        self.cpp_info.components["privmxendpointevent"].libs = ["privmxendpointevent"]
-        self.cpp_info.components["privmxendpointevent"].set_property("cmake_target_name", "privmxendpoint::privmxendpointevent")
-        self.cpp_info.components["privmxendpointevent"].requires = [
-            "gmp::gmp",
-            "pson::Pson",
-            "poco::poco",
-            "privmxdrvcrypto::privmxdrvcrypto",
-            "privmxdrvecc::privmxdrvecc",
-            "privmxdrvnet::privmxdrvnet",
-        ]
-
-        self.cpp_info.components["privmxendpointkvdb"].libs = ["privmxendpointkvdb"]
-        self.cpp_info.components["privmxendpointkvdb"].set_property("cmake_target_name", "privmxendpoint::privmxendpointkvdb")
-        self.cpp_info.components["privmxendpointkvdb"].requires = [
-            "gmp::gmp",
-            "pson::Pson",
-            "poco::poco",
-            "privmxdrvcrypto::privmxdrvcrypto",
-            "privmxdrvecc::privmxdrvecc",
-            "privmxdrvnet::privmxdrvnet",
-        ]
-
-        self.cpp_info.components["privmxendpointgroup"].libs = ["privmxendpointgroup"]
-        self.cpp_info.components["privmxendpointgroup"].set_property("cmake_target_name", "privmxendpoint::privmxendpointgroup")
-        self.cpp_info.components["privmxendpointgroup"].requires = [
-            "gmp::gmp",
-            "pson::Pson",
-            "poco::poco",
-            "privmxdrvcrypto::privmxdrvcrypto",
-            "privmxdrvecc::privmxdrvecc",
-            "privmxdrvnet::privmxdrvnet",
-        ]
-
-        self.cpp_info.components["privmxendpointstream"].libs = ["privmxendpointstream"]
-        self.cpp_info.components["privmxendpointstream"].set_property("cmake_target_name", "privmxendpoint::privmxendpointstream")
-        if self.options.with_webrtc:
-            self.cpp_info.components["privmxendpointstream"].requires = [
-                "gmp::gmp",
-                "libwebrtc::libwebrtc",
-                "pson::Pson",
-                "poco::poco",
-                "privmxdrvcrypto::privmxdrvcrypto",
-                "privmxdrvecc::privmxdrvecc",
-                "privmxdrvnet::privmxdrvnet",
-            ]
-        else:
-            self.cpp_info.components["privmxendpointstream"].requires = [
-                "gmp::gmp",
-                "pson::Pson",
-                "poco::poco",
-                "privmxdrvcrypto::privmxdrvcrypto",
-                "privmxdrvecc::privmxdrvecc",
-                "privmxdrvnet::privmxdrvnet",
-            ]
-
-        self.cpp_info.components["privmxendpointsearch"].libs = ["privmxendpointsearch"]
-        self.cpp_info.components["privmxendpointsearch"].set_property("cmake_target_name", "privmxendpoint::privmxendpointsearch")
-        self.cpp_info.components["privmxendpointsearch"].requires = [
-            "gmp::gmp",
-            "pson::Pson",
-            "poco::poco",
-            "privmxdrvcrypto::privmxdrvcrypto",
-            "privmxdrvecc::privmxdrvecc",
-            "privmxdrvnet::privmxdrvnet",
-            "sqlite3::sqlite",
-        ]
-
-        self.cpp_info.components["privmxendpointlock"].libs = ["privmxendpointlock"]
-        self.cpp_info.components["privmxendpointlock"].set_property("cmake_target_name", "privmxendpoint::privmxendpointlock")
-        self.cpp_info.components["privmxendpointlock"].requires = [
-            "gmp::gmp",
-            "pson::Pson",
-            "poco::poco",
-            "privmxdrvcrypto::privmxdrvcrypto",
-            "privmxdrvecc::privmxdrvecc",
-            "privmxdrvnet::privmxdrvnet",
-        ]
+        for name, (internal, dependencies) in components.items():
+            self.cpp_info.components[name].libs = [name]
+            self.cpp_info.components[name].set_property("cmake_target_name", "privmxendpoint::" + name)
+            self.cpp_info.components[name].requires = internal + dependencies
