@@ -79,16 +79,13 @@ JSON_STRUCT(GroupTreeCommitPathEntry, GROUP_TREE_COMMIT_PATH_ENTRY_FIELDS);
     F(rosterVersion, int64_t)                                                                                          \
     F(rosterHash, std::string)                                                                                         \
     F(treeHash, std::string)                                                                                           \
-    F(policyHash, std::string)                                                                                         \
     F(committer, std::string)                                                                                          \
     F(committerPubKey, std::string)                                                                                    \
     F(committerSeat, int64_t)                                                                                          \
     F(path, std::vector<GroupTreeCommitPathEntry>)                                                                     \
-    F(addedUsers, std::vector<std::string>)                                                                            \
-    F(addedManagers, std::vector<std::string>)                                                                         \
+    F(added, std::vector<std::string>)                                                                                 \
     F(removed, std::vector<std::string>)                                                                               \
-    F(signature, std::string)                                                                                          \
-    F(policy, std::optional<Poco::Dynamic::Var>)
+    F(signature, std::string)
 JSON_STRUCT(GroupTreeCommit, GROUP_TREE_COMMIT_FIELDS);
 
 #define GROUP_TREE_STATE_FIELDS(F)                                                                                     \
@@ -245,6 +242,7 @@ JSON_STRUCT(GroupKeyEntrySetForNewGroup, GROUP_KEY_ENTRY_SET_FOR_NEW_GROUP_FIELD
     F(groupKeys, std::optional<GroupKeyEntrySetForNewGroup>)                                                           \
     F(tree, GroupTreeState)                                                                                            \
     F(commit, GroupTreeCommit)                                                                                         \
+    F(policy, Poco::Dynamic::Var)                                                                                      \
     F(visibleTo, std::optional<std::string>)
 JSON_STRUCT(GroupCreateModel, GROUP_CREATE_MODEL_FIELDS);
 
@@ -267,13 +265,10 @@ JSON_STRUCT(GroupUpdatePublicMetaModel, GROUP_UPDATE_PUBLIC_META_MODEL_FIELDS);
     F(version, int64_t)
 JSON_STRUCT(GroupUpdatePrivateMetaModel, GROUP_UPDATE_PRIVATE_META_MODEL_FIELDS);
 
-// A rules change (op "policy") is a signed commit: the rules object travels as `commit.policy`, bound by its
-// `policyHash` (the rulesHash), and lands under the same CAS as any commit. It touches neither metadata counter and appends no entry.
+// Not a commit: the rules named, merged by the Bridge; no counter moves.
 #define GROUP_UPDATE_POLICY_MODEL_FIELDS(F)                                                                            \
     F(id, std::string)                                                                                                 \
-    F(commit, GroupTreeCommit)                                                                                         \
-    F(expectedKeyVersion, int64_t)                                                                                     \
-    F(expectedRosterVersion, int64_t)
+    F(policy, Poco::Dynamic::Var)
 JSON_STRUCT(GroupUpdatePolicyModel, GROUP_UPDATE_POLICY_MODEL_FIELDS);
 
 #define GROUP_CREATE_RESULT_FIELDS(F) F(groupId, std::string)
@@ -325,7 +320,7 @@ JSON_STRUCT(GroupDeletedEventData, GROUP_DELETED_EVENT_DATA_FIELDS);
     F(keyVersion, int64_t)                                                                                             \
     F(changeKind, std::string)
 JSON_STRUCT(GroupChangedEventData, GROUP_CHANGED_EVENT_DATA_FIELDS);
-// `spaceDeleted` carries the two ids only; the rest stays at its default.
+// `spaceCreated` and `spaceUpdated`.
 #define SPACE_CHANGED_EVENT_DATA_FIELDS(F)                                                                             \
     F(spaceId, std::string)                                                                                            \
     F(contextId, std::string)                                                                                          \
@@ -334,6 +329,10 @@ JSON_STRUCT(GroupChangedEventData, GROUP_CHANGED_EVENT_DATA_FIELDS);
     F(privateMetaVersion, std::optional<int64_t>)                                                                      \
     F(changeKind, std::optional<std::string>)
 JSON_STRUCT(SpaceChangedEventData, SPACE_CHANGED_EVENT_DATA_FIELDS);
+#define SPACE_DELETED_EVENT_DATA_FIELDS(F)                                                                             \
+    F(spaceId, std::string)                                                                                            \
+    F(contextId, std::string)
+JSON_STRUCT(SpaceDeletedEventData, SPACE_DELETED_EVENT_DATA_FIELDS);
 
 // One newcomer. Their seat is `transition.positions[i]` — named in one place, so the two cannot disagree.
 // A batch is not k additions sent together: the newcomers' paths overlap, so the delta re-keys their union once.
@@ -353,15 +352,10 @@ JSON_STRUCT(GroupAddMemberEntry, GROUP_ADD_MEMBER_ENTRY_FIELDS);
     F(commit, GroupTreeCommit)
 JSON_STRUCT(GroupAddMembersModel, GROUP_ADD_MEMBERS_MODEL_FIELDS);
 
-// A change of role for members already in the group: a roster entry and a `roles` statement, no key.
+// Not a commit: no statement, roster entry or counter moves.
 #define GROUP_SET_ROLES_MODEL_FIELDS(F)                                                                                \
     F(id, std::string)                                                                                                 \
-    F(changes, std::vector<GroupAddMemberEntry>)                                                                       \
-    F(keyId, std::string)                                                                                              \
-    F(data, Poco::Dynamic::Var)                                                                                        \
-    F(commit, GroupTreeCommit)                                                                                         \
-    F(expectedKeyVersion, int64_t)                                                                                     \
-    F(expectedRosterVersion, int64_t)
+    F(changes, std::vector<GroupAddMemberEntry>)
 JSON_STRUCT(GroupSetRolesModel, GROUP_SET_ROLES_MODEL_FIELDS);
 
 // -- spaces: a key in versions, wrapped for several groups and users ---------------------------------------------------
@@ -395,7 +389,20 @@ JSON_STRUCT(SpaceKeyEntry, SPACE_KEY_ENTRY_FIELDS);
     F(data, std::string)
 JSON_STRUCT(SpaceRung, SPACE_RUNG_FIELDS);
 
-// `groupPubKey`: the group's identity key at `groupKeyVersion`, as the Space's statements pin it.
+// A recipient group as a statement signs it: the epoch and key the Space wraps to. No role: roles are the Bridge's.
+#define SPACE_STATEMENT_GROUP_FIELDS(F)                                                                                \
+    F(groupId, std::string)                                                                                            \
+    F(groupKeyVersion, int64_t)                                                                                        \
+    F(groupPubKey, std::string)
+JSON_STRUCT(SpaceStatementGroup, SPACE_STATEMENT_GROUP_FIELDS);
+
+#define SPACE_STATEMENT_USER_FIELDS(F)                                                                                 \
+    F(userId, std::string)                                                                                             \
+    F(pubKey, std::string)
+JSON_STRUCT(SpaceStatementUser, SPACE_STATEMENT_USER_FIELDS);
+
+// A recipient group as the Bridge serves it: as signed, plus its `role` (the Bridge's, not signed). `groupPubKey`: the
+// group's identity key at `groupKeyVersion`, as the Space's statements pin it.
 #define SPACE_GROUP_FIELDS(F)                                                                                          \
     F(groupId, std::string)                                                                                            \
     F(role, std::string)                                                                                               \
@@ -428,8 +435,8 @@ JSON_STRUCT(SpaceGroupKey, SPACE_GROUP_KEY_FIELDS);
     F(keyVersion, int64_t)                                                                                             \
     F(keyCommit, std::string)                                                                                          \
     F(rosterHash, std::string)                                                                                         \
-    F(addedGroups, std::vector<SpaceGroup>)                                                                            \
-    F(addedUsers, std::vector<SpaceUser>)                                                                              \
+    F(addedGroups, std::vector<SpaceStatementGroup>)                                                                   \
+    F(addedUsers, std::vector<SpaceStatementUser>)                                                                     \
     F(removedGroups, std::vector<std::string>)                                                                         \
     F(removedUsers, std::vector<std::string>)                                                                          \
     F(refreshedGroups, std::vector<SpaceGroupKey>)                                                                     \
@@ -449,6 +456,19 @@ JSON_STRUCT(SpaceGetStatementsModel, SPACE_GET_STATEMENTS_MODEL_FIELDS);
 #define SPACE_GET_STATEMENTS_RESULT_FIELDS(F) F(statements, std::vector<SpaceStatement>)
 JSON_STRUCT(SpaceGetStatementsResult, SPACE_GET_STATEMENTS_RESULT_FIELDS);
 
+// A Space's rules: the Bridge's state, enforced by it and not signed. Each "managers", "members" or "nobody";
+// `rotateKey` never "nobody".
+#define SPACE_RULES_FIELDS(F)                                                                                          \
+    F(addGroupRecipients, std::string)                                                                                 \
+    F(addUserRecipients, std::string)                                                                                  \
+    F(removeRecipients, std::string)                                                                                   \
+    F(changeRoles, std::string)                                                                                        \
+    F(changeRules, std::string)                                                                                        \
+    F(rotateKey, std::string)                                                                                          \
+    F(editPublicMeta, std::string)                                                                                     \
+    F(editPrivateMeta, std::string)
+JSON_STRUCT(SpaceRules, SPACE_RULES_FIELDS);
+
 #define SPACE_INFO_FIELDS(F)                                                                                           \
     F(id, std::string)                                                                                                 \
     F(contextId, std::string)                                                                                          \
@@ -467,10 +487,24 @@ JSON_STRUCT(SpaceGetStatementsResult, SPACE_GET_STATEMENTS_RESULT_FIELDS);
     F(privateMeta, Poco::Dynamic::Var)                                                                                 \
     F(publicMetaVersion, int64_t)                                                                                      \
     F(privateMetaVersion, int64_t)                                                                                     \
-    F(keysPrunedBelow, std::optional<int64_t>)
+    F(keysPrunedBelow, std::optional<int64_t>)                                                                         \
+    F(rules, std::optional<SpaceRules>)
+// `rules`: absent on a Space stored before statement version 3.
 // `keysPrunedBelow`: the version the last honoured prune was made at (0: never). The rungs of the versions after it
 // have not been checked by a pruning manager.
 JSON_STRUCT(SpaceInfo, SPACE_INFO_FIELDS);
+
+// A rules update names some rules (the Bridge merges them and refuses an empty one); a creation names all eight.
+#define SPACE_RULES_UPDATE_FIELDS(F)                                                                                   \
+    F(addGroupRecipients, std::optional<std::string>)                                                                  \
+    F(addUserRecipients, std::optional<std::string>)                                                                   \
+    F(removeRecipients, std::optional<std::string>)                                                                    \
+    F(changeRoles, std::optional<std::string>)                                                                         \
+    F(changeRules, std::optional<std::string>)                                                                         \
+    F(rotateKey, std::optional<std::string>)                                                                           \
+    F(editPublicMeta, std::optional<std::string>)                                                                      \
+    F(editPrivateMeta, std::optional<std::string>)
+JSON_STRUCT(SpaceRulesUpdate, SPACE_RULES_UPDATE_FIELDS);
 
 #define SPACE_CREATE_MODEL_FIELDS(F)                                                                                   \
     F(contextId, std::string)                                                                                          \
@@ -480,7 +514,8 @@ JSON_STRUCT(SpaceInfo, SPACE_INFO_FIELDS);
     F(keys, std::vector<SpaceKeyEntry>)                                                                                \
     F(statement, SpaceStatement)                                                                                       \
     F(publicMeta, Poco::Dynamic::Var)                                                                                  \
-    F(privateMeta, Poco::Dynamic::Var)
+    F(privateMeta, Poco::Dynamic::Var)                                                                                 \
+    F(rules, std::optional<SpaceRulesUpdate>)
 JSON_STRUCT(SpaceCreateModel, SPACE_CREATE_MODEL_FIELDS);
 
 #define SPACE_CREATE_RESULT_FIELDS(F) F(spaceId, std::string)
@@ -546,6 +581,23 @@ JSON_STRUCT(SpaceRotateKeyResult, SPACE_ROTATE_KEY_RESULT_FIELDS);
     F(meta, Poco::Dynamic::Var)                                                                                        \
     F(version, int64_t)
 JSON_STRUCT(SpaceUpdateMetaModel, SPACE_UPDATE_META_MODEL_FIELDS);
+
+// One of `groupId` and `userId` is set.
+#define SPACE_ROLE_CHANGE_FIELDS(F)                                                                                    \
+    F(groupId, std::optional<std::string>)                                                                             \
+    F(userId, std::optional<std::string>)                                                                              \
+    F(role, std::string)
+JSON_STRUCT(SpaceRoleChange, SPACE_ROLE_CHANGE_FIELDS);
+
+#define SPACE_SET_ROLES_MODEL_FIELDS(F)                                                                                \
+    F(id, std::string)                                                                                                 \
+    F(changes, std::vector<SpaceRoleChange>)
+JSON_STRUCT(SpaceSetRolesModel, SPACE_SET_ROLES_MODEL_FIELDS);
+
+#define SPACE_UPDATE_RULES_MODEL_FIELDS(F)                                                                             \
+    F(id, std::string)                                                                                                 \
+    F(rules, SpaceRulesUpdate)
+JSON_STRUCT(SpaceUpdateRulesModel, SPACE_UPDATE_RULES_MODEL_FIELDS);
 
 // Removing several at once is not a convenience: done one at a time each removal advances the epoch on its own,
 // so every container the group can read goes stale k times and the rotation budget is charged k times.

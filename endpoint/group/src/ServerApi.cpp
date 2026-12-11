@@ -97,6 +97,14 @@ server::SpaceRotateKeyResult ServerApi::spaceRotateKey(server::SpaceRotateKeyMod
     return request<server::SpaceRotateKeyResult>(removal ? "spaceRemoveRecipients" : "spaceRotateKey", model.toJSON());
 }
 
+void ServerApi::spaceSetRoles(server::SpaceSetRolesModel model) {
+    request("spaceSetRoles", model.toJSON());
+}
+
+void ServerApi::spaceUpdateRules(server::SpaceUpdateRulesModel model) {
+    request("spaceUpdateRules", model.toJSON());
+}
+
 void ServerApi::spaceUpdatePublicMeta(server::SpaceUpdateMetaModel model) {
     request("spaceUpdatePublicMeta", model.toJSON());
 }

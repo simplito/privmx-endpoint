@@ -58,12 +58,7 @@ std::string PinBlob::encodeRecord(const std::string& groupId, const Pin& pin, co
     be::putLp(out, pin.groupPubKey);
     be::putU64(out, pin.rosterVersion);
     be::putLp(out, pin.roster.hash);
-    be::putLp(out, pin.rules.creator);
-    GroupRules rules = pin.rules;
-    for (const std::string& field : TreeCommits::ruleFields()) {
-        be::putLp(out, TreeCommits::ruleOf(rules, field));
-    }
-    be::putLp(out, pin.rules.hash);
+    be::putLp(out, pin.creator);
     be::putLp(out, pin.treeHash);
     be::putU64(out, pin.refusedSeq);
     be::putU64(out, pin.seenAt);
@@ -72,8 +67,7 @@ std::string PinBlob::encodeRecord(const std::string& groupId, const Pin& pin, co
     }
     be::putU8(out, full ? ROSTER | NODES : 0);
     if (full) {
-        putSet(out, pin.roster.users);
-        putSet(out, pin.roster.managers);
+        putSet(out, pin.roster.members);
         be::putU32(out, static_cast<std::uint32_t>(pin.generations.size()));
         for (const auto& [node, generation] : pin.generations) {
             be::putU32(out, node);
@@ -184,11 +178,7 @@ std::optional<PinSet> PinBlob::decode(const std::string& body) {
             pin.groupPubKey = in.lp();
             pin.rosterVersion = in.u64();
             pin.roster.hash = in.lp();
-            pin.rules.creator = in.lp();
-            for (const std::string& field : TreeCommits::ruleFields()) {
-                TreeCommits::ruleOf(pin.rules, field) = in.lp();
-            }
-            pin.rules.hash = in.lp();
+            pin.creator = in.lp();
             pin.treeHash = in.lp();
             pin.refusedSeq = in.u64();
             pin.seenAt = in.u64();
@@ -202,8 +192,7 @@ std::optional<PinSet> PinBlob::decode(const std::string& body) {
             }
             pin.hasRoster = (flags & ROSTER) != 0;
             if (pin.hasRoster) {
-                pin.roster.users = readSet(in);
-                pin.roster.managers = readSet(in);
+                pin.roster.members = readSet(in);
             }
             if ((flags & NODES) != 0) {
                 const std::uint32_t nodes = in.u32();
@@ -252,6 +241,10 @@ Pin PinBlob::higher(const Pin* mine, const Pin* other) {
             if (!kept.hasRoster && r->hasRoster) {
                 kept.roster = r->roster;
                 kept.hasRoster = true;
+            }
+            // Only from the same chain: an earlier group under the same derived id has another creator.
+            if (kept.creator.empty()) {
+                kept.creator = r->creator;
             }
             for (const auto& [node, generation] : r->generations) {
                 TreeVerifier::raiseGeneration(kept.generations, node, generation);

@@ -34,7 +34,7 @@ namespace privmx {
 namespace endpoint {
 namespace group {
 
-// The verified read a committer made before its own commit: the signed rules, the roster and both
+// The verified read a committer made before its own commit: the served rules, the roster and both
 // metadata planes as they stood then. A carry-forward judges an entry identical to the one it read by these, so a
 // plane honestly written before a narrowing or by a member just removed is carried, and nothing else.
 struct PriorRole {
@@ -76,7 +76,7 @@ public:
     void assertRosterIsAttested(const server::GroupInfo& groupInfo, const core::DecryptedEncKeyV2& rosterKey);
 
     // A plane's author and whoever wrapped its key must be on the attested roster, and the author must hold the
-    // plane's rule under the group's signed rules. With `prior`, an entry identical to that read is judged by it.
+    // plane's rule under the group's served rules. With `prior`, an entry identical to that read is judged by it.
     void assertPublicMetaIsAttested(
         const server::GroupInfo& groupInfo,
         const core::DecryptedEncKeyV2& publicMetaKey,
@@ -92,8 +92,9 @@ public:
     // The same entry as one read before: version, author, key and data. The guard of every carry-forward.
     static bool sameEntry(const server::GroupMetaEntry& now, const server::GroupMetaEntry& then);
 
-    // `HMAC(subkey, epoch | rosterVersion | roster)`. Lists are sorted and length-prefixed so one roster's tag
-    // cannot match another's under a different split; `rosterVersion` binds the counter the monotone pin checks.
+    // `HMAC(subkey, epoch | rosterVersion | members)`: users and managers as one sorted, deduplicated, counted list.
+    // Not their roles, which are the bridge's and change without a new roster entry; `rosterVersion` binds the
+    // counter the monotone pin checks.
     static std::string rosterTag(
         const std::string& key,
         int64_t keyVersion,
@@ -118,8 +119,7 @@ public:
         return publicPlane ? rules.editPublicMeta : rules.editPrivateMeta;
     }
 
-    // The served group's rules: signed only on a verified read, which bound them to its latest statement
-    // (`describes`). A plan parses them off the read before it refuses an unseated one, as it always has.
+    // The served group's rules. Throws GroupDataIntegrityException on rules that do not parse.
     static keytree::GroupRules rulesOf(const server::GroupInfo& group);
 
     // The read's rules, roster and planes (a verified read's, but in a plan's prologue, see `rulesOf`).
@@ -190,7 +190,7 @@ public:
 
     // The public view of a served rules object; empty strings when it does not parse (the caller's status code, or
     // for a listing its being unverified, says what it is worth).
-    static GroupRules toLibRules(const Poco::Dynamic::Var& policy, const std::string& creator);
+    static GroupRules toLibRules(const Poco::Dynamic::Var& policy);
 
     // Overrides base to parse the group's roster envelope instead of EncryptedModuleDataV5.
     core::ModuleInternalMetaV5 decryptInternalMeta(
@@ -200,7 +200,7 @@ public:
 
 private:
     // A plane's key opened, the plane and its key written by somebody on the roster, and the plane's author holding
-    // the plane's rule under the signed rules. With `prior`, an entry identical to `readBefore` is judged by it.
+    // the plane's rule under the served rules. With `prior`, an entry identical to `readBefore` is judged by it.
     static void assertWrittenByMember(
         bool publicPlane,
         const server::GroupInfo& groupInfo,

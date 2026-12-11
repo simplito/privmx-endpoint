@@ -36,14 +36,15 @@ namespace group {
 namespace keytree {
 
 // Checks a served tree against the commit statements members signed, before any key from it is used: the latest
-// statement must be genuine and describe exactly the served roster, grant key and tree (by hash); every filled
-// node must be vouched for by a genuine statement whose committer is still on that roster; and the history since
-// the last state this client verified must be an unbroken chain of statements by members.
+// statement must be genuine and describe exactly the served members, grant key and tree (by hash); every filled
+// node must be vouched for by a genuine statement whose committer is still a member; and the history since the
+// last state this client verified must be an unbroken chain of statements by members.
 // What it cannot close, by design:
 //   - First contact (no pin for the group) trusts the latest validly signed state: trust on first use.
 //   - The bridge may withhold or delay commits.
-// Failures throw GroupDataIntegrityException, rollbacks GroupHistoryForkException, an out-of-role statement
-// GroupUnauthorizedSignerException.
+//   - Roles and rules are not signed (GroupApi's trust model): only who is a member is verified.
+// The served `creator` must be the committer of the seq-1 statement; the pin keeps it.
+// Failures throw GroupDataIntegrityException, rollbacks GroupHistoryForkException.
 class TreeVerifier {
 public:
     // The bridge chooses how many distinct statements and groups it serves, so nothing it feeds a cache may grow
@@ -67,7 +68,8 @@ public:
         std::function<server::GroupGetTreeCommitsResult(std::uint64_t fromSeq, std::uint64_t toSeq)> commitsBetween;
     };
 
-    void verify(const server::GroupInfo& group, Scope scope, const Environment& environment);
+    // `checkCreator`: as for `verifyListed`.
+    void verify(const server::GroupInfo& group, Scope scope, const Environment& environment, bool checkCreator);
 
     // Every statement of a pinned group, seq 1 to the pin, replayed from genesis as `followChain` checks them.
     // Throws GroupDataIntegrityException for a group this verifier holds no pin of: read it first.
@@ -78,8 +80,11 @@ public:
     );
 
     // A `groupGet` answer for a reader or writer that may hold no seat: its latest statement is genuine and describes
-    // the served grant key, counters and roster. No tree is checked. Throws GroupDataIntegrityException.
-    void verifyListed(const server::GroupInfo& summary, const Environment& environment);
+    // the served grant key, counters and members. No tree is checked. Throws GroupDataIntegrityException.
+    // `checkCreator`: the served creator is held to the genesis committer (`assertCreator`, a chain replay on first
+    // contact). Only for a read that returns the creator; without it, a pin it stores gets no creator, which a later
+    // check fills in.
+    void verifyListed(const server::GroupInfo& summary, const Environment& environment, bool checkCreator);
 
     // The latest statements of several `groupGet` answers, put to the UserVerifier in one call, so that
     // `verifyListed` on each finds its statement checked already. Refuses nothing itself.
@@ -109,9 +114,7 @@ public:
         const std::string& groupId,
         const std::string& contextId,
         const CommitStatement& statement,
-        const std::vector<std::string>& users,
-        const std::vector<std::string>& managers,
-        const GroupRules& rules
+        const std::vector<std::string>& members
     );
 
     // P2: the members seated in the tree must be exactly the attested roster, or the next commit wraps to whoever
@@ -159,15 +162,14 @@ public:
     bool maySignAt(const std::string& groupId, std::uint64_t seq) const;
 
     // Public for the unit tests of `step` (a walk that skips statements passes `adjacent = false`).
-    // The roster as the statements replay it, with the hash the last of them signed.
+    // The members as the statements replay them, with the hash the last of them signed.
     struct Roster {
-        std::set<std::string> users;
-        std::set<std::string> managers;
+        std::set<std::string> members;
         std::string hash;
     };
 
     // Where a chain of statements has been followed to: the last statement's seq, digest, date, counters and tree hash,
-    // and the roster and rules replayed up to it.
+    // and the members replayed up to it.
     struct Head {
         std::uint64_t seq = 0;
         std::string digest;
@@ -176,8 +178,9 @@ public:
         std::uint64_t keyVersion = 0;
         std::string groupPubKey;
         std::uint64_t rosterVersion = 0;
-        GroupRules rules;
         std::string treeHash;
+        // The committer of the seq-1 statement; empty until the chain from genesis, or its seq-1 statement, is read.
+        std::string creator;
     };
 
     // What a verified state leaves behind for the next read of the same group: the head at its latest statement.
@@ -221,17 +224,12 @@ public:
     // keeps the pin in memory. `onlyUnpinned`: only groups with no pin yet, and only as a hint (`isHint`).
     void mergeStored(const std::map<std::string, Pin>& stored, bool onlyUnpinned = false);
     // Set once, before use: called after `_mutex` is released whenever something persistent moved. `major`: the
-    // context, epoch, roster or rules changed, or `refusedSeq` rose; tree-only moves (self-updates) are minor.
+    // context, epoch or members changed, or `refusedSeq` rose; tree-only moves (self-updates) are minor.
     void onPinsMoved(std::function<void(bool major)> callback);
 
-    enum class Step {
-        Ok,
-        Unauthorized
-    };
-
-    // One statement on top of `head`: the op-effect table, the grant key per epoch, the roster (`extend`), the policy
-    // replay and the role. A shape failure throws; a role failure is returned. The only place that advances `head`.
-    static Step step(
+    // One statement on top of `head`: the op-effect table, the grant key per epoch and the members (`extend`). Throws
+    // GroupDataIntegrityException. The only place that advances `head`.
+    static void step(
         Head& head,
         const CommitStatement& statement,
         const std::string& digest,
@@ -256,12 +254,18 @@ private:
     // misbehaving bridge can push the dates the UserVerifier is asked at. Twice the bridge's own tolerance.
     static CommitStatement parseLatest(const server::GroupTreeCommit& wire);
 
-    // The served rules (the group's `policy` field), which `describes` binds to the latest statement. Throws on one
-    // that does not parse.
-    static GroupRules servedRules(const server::GroupInfo& group);
+    // The group's creator: the pinned one, else the committer of the seq-1 statement of the chain verified from
+    // genesis to `latest` (never a genesis served on its own). Throws GroupDataIntegrityException when `served` is
+    // someone else.
+    std::string assertCreator(
+        const std::string& groupId,
+        const std::string& contextId,
+        const std::string& served,
+        const CommitStatement& latest,
+        const Environment& environment
+    );
 
-    // The latest statement describes exactly what is served: grant key, counters, roster, and the creator and the
-    // rules.
+    // The latest statement describes exactly what is served: grant key, counters and members.
     static bool describes(const CommitStatement& latest, const server::GroupInfo& group);
 
     // The id is `TreeCommits::deriveGroupId(contextId, resourceId)`: the only thing that authenticates the served context,
@@ -305,7 +309,7 @@ private:
     bool checkStatements(const std::vector<Claim>& claims, const Environment& environment);
 
     // `head` moved along the statements up to `toSeq`, fetched page by page and each page checked before the next is
-    // fetched. Out of its committer's role throws GroupUnauthorizedSignerException. `each` sees every statement.
+    // fetched. `each` sees every statement.
     void followChain(
         const std::string& groupId,
         const std::string& contextId,
@@ -370,9 +374,8 @@ private:
         Pin& seen,
         const std::string& contextId,
         const CommitStatement& latest,
-        const std::vector<std::string>& users,
-        const std::vector<std::string>& managers,
-        const GroupRules& rules,
+        const std::vector<std::string>& members,
+        const std::string& creator,
         const std::vector<TreeNodeState>& nodes
     );
     // What `movedLocked` compares: a pin's persisted scalars, without its roster (a 16k roster is not copied per read).
@@ -382,7 +385,7 @@ private:
         std::string digest;
         std::uint64_t keyVersion = 0;
         std::string rosterHash;
-        std::string rulesHash;
+        std::string creator;
         std::uint64_t refusedSeq = 0;
         bool hasRoster = true;
     };
@@ -398,14 +401,16 @@ private:
     // Never under `_mutex`.
     void notifyPinsMoved(std::optional<bool> major);
 
-    // `stored` moved to `latest` and the roster and rules it signed; under `_mutex`. Generations are the caller's.
+    // A creator checked for the pin `seen` is, kept in it so a later session does not replay for it again.
+    void rememberCreator(const std::string& groupId, const Pin& seen, const std::string& creator);
+    // `stored` moved to `latest` and the members it signed, and `creator` when not empty; under `_mutex`. Throws
+    // GroupDataIntegrityException for a creator other than the pinned one. Generations are the caller's.
     static void storeLocked(
         Pin& stored,
         const std::string& contextId,
         const CommitStatement& latest,
-        const std::vector<std::string>& users,
-        const std::vector<std::string>& managers,
-        const GroupRules& rules
+        const std::vector<std::string>& members,
+        const std::string& creator
     );
 
     // `epochOpeners`' last answer per group, extended by the statements since rather than fetched again from seq 1.

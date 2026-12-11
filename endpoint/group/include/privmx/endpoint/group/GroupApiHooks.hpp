@@ -38,8 +38,9 @@ namespace group {
 // checked reads and pin saves, and its container base (key preparation, the UserVerifier, the module key cache).
 // Bound once, in its constructor, to that instance; every unit holding it lives inside the same instance.
 struct GroupApiHooks {
-    // `readGroup`, saving the pins its check moved.
-    std::function<GroupRead(const server::GroupGetModel& model, keytree::TreeVerifier::Scope scope)> read;
+    // `readGroup`, saving the pins its check moved. `checkCreator` only for a read that returns the creator.
+    std::function<GroupRead(const server::GroupGetModel& model, keytree::TreeVerifier::Scope scope, bool checkCreator)>
+        read;
     // A path read every key is chosen or cached from (`GroupApiImpl::readGroupForKeys`).
     std::function<VerifiedGroup(const std::string& groupId)> readForKeys;
     // The pins into the store now (an own commit, before the call returns).

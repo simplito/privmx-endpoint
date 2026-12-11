@@ -175,7 +175,7 @@ public:
     std::int64_t rosterVersion = 0;
     // The managers among the seated; everybody else seated is a user.
     std::set<std::string> managers;
-    // The group's policy and creator, which every statement's `policyHash` signs.
+    // The group's rules and creator: the bridge's own state, signed by no statement.
     Poco::Dynamic::Var policy;
     std::string creator;
     // The Context user list: whose key a statement must be signed with.
@@ -197,8 +197,8 @@ public:
     }
     std::vector<std::string> users() const { return usersOf(state, managers); }
 
-    // The rules the stored policy and creator sign.
-    privmx::endpoint::group::keytree::GroupRules rules() const { return TreeCommits::parseRules(policy, creator); }
+    // The stored rules.
+    privmx::endpoint::group::keytree::GroupRules rules() const { return TreeCommits::parseRules(policy); }
 
     // The shared lost-race check: a statement not extending the stored latest is answered ROTATED_ALREADY.
     void assertExtendsHead(const server::GroupTreeCommit& wire) const {
@@ -210,7 +210,6 @@ public:
     }
 
     // The bridge's statement check (§4): every field derived from the post state, nothing taken from the client.
-    // `postPolicy` is the policy after the commit (the stored one but for a creation or a policy commit).
     void checkStatement(
         const server::GroupTreeCommit& wire,
         CommitOp op,
@@ -219,26 +218,21 @@ public:
         std::int64_t postRosterVersion,
         const std::vector<server::GroupTreeRefreshedNode>& refreshed,
         std::vector<std::string> added,
-        std::vector<std::string> removed,
-        const std::set<std::string>& postManagers,
-        std::vector<std::string> addedManagers = {},
-        const std::optional<privmx::endpoint::group::keytree::GroupRules>& postRules = std::nullopt
+        std::vector<std::string> removed
     ) {
         CommitStatement statement;
         ASSERT_NO_THROW(statement = TreeCommits::fromWire(wire));
         EXPECT_EQ(statement.seq, commits.size() + 1);
         EXPECT_EQ(statement.op, op);
-        EXPECT_EQ(statement.policyHash, postRules.value_or(rules()).hash) << "the statement signs another policy";
-        EXPECT_EQ(statement.policy.has_value(), op == CommitOp::Create || op == CommitOp::Policy);
-        const std::vector<std::string> before = users();
-        EXPECT_FALSE(TreeCommits::deltasProblem(statement, {before.begin(), before.end()}, managers).has_value())
+        const std::vector<std::string> before = seatedIn(state);
+        EXPECT_FALSE(TreeCommits::deltasProblem(statement, {before.begin(), before.end()}).has_value())
             << "deltas the op's row refuses";
         EXPECT_EQ(statement.groupId, statement.seq == 1 ? resourceId : groupId);
         EXPECT_EQ(statement.treeVersion, TreeMath::TREE_VERSION);
         EXPECT_EQ(statement.keyVersion, post.epoch);
         EXPECT_EQ(TreeVerifier::canonicalKey(statement.groupPubKey), post.grantPublicKey.toBase58DER()); // any spelling
         EXPECT_EQ(statement.rosterVersion, static_cast<std::uint64_t>(postRosterVersion));
-        EXPECT_EQ(statement.rosterHash, TreeCommits::rosterHash(usersOf(post, postManagers), {postManagers.begin(), postManagers.end()}));
+        EXPECT_EQ(statement.rosterHash, TreeCommits::rosterHash(seatedIn(post)));
         EXPECT_EQ(statement.committer, committer);
         EXPECT_EQ(statement.committerPubKey, keyOf(committer).toBase58DER());
         EXPECT_EQ(std::optional<std::uint32_t>(statement.committerSeat), seatOf(post, committer));
@@ -251,27 +245,27 @@ public:
             })) << "the statement does not list node " << node.nodeIndex;
         }
         std::sort(added.begin(), added.end());
-        std::sort(addedManagers.begin(), addedManagers.end());
         std::sort(removed.begin(), removed.end());
-        EXPECT_EQ(statement.addedUsers, added);
-        EXPECT_EQ(statement.addedManagers, addedManagers);
+        EXPECT_EQ(statement.added, added);
         EXPECT_EQ(statement.removed, removed);
         EXPECT_EQ(statement.treeHash, TreeCommits::treeHash(post)) << "the statement signs another tree";
         EXPECT_TRUE(TreeCommits::verifySignature(statement, keyOf(committer))) << "not signed by the committer";
     }
 
-    // `initialManagers` are the managers among the seated; the policy is the one the statement carries.
+    // `initialManagers` are the managers among the seated; `rules` the create model's `policy` (none: every rule the
+    // managers', as the bridge defaults it).
     void create(
         const server::GroupTreeState& tree,
         const privmx::crypto::PublicKey& grant,
         const std::string& creator,
         const server::GroupTreeCommit& commit,
-        const std::set<std::string>& initialManagers = {}
+        const std::set<std::string>& initialManagers = {},
+        const Poco::Dynamic::Var& rules = Poco::Dynamic::Var()
     ) {
         state = TreeWire::toRuntime(tree, 1, grant);
         managers = initialManagers;
         this->creator = creator;
-        policy = commit.policy.value_or(Poco::Dynamic::Var());
+        policy = rules.isEmpty() ? defaultRules() : rules;
         std::vector<server::GroupTreeRefreshedNode> refreshed;
         for (const server::GroupTreeNode& node : tree.nodes) {
             EXPECT_EQ(node.setBy, std::optional<std::int64_t>(1));
@@ -279,7 +273,7 @@ public:
                                                                node.publicKey.value_or("")});
         }
         rosterVersion = 1;
-        checkStatement(commit, CommitOp::Create, creator, state, 1, refreshed, {}, {}, managers); // the hash binds the roster
+        checkStatement(commit, CommitOp::Create, creator, state, 1, refreshed, {}, {}); // the hash binds the members
         genesis = users();
         genesisManagers = std::vector<std::string>(managers.begin(), managers.end());
         commits.push_back(commit);
@@ -435,14 +429,10 @@ public:
         }
         const std::int64_t postRosterVersion = rosterVersion + (op == CommitOp::SelfUpdate ? 0 : 1);
         std::set<std::string> postManagers = managers;
-        std::vector<std::string> addedUsers;
         if (op == CommitOp::Add) {
             for (const std::string& id : subjects) {
-                const bool manager = std::find(newManagers.begin(), newManagers.end(), id) != newManagers.end();
-                if (manager) {
+                if (std::find(newManagers.begin(), newManagers.end(), id) != newManagers.end()) {
                     postManagers.insert(id);
-                } else {
-                    addedUsers.push_back(id);
                 }
             }
         } else if (op == CommitOp::Remove) {
@@ -451,9 +441,9 @@ public:
             }
         }
         checkStatement(
-            commit, op, committer, post, postRosterVersion, refreshed, addedUsers,
-            op == CommitOp::Remove ? subjects : std::vector<std::string>{}, postManagers,
-            op == CommitOp::Add ? newManagers : std::vector<std::string>{}
+            commit, op, committer, post, postRosterVersion, refreshed,
+            op == CommitOp::Add ? subjects : std::vector<std::string>{},
+            op == CommitOp::Remove ? subjects : std::vector<std::string>{}
         );
         state = post;
         managers = postManagers;
@@ -461,15 +451,42 @@ public:
         commits.push_back(commit);
     }
 
-    // What `groupUpdatePolicy` stores: the policy and its statement; the tree, epoch and roster stay.
-    void changePolicy(const std::string& committer, const server::GroupTreeCommit& commit) {
-        assertExtendsHead(commit);
-        ASSERT_TRUE(seatOf(state, committer).has_value()) << "only a seated member commits";
-        ASSERT_TRUE(commit.policy.has_value());
-        const privmx::endpoint::group::keytree::GroupRules next = TreeCommits::parseRules(commit.policy.value(), creator);
-        checkStatement(commit, CommitOp::Policy, committer, state, rosterVersion, {}, {}, {}, managers, {}, next);
-        policy = commit.policy.value();
-        commits.push_back(commit);
+    // What `groupUpdatePolicy` stores: the rules, and nothing else. No statement, no counter.
+    // Merged: only the rules named change; an empty update is refused (INVALID_PARAMS).
+    void changePolicy(const std::string& caller, const Poco::Dynamic::Var& rules) {
+        ASSERT_TRUE(seatOf(state, caller).has_value()) << "only a member changes the rules";
+        const auto named = rules.extract<Poco::JSON::Object::Ptr>();
+        if (named->size() == 0) {
+            throw std::runtime_error("INVALID_PARAMS");
+        }
+        Poco::JSON::Object::Ptr merged = new Poco::JSON::Object(*policy.extract<Poco::JSON::Object::Ptr>());
+        for (const auto& [field, value] : *named) {
+            merged->set(field, value);
+        }
+        ASSERT_NO_THROW(TreeCommits::parseRules(merged));
+        policy = merged;
+    }
+
+    // What `groupSetRoles` stores: the roles, and nothing else. No statement, no counter.
+    void setRoles(const std::string& caller, const std::vector<server::GroupAddMemberEntry>& changes) {
+        ASSERT_TRUE(seatOf(state, caller).has_value()) << "only a member changes roles";
+        for (const server::GroupAddMemberEntry& change : changes) {
+            ASSERT_TRUE(seatOf(state, change.userId).has_value()) << change.userId << " is not a member";
+            if (change.role == "manager") {
+                managers.insert(change.userId);
+            } else {
+                managers.erase(change.userId);
+            }
+        }
+    }
+
+    // Every rule the managers'.
+    static Poco::Dynamic::Var defaultRules() {
+        Poco::JSON::Object::Ptr object = new Poco::JSON::Object();
+        for (const std::string& field : TreeCommits::ruleFields()) {
+            object->set(field, "managers");
+        }
+        return object;
     }
 
     // What `generateNewGroupKey` stores: the tree untouched, the grant edge replaced, the epoch and roster version up.
@@ -503,7 +520,7 @@ public:
         for (const TreeEdge& edge : edgesOf({grantEdge})) {
             post.edges.push_back(edge);
         }
-        checkStatement(commit, CommitOp::Rotate, committer, post, rosterVersion + 1, {}, {}, {}, managers);
+        checkStatement(commit, CommitOp::Rotate, committer, post, rosterVersion + 1, {}, {}, {});
         state = post;
         rosterVersion += 1;
         commits.push_back(commit);

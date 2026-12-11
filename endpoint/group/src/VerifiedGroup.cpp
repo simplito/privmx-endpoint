@@ -68,7 +68,8 @@ GroupRead VerifiedGroup::read(
     const core::Connection& connection,
     const server::GroupGetModel& model,
     keytree::TreeVerifier::Scope scope,
-    const std::function<void()>& afterVerify
+    const std::function<void()>& afterVerify,
+    bool checkCreator
 ) {
     server::GroupInfo group = reader.read(model);
     // Whatever this verification moved, refusals included.
@@ -91,7 +92,7 @@ GroupRead VerifiedGroup::read(
     assertOwnSeat();
     const keytree::TreeVerifier::Environment environment = treeEnvironment(reader.serverApi(), connection, group.id);
     try {
-        treeVerifier.verify(group, scope, environment);
+        treeVerifier.verify(group, scope, environment, checkCreator);
     } catch (const EndpointGroupException&) {
         // A torn read, or a concurrent read that pinned a newer state while this answer was in flight: a fresh read
         // settles both, and a real attack fails the second check too.
@@ -100,7 +101,7 @@ GroupRead VerifiedGroup::read(
             throw GroupDataIntegrityException("the caller was served no seat");
         }
         assertOwnSeat();
-        treeVerifier.verify(group, scope, environment);
+        treeVerifier.verify(group, scope, environment, checkCreator);
     }
     return GroupRead{.verified = VerifiedGroup(std::move(group)), .unseated = {}};
 }

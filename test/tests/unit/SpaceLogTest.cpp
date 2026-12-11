@@ -33,11 +33,17 @@ protected:
     std::string key2 = privmx::crypto::Crypto::randomBytes(32);
     const std::string spaceId = std::string(64, 'a');
 
-    SpaceLogUser user(const std::string& id, const PrivateKey& key, const std::string& role) {
-        return {.userId = id, .pubKey = key.getPublicKey().toBase58DER(), .role = role};
+    // `role`: what the Bridge would hold for the recipient. It is in no statement, so it changes nothing here.
+    SpaceLogUser user(const std::string& id, const PrivateKey& key, [[maybe_unused]] const std::string& role) {
+        return {.userId = id, .pubKey = key.getPublicKey().toBase58DER()};
     }
-    SpaceLogGroup group(const std::string& id, const PrivateKey& key, std::uint64_t epoch, const std::string& role) {
-        return {.groupId = id, .role = role, .groupKeyVersion = epoch, .groupPubKey = key.getPublicKey().toBase58DER()};
+    SpaceLogGroup group(
+        const std::string& id,
+        const PrivateKey& key,
+        std::uint64_t epoch,
+        [[maybe_unused]] const std::string& role
+    ) {
+        return {.groupId = id, .groupKeyVersion = epoch, .groupPubKey = key.getPublicKey().toBase58DER()};
     }
     // A statement written as the whole roster after it (`groups`, `users`): `by` and `through` turn that into the
     // deltas from `prior` and the rosterHash (SpaceLog::setRoster), so a case can also write a change no op allows.
@@ -94,8 +100,8 @@ TEST_F(SpaceLogRules, TheFirstStatementMakesTheSpaceAndNamesItsCreator) {
     EXPECT_EQ(state.seq, 1u);
     EXPECT_EQ(state.keyVersion, 1u);
     EXPECT_EQ(state.keyCommits.at(1), SpaceLog::keyCommit(spaceId, 1, key1));
-    EXPECT_EQ(state.roleOfUser("bob"), "user");
-    EXPECT_EQ(state.roleOfUser("eve"), "");
+    EXPECT_NE(state.user("bob"), nullptr);
+    EXPECT_EQ(state.user("eve"), nullptr);
     ASSERT_NE(state.group("sales"), nullptr);
     EXPECT_EQ(state.digest.size(), 32u);
 
@@ -105,7 +111,7 @@ TEST_F(SpaceLogRules, TheFirstStatementMakesTheSpaceAndNamesItsCreator) {
     EXPECT_EQ(SpaceLog::apply(std::nullopt, through(s, "carol", carol, "sales", sales1)).creator, "carol");
 }
 
-TEST_F(SpaceLogRules, SECURITY_ASpaceIsMadeByOneOfItsOwnManagers) {
+TEST_F(SpaceLogRules, SECURITY_ASpaceIsMadeByOneOfItsOwnRecipients) {
     Draft s = statement(SpaceOp::Create, std::nullopt, 1, key1);
     s.users = {user("alice", alice, "manager"), user("bob", bob, "user")};
     s.groups = {group("sales", sales1, 1, "user")};
@@ -113,12 +119,12 @@ TEST_F(SpaceLogRules, SECURITY_ASpaceIsMadeByOneOfItsOwnManagers) {
     EXPECT_THROW(SpaceLog::apply(std::nullopt, by(s, "eve", eve)), GroupUnauthorizedSignerException);
     // Eve signs as alice, with her own key: the list has alice's.
     EXPECT_THROW(SpaceLog::apply(std::nullopt, by(s, "alice", eve)), GroupUnauthorizedSignerException);
-    // A user of the Space, not a manager; and a group that is only a user.
-    EXPECT_THROW(SpaceLog::apply(std::nullopt, by(s, "bob", bob)), GroupUnauthorizedSignerException);
-    EXPECT_THROW(SpaceLog::apply(std::nullopt, through(s, "carol", carol, "sales", sales1)), GroupUnauthorizedSignerException);
-    // Nobody to manage it: whoever signs is no manager.
+    // Any recipient, directly or through a group: whether their role may is the Bridge's to check (roles are not
+    // signed), and so is whether a manager is left.
+    EXPECT_NO_THROW(SpaceLog::apply(std::nullopt, by(s, "bob", bob)));
+    EXPECT_NO_THROW(SpaceLog::apply(std::nullopt, through(s, "carol", carol, "sales", sales1)));
     s.users = {user("bob", bob, "user")};
-    EXPECT_THROW(SpaceLog::apply(std::nullopt, by(s, "bob", bob)), GroupUnauthorizedSignerException);
+    EXPECT_NO_THROW(SpaceLog::apply(std::nullopt, by(s, "bob", bob)));
     // Not at key version 1, not as statement 1, or not a creation.
     s = statement(SpaceOp::Create, std::nullopt, 2, key1);
     s.users = {user("alice", alice, "manager")};
@@ -166,16 +172,13 @@ TEST_F(SpaceLogRules, SECURITY_ARotationChangesTheKeyAndNothingElse) {
     // The version moves by one, to a new commitment.
     EXPECT_THROW(SpaceLog::apply(state, by(statement(SpaceOp::Rotate, state, 1, key2), "bob", bob)), GroupDataIntegrityException);
     EXPECT_THROW(SpaceLog::apply(state, by(statement(SpaceOp::Rotate, state, 3, key2), "bob", bob)), GroupDataIntegrityException);
-    // A rotation that also lets somebody in, drops somebody, or promotes its author.
+    // A rotation that also lets somebody in or drops somebody.
     Draft s = statement(SpaceOp::Rotate, state, 2, key2);
     s.users.push_back(user("eve", eve, "user"));
     EXPECT_THROW(SpaceLog::apply(state, by(s, "bob", bob)), GroupDataIntegrityException);
     s = statement(SpaceOp::Rotate, state, 2, key2);
     s.users.pop_back();
     EXPECT_THROW(SpaceLog::apply(state, by(s, "alice", alice)), GroupDataIntegrityException);
-    s = statement(SpaceOp::Rotate, state, 2, key2);
-    s.users[1].role = "manager";
-    EXPECT_THROW(SpaceLog::apply(state, by(s, "bob", bob)), GroupDataIntegrityException);
     // ... or swaps a user's key for another.
     s = statement(SpaceOp::Rotate, state, 2, key2);
     s.users[0] = user("alice", eve, "manager");
@@ -222,7 +225,6 @@ TEST_F(SpaceLogRules, ANonManagerThroughOneGroupRotatesAndRefreshesAnother) {
     const SpaceLogState rotated = SpaceLog::apply(state, rotation);
     EXPECT_EQ(rotated.group("sales")->groupKeyVersion, 2u);
     EXPECT_EQ(rotated.group("sales")->groupPubKey, sales2.getPublicKey().toBase58DER());
-    EXPECT_EQ(rotated.group("sales")->role, "manager");
     EXPECT_EQ(rotated.keyVersion, 2u);
 }
 
@@ -301,21 +303,19 @@ TEST_F(SpaceLogRules, SECURITY_DeltasThatDoNotApplyCleanlyAreRefused) {
     first.removedUsers = {"bob"};
     first.rosterHash = SpaceLog::rosterHash({}, first.addedUsers);
     EXPECT_THROW(SpaceLog::apply(std::nullopt, signedAs(first)), GroupDataIntegrityException);
-    // A role that is none.
-    s = raw(SpaceOp::Add, 1, key1);
-    s.addedUsers = {user("dave", eve, "owner")};
-    EXPECT_THROW(SpaceLog::apply(state, signedAs(s)), GroupDataIntegrityException);
 }
 
-TEST_F(SpaceLogRules, SECURITY_OnlyAManagerChangesTheRecipientsAndOnlyAsTheOpSays) {
+TEST_F(SpaceLogRules, SECURITY_ARecipientChangesTheRecipientsOnlyAsTheOpSays) {
     const SpaceLogState state = created();
     Draft add = statement(SpaceOp::Add, state, 1, key1);
     add.users.push_back(user("dave", eve, "user"));
-    // bob is a user; support is a user.
-    EXPECT_THROW(SpaceLog::apply(state, by(add, "bob", bob)), GroupUnauthorizedSignerException);
-    EXPECT_THROW(SpaceLog::apply(state, through(add, "x", eve, "support", support)), GroupUnauthorizedSignerException);
+    // Any recipient's statement replays: bob and support are users by the Bridge's word, which is the Bridge's to
+    // enforce (the space's rules), not something the statement shows.
+    EXPECT_NO_THROW(SpaceLog::apply(state, by(add, "bob", bob)));
+    EXPECT_NO_THROW(SpaceLog::apply(state, through(add, "x", eve, "support", support)));
+    EXPECT_THROW(SpaceLog::apply(state, by(add, "eve", eve)), GroupUnauthorizedSignerException) << "no recipient";
     const SpaceLogState added = SpaceLog::apply(state, by(add, "alice", alice));
-    EXPECT_EQ(added.roleOfUser("dave"), "user");
+    EXPECT_NE(added.user("dave"), nullptr);
     EXPECT_EQ(added.keyVersion, 1u);
 
     // An addition keeps the key, adds somebody, and touches nobody who was there.
@@ -328,18 +328,14 @@ TEST_F(SpaceLogRules, SECURITY_OnlyAManagerChangesTheRecipientsAndOnlyAsTheOpSay
     EXPECT_THROW(SpaceLog::apply(state, by(statement(SpaceOp::Add, state, 1, key1), "alice", alice)), GroupDataIntegrityException);
     s = statement(SpaceOp::Add, state, 1, key1);
     s.users.push_back(user("dave", eve, "user"));
-    s.users[1].role = "manager";
-    EXPECT_THROW(SpaceLog::apply(state, by(s, "alice", alice)), GroupDataIntegrityException);
-    s = statement(SpaceOp::Add, state, 1, key1);
-    s.users.push_back(user("dave", eve, "user"));
     s.groups[0] = group("sales", eve, 2, "manager"); // the old versions would be "wrapped for sales" under eve's key
     EXPECT_THROW(SpaceLog::apply(state, by(s, "alice", alice)), GroupDataIntegrityException);
 
-    // A removal makes a new key, drops somebody, adds nobody, and leaves a manager.
+    // A removal makes a new key, drops somebody and adds nobody.
     Draft remove = statement(SpaceOp::Remove, state, 2, key2);
     remove.users.pop_back();
     const SpaceLogState removed = SpaceLog::apply(state, through(remove, "carol", carol, "sales", sales1));
-    EXPECT_EQ(removed.roleOfUser("bob"), "");
+    EXPECT_EQ(removed.user("bob"), nullptr);
     EXPECT_EQ(removed.keyVersion, 2u);
     s = remove;
     s.keyVersion = 1;
@@ -349,11 +345,12 @@ TEST_F(SpaceLogRules, SECURITY_OnlyAManagerChangesTheRecipientsAndOnlyAsTheOpSay
     s = statement(SpaceOp::Remove, state, 2, key2);
     s.users[1] = user("eve", eve, "user");
     EXPECT_THROW(SpaceLog::apply(state, by(s, "alice", alice)), GroupDataIntegrityException);
+    // Whether a manager is left, and whether bob may remove, is the Bridge's: roles are not in the statements.
     s = statement(SpaceOp::Remove, state, 2, key2);
     s.users = {user("bob", bob, "user")};
     s.groups = {group("support", support, 4, "user")};
-    EXPECT_THROW(SpaceLog::apply(state, by(s, "alice", alice)), GroupDataIntegrityException);
-    EXPECT_THROW(SpaceLog::apply(state, by(remove, "bob", bob)), GroupUnauthorizedSignerException);
+    EXPECT_NO_THROW(SpaceLog::apply(state, by(s, "alice", alice)));
+    EXPECT_NO_THROW(SpaceLog::apply(state, by(remove, "bob", bob)));
 }
 
 TEST_F(SpaceLogRules, SECURITY_AStatementBelongsToItsPlaceInItsSpace) {
@@ -372,7 +369,7 @@ TEST_F(SpaceLogRules, SECURITY_AStatementBelongsToItsPlaceInItsSpace) {
     s = statement(SpaceOp::Create, rotated, 3, key1);
     EXPECT_THROW(SpaceLog::apply(rotated, by(s, "alice", alice)), GroupDataIntegrityException);
 
-    // Anything changed after signing: the key commitment, a role, the signer, the group named.
+    // Anything changed after signing: the key commitment, the recipients, the signer, the group named.
     for (const auto& change : std::vector<std::function<void(SpaceStatement&)>>{
              [&](SpaceStatement& t) { t.keyCommit = SpaceLog::keyCommit(spaceId, 2, key1); },
              [&](SpaceStatement& t) { t.rosterHash = SpaceLog::rosterHash({}, {user("bob", bob, "manager")}); },

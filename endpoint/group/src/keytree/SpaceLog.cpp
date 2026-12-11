@@ -33,10 +33,6 @@ std::string tag(const char* name) {
     return TreeCommits::tag(name);
 }
 
-bool isRole(const std::string& role) {
-    return role == "user" || role == "manager";
-}
-
 bool verifies(const std::string& pubKeyBase58, const std::string& bytes, const std::string& signature) {
     try {
         return privmx::crypto::PublicKey::fromBase58DER(pubKeyBase58).verifyCompactSignatureWithHash(bytes, signature);
@@ -45,7 +41,6 @@ bool verifies(const std::string& pubKeyBase58, const std::string& bytes, const s
 
 void putGroup(std::string& out, const SpaceLogGroup& group) {
     be::putLp(out, group.groupId);
-    be::putLp(out, group.role);
     be::putU64(out, group.groupKeyVersion);
     be::putLp(out, group.groupPubKey);
 }
@@ -53,7 +48,6 @@ void putGroup(std::string& out, const SpaceLogGroup& group) {
 void putUser(std::string& out, const SpaceLogUser& user) {
     be::putLp(out, user.userId);
     be::putLp(out, user.pubKey);
-    be::putLp(out, user.role);
 }
 
 template<typename T, typename Id>
@@ -76,13 +70,13 @@ const std::string& itself(const std::string& id) {
 
 } // namespace
 
-std::string SpaceLogState::roleOfUser(const std::string& userId) const {
+const SpaceLogUser* SpaceLogState::user(const std::string& userId) const {
     for (const SpaceLogUser& user : users) {
         if (user.userId == userId) {
-            return user.role;
+            return &user;
         }
     }
-    return std::string();
+    return nullptr;
 }
 
 const SpaceLogGroup* SpaceLogState::group(const std::string& groupId) const {
@@ -109,7 +103,7 @@ std::string SpaceLog::opName(SpaceOp op) {
 }
 
 std::string SpaceLog::rosterHash(std::vector<SpaceLogGroup> groups, std::vector<SpaceLogUser> users) {
-    std::string preimage = tag("pmx-space-roster-v1");
+    std::string preimage = tag("pmx-space-roster-v2");
     be::putU32(preimage, static_cast<std::uint32_t>(groups.size()));
     for (const SpaceLogGroup& group : sortedBy(std::move(groups), groupIdOf)) {
         putGroup(preimage, group);
@@ -140,24 +134,17 @@ void SpaceLog::setRoster(
         const auto now = std::find_if(groups.begin(), groups.end(), [&](const auto& g) {
             return g.groupId == was.groupId;
         });
-        if (now == groups.end() || now->role != was.role) {
+        if (now == groups.end()) {
             statement.removedGroups.push_back(was.groupId);
         } else if (now->groupKeyVersion != was.groupKeyVersion || now->groupPubKey != was.groupPubKey) {
-            statement.refreshedGroups.push_back(
-                SpaceLogGroup{
-                    .groupId = now->groupId,
-                    .role = std::string(),
-                    .groupKeyVersion = now->groupKeyVersion,
-                    .groupPubKey = now->groupPubKey,
-                }
-            );
+            statement.refreshedGroups.push_back(*now);
         }
     }
     for (const SpaceLogGroup& group : groups) {
         const auto was = std::find_if(priorGroups.begin(), priorGroups.end(), [&](const auto& g) {
             return g.groupId == group.groupId;
         });
-        if (was == priorGroups.end() || was->role != group.role) {
+        if (was == priorGroups.end()) {
             statement.addedGroups.push_back(group);
         }
     }
@@ -165,7 +152,7 @@ void SpaceLog::setRoster(
         const auto now = std::find_if(users.begin(), users.end(), [&](const auto& u) {
             return u.userId == was.userId;
         });
-        if (now == users.end() || now->role != was.role || now->pubKey != was.pubKey) {
+        if (now == users.end() || now->pubKey != was.pubKey) {
             statement.removedUsers.push_back(was.userId);
         }
     }
@@ -173,7 +160,7 @@ void SpaceLog::setRoster(
         const auto was = std::find_if(priorUsers.begin(), priorUsers.end(), [&](const auto& u) {
             return u.userId == user.userId;
         });
-        if (was == priorUsers.end() || was->role != user.role || was->pubKey != user.pubKey) {
+        if (was == priorUsers.end() || was->pubKey != user.pubKey) {
             statement.addedUsers.push_back(user);
         }
     }
@@ -194,7 +181,7 @@ std::string SpaceLog::signedBytes(const SpaceStatement& statement) {
         throw std::invalid_argument("space statement hashes must be 32 bytes");
     }
     std::string bytes = tag("pmx-space-statement");
-    be::putU8(bytes, 2);
+    be::putU8(bytes, 3); // version 3: no roles
     be::putLp(bytes, statement.spaceId);
     be::putLp(bytes, statement.contextId);
     be::putU64(bytes, statement.seq);
@@ -217,9 +204,7 @@ std::string SpaceLog::signedBytes(const SpaceStatement& statement) {
     TreeCommits::putList(bytes, sortedBy(statement.removedUsers, itself));
     be::putU32(bytes, static_cast<std::uint32_t>(statement.refreshedGroups.size()));
     for (const SpaceLogGroup& group : sortedBy(statement.refreshedGroups, groupIdOf)) {
-        be::putLp(bytes, group.groupId);
-        be::putU64(bytes, group.groupKeyVersion);
-        be::putLp(bytes, group.groupPubKey);
+        putGroup(bytes, group);
     }
     be::putLp(bytes, statement.signer);
     be::putLp(bytes, statement.signerPubKey);
@@ -270,8 +255,7 @@ SpaceLogState SpaceLog::apply(const std::optional<SpaceLogState>& prior, const S
         throw broken("a Space is created once, by its first statement");
     }
 
-    // The deltas, on their own: each id once across its kind's lists, each added entry with a role, and only the
-    // lists its op has.
+    // The deltas, on their own: each id once across its kind's lists, and only the lists its op has.
     std::set<std::string> groupIds;
     std::set<std::string> userIds;
     const auto once = [&](std::set<std::string>& ids, const std::string& id) {
@@ -281,15 +265,9 @@ SpaceLogState SpaceLog::apply(const std::optional<SpaceLogState>& prior, const S
     };
     for (const SpaceLogGroup& group : statement.addedGroups) {
         once(groupIds, group.groupId);
-        if (!isRole(group.role)) {
-            throw broken("malformed recipients");
-        }
     }
     for (const SpaceLogUser& user : statement.addedUsers) {
         once(userIds, user.userId);
-        if (!isRole(user.role)) {
-            throw broken("malformed recipients");
-        }
     }
     for (const std::string& id : statement.removedGroups) {
         once(groupIds, id);
@@ -327,7 +305,8 @@ SpaceLogState SpaceLog::apply(const std::optional<SpaceLogState>& prior, const S
     }
 
     // The signer's own signature, then their standing: among the recipients BEFORE this statement. Through a group,
-    // standing is shown by signing with that group's key, so a reader needs no sight of the group's roster.
+    // standing is shown by signing with that group's key, so a reader needs no sight of the group's roster. Whether
+    // that standing's role allows the change is the Bridge's to check: roles are not signed.
     if (!verifies(statement.signerPubKey, signedBytes(statement), statement.signature)) {
         throw GroupUnauthorizedSignerException("space statement: the signature is not the signer's");
     }
@@ -338,28 +317,23 @@ SpaceLogState SpaceLog::apply(const std::optional<SpaceLogState>& prior, const S
         standing.groups = statement.addedGroups;
         standing.users = statement.addedUsers;
     }
-    std::string role;
+    bool standingFound = false;
     if (statement.via.empty()) {
         if (!statement.viaSignature.empty()) {
             throw broken("a group's signature with no group named");
         }
         for (const SpaceLogUser& user : standing.users) {
             if (user.userId == statement.signer && user.pubKey == statement.signerPubKey) {
-                role = user.role;
+                standingFound = true;
             }
         }
     } else if (const SpaceLogGroup* group = standing.group(statement.via); group != nullptr) {
-        if (verifies(group->groupPubKey, viaBytes(statement), statement.viaSignature)) {
-            role = group->role;
-        }
+        standingFound = verifies(group->groupPubKey, viaBytes(statement), statement.viaSignature);
     }
-    if (role.empty()) {
+    if (!standingFound) {
         throw GroupUnauthorizedSignerException(
             "space statement: " + statement.signer + " is no recipient of the Space"
         );
-    }
-    if (statement.op != SpaceOp::Rotate && role != "manager") {
-        throw GroupUnauthorizedSignerException("space statement: only a manager changes the recipients");
     }
 
     // The deltas on the recipients before it.
@@ -401,17 +375,10 @@ SpaceLogState SpaceLog::apply(const std::optional<SpaceLogState>& prior, const S
         groups.push_back(group);
     }
     for (const SpaceLogUser& user : statement.addedUsers) {
-        if (prior.has_value() && !prior->roleOfUser(user.userId).empty()) {
+        if (prior.has_value() && prior->user(user.userId) != nullptr) {
             throw broken("adds user " + user.userId + ", who is a recipient already");
         }
         users.push_back(user);
-    }
-    const bool hasManager = std::any_of(
-                                groups.begin(), groups.end(), [](const auto& g) { return g.role == "manager"; }
-                            ) ||
-        std::any_of(users.begin(), users.end(), [](const auto& u) { return u.role == "manager"; });
-    if (!hasManager) {
-        throw broken("a Space keeps a manager");
     }
     if (rosterHash(groups, users) != statement.rosterHash) {
         throw broken("the recipients after it are not the ones its rosterHash names");
@@ -507,7 +474,6 @@ std::string SpaceLog::encodeStates(const std::map<std::string, SpaceLogState>& s
         be::putU32(body, static_cast<std::uint32_t>(state.groups.size()));
         for (const SpaceLogGroup& group : state.groups) {
             be::putLp(body, group.groupId);
-            be::putLp(body, group.role);
             be::putU64(body, group.groupKeyVersion);
             be::putLp(body, group.groupPubKey);
         }
@@ -515,7 +481,6 @@ std::string SpaceLog::encodeStates(const std::map<std::string, SpaceLogState>& s
         for (const SpaceLogUser& user : state.users) {
             be::putLp(body, user.userId);
             be::putLp(body, user.pubKey);
-            be::putLp(body, user.role);
         }
         // Versions 1..keyVersion, each made by one statement: no gaps, so no version numbers.
         for (std::uint64_t version = 1; version <= state.keyVersion; ++version) {
@@ -542,7 +507,6 @@ std::optional<std::map<std::string, SpaceLogState>> SpaceLog::decodeStates(const
             for (std::uint32_t n = in.u32(); n > 0; --n) {
                 SpaceLogGroup group;
                 group.groupId = in.lp();
-                group.role = in.lp();
                 group.groupKeyVersion = in.u64();
                 group.groupPubKey = in.lp();
                 state.groups.push_back(std::move(group));
@@ -551,7 +515,6 @@ std::optional<std::map<std::string, SpaceLogState>> SpaceLog::decodeStates(const
                 SpaceLogUser user;
                 user.userId = in.lp();
                 user.pubKey = in.lp();
-                user.role = in.lp();
                 state.users.push_back(std::move(user));
             }
             if (state.seq == 0 || state.keyVersion == 0 || state.digest.size() != 32) {
@@ -588,18 +551,16 @@ server::SpaceStatement SpaceLog::toWire(const SpaceStatement& statement) {
     wire.keyCommit = privmx::utils::Hex::from(statement.keyCommit);
     wire.rosterHash = privmx::utils::Hex::from(statement.rosterHash);
     for (const SpaceLogGroup& group : statement.addedGroups) {
-        server::SpaceGroup entry;
+        server::SpaceStatementGroup entry;
         entry.groupId = group.groupId;
-        entry.role = group.role;
         entry.groupKeyVersion = static_cast<std::int64_t>(group.groupKeyVersion);
         entry.groupPubKey = group.groupPubKey;
         wire.addedGroups.push_back(std::move(entry));
     }
     for (const SpaceLogUser& user : statement.addedUsers) {
-        server::SpaceUser entry;
+        server::SpaceStatementUser entry;
         entry.userId = user.userId;
         entry.pubKey = user.pubKey;
-        entry.role = user.role;
         wire.addedUsers.push_back(std::move(entry));
     }
     wire.removedGroups = statement.removedGroups;
@@ -640,18 +601,20 @@ SpaceStatement SpaceLog::fromWire(const server::SpaceStatement& wire) {
     statement.keyVersion = static_cast<std::uint64_t>(wire.keyVersion);
     statement.keyCommit = privmx::utils::Hex::toString(wire.keyCommit);
     statement.rosterHash = privmx::utils::Hex::toString(wire.rosterHash);
-    for (const server::SpaceGroup& group : wire.addedGroups) {
+    for (const server::SpaceStatementGroup& group : wire.addedGroups) {
+        if (group.groupKeyVersion < 0) {
+            throw GroupDataIntegrityException("space statement: a negative epoch");
+        }
         statement.addedGroups.push_back(
             SpaceLogGroup{
                 .groupId = group.groupId,
-                .role = group.role,
                 .groupKeyVersion = static_cast<std::uint64_t>(group.groupKeyVersion),
-                .groupPubKey = group.groupPubKey.value_or(std::string()),
+                .groupPubKey = group.groupPubKey,
             }
         );
     }
-    for (const server::SpaceUser& user : wire.addedUsers) {
-        statement.addedUsers.push_back(SpaceLogUser{.userId = user.userId, .pubKey = user.pubKey, .role = user.role});
+    for (const server::SpaceStatementUser& user : wire.addedUsers) {
+        statement.addedUsers.push_back(SpaceLogUser{.userId = user.userId, .pubKey = user.pubKey});
     }
     statement.removedGroups = wire.removedGroups;
     statement.removedUsers = wire.removedUsers;
@@ -662,7 +625,6 @@ SpaceStatement SpaceLog::fromWire(const server::SpaceStatement& wire) {
         statement.refreshedGroups.push_back(
             SpaceLogGroup{
                 .groupId = group.groupId,
-                .role = std::string(),
                 .groupKeyVersion = static_cast<std::uint64_t>(group.groupKeyVersion),
                 .groupPubKey = group.groupPubKey,
             }

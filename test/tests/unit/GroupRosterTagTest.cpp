@@ -12,7 +12,8 @@ limitations under the License.
 /**
  * The three attestations a group carries, one per plane.
  *
- * `rosterTag` is `HMAC(content key of the epoch, epoch | roster)`, committed by whoever changed the membership.
+ * `rosterTag` is `HMAC(content key of the epoch, epoch | members)`, committed by whoever changed the membership; the
+ * members' roles are the bridge's, not in it.
  * `publicMetaTag` and `privateMetaTag` are `HMAC(content key of its epoch, "publicMeta" or "privateMeta" |
  * epoch | metaVersion)`, each committed by whoever last wrote that plane.
  *
@@ -48,7 +49,9 @@ limitations under the License.
 #include <privmx/endpoint/core/Connection.hpp>
 #include <privmx/endpoint/core/KeyProvider.hpp>
 #include <privmx/endpoint/core/UserVerifier.hpp>
+#include <privmx/endpoint/group/Events.hpp>
 #include <privmx/endpoint/group/GroupException.hpp>
+#include <privmx/endpoint/group/VarDeserializer.hpp>
 #include <privmx/endpoint/group/VarSerializer.hpp>
 #include <privmx/endpoint/group/encryptors/group/GroupDataEncryptorV5.hpp>
 #include <privmx/endpoint/group/encryptors/group/GroupDataSchemaMapper.hpp>
@@ -240,12 +243,14 @@ TEST_F(GroupRosterTag, SECURITY_AnInventedMemberIsRejected) {
     EXPECT_THROW(verifier.assertRosterIsAttested(group, key(encKey)), GroupMembershipMismatchException);
 }
 
-TEST_F(GroupRosterTag, SECURITY_APromotionToManagerIsRejected) {
-    // Moving a name between the two lists changes the roster, so it changes the tag.
+TEST_F(GroupRosterTag, APromotionToManagerKeepsTheTag) {
+    // Roles are the bridge's and move without a roster entry: the tag binds the members, not which list they are on.
     auto group = serve({"bob", "carol"}, {"alice"}, 4, 2, encKey);
     group.users = {"carol"};
     group.managers = {"alice", "bob"};
     GroupDataSchemaMapper verifier(PrivateKey::generateRandom(), core::Connection());
+    EXPECT_NO_THROW(verifier.assertRosterIsAttested(group, key(encKey)));
+    group.managers.push_back("mallory");
     EXPECT_THROW(verifier.assertRosterIsAttested(group, key(encKey)), GroupMembershipMismatchException);
 }
 
@@ -509,7 +514,7 @@ TEST_F(GroupRosterTag, SECURITY_AMetadataEntryWrittenOffTheRosterIsRefused) {
     EXPECT_THROW(verifier.assertPublicMetaIsAttested(group, key(encKey)), GroupMembershipMismatchException);
     EXPECT_THROW(verifier.assertPrivateMetaIsAttested(group, key(encKey)), GroupMembershipMismatchException);
     PriorRole prior{
-        .rules = keytree::TreeCommits::parseRules(policyOf({}), "alice"),
+        .rules = keytree::TreeCommits::parseRules(policyOf({})),
         .users = {"bob", "carol"},
         .managers = {"alice", "dave"},
         .publicMeta = group.publicMeta,
@@ -529,7 +534,8 @@ TEST_F(GroupRosterTag, SECURITY_AMetadataEntryWrittenOffTheRosterIsRefused) {
 }
 
 TEST_F(GroupRosterTag, SECURITY_AMetadataPlaneWrittenWithoutItsRuleIsRefused) {
-    // The role half: bob is on the roster but the group's signed rules give both planes to managers only.
+    // The role half: bob is on the roster but the group's rules, as the bridge serves them, give both planes to
+    // managers only.
     auto group = serve({"bob", "carol"}, {"alice"}, 4, 2, encKey, 7, std::nullopt, 7);
     group.creator = "alice";
     group.publicMeta.author = "bob";
@@ -913,4 +919,60 @@ TEST(GroupListing, ASummaryCarriesNoRoster) {
     for (const char* growing : {"users", "managers", "treeCommit", "leafAssignment"}) {
         EXPECT_FALSE(served->has(growing)) << growing;
     }
+}
+
+TEST(SpaceEvents, OnePathOneEventType) {
+    // spaceCreated, spaceUpdated and spaceDeleted each arrive as an event type of their own, as the Group's do.
+    auto created = std::make_shared<SpaceCreatedEvent>();
+    auto updated = std::make_shared<SpaceUpdatedEvent>();
+    auto deleted = std::make_shared<SpaceDeletedEvent>();
+    updated->data.changeKind = "rolesChanged";
+    deleted->data = SpaceDeletedEventData{.spaceId = "s", .contextId = "c"};
+    const core::EventHolder createdHolder(created), updatedHolder(updated), deletedHolder(deleted);
+    EXPECT_TRUE(Events::isSpaceCreatedEvent(createdHolder));
+    EXPECT_FALSE(Events::isSpaceUpdatedEvent(createdHolder));
+    EXPECT_TRUE(Events::isSpaceUpdatedEvent(updatedHolder));
+    EXPECT_EQ(Events::extractSpaceUpdatedEvent(updatedHolder).data.changeKind, "rolesChanged");
+    EXPECT_TRUE(Events::isSpaceDeletedEvent(deletedHolder));
+    EXPECT_EQ(Events::extractSpaceDeletedEvent(deletedHolder).data.spaceId, "s");
+    EXPECT_THROW(Events::extractSpaceDeletedEvent(createdHolder), CannotExtractSpaceDeletedEventException);
+    const auto serialized = core::VarSerializer({}).serialize(*deleted).extract<Poco::JSON::Object::Ptr>();
+    EXPECT_EQ(serialized->getValue<std::string>("type"), "spaceDeleted");
+    EXPECT_FALSE(serialized->getObject("data")->has("changeKind")) << "a deletion carries the ids only";
+}
+
+TEST(SpaceRulesVar, ARuleLeftOutTakesItsDefaultAndEveryRuleSurvives) {
+    const auto json = privmx::utils::Utils::parseJsonObject(
+        R"({"addGroupRecipients": "members", "addUserRecipients": "nobody", "rotateKey": "managers"})"
+    );
+    const SpaceRules rules = core::VarDeserializer().deserialize<SpaceRules>(json, "rules");
+    EXPECT_EQ(rules.addGroupRecipients, "members");
+    EXPECT_EQ(rules.addUserRecipients, "nobody");
+    EXPECT_EQ(rules.rotateKey, "managers");
+    EXPECT_EQ(rules.removeRecipients, "managers");
+    const auto back = core::VarSerializer({}).serialize(rules).extract<Poco::JSON::Object::Ptr>();
+    EXPECT_EQ(back->size(), 8u);
+    EXPECT_EQ(back->getValue<std::string>("addGroupRecipients"), "members");
+    EXPECT_EQ(back->getValue<std::string>("addUserRecipients"), "nobody");
+    EXPECT_FALSE(back->has("addRecipients"));
+}
+
+TEST(SpaceRulesVar, AnUnknownRuleIsRefused) {
+    core::VarDeserializer deserializer;
+    const auto misspelt = privmx::utils::Utils::parseJsonObject(R"({"addRecipients": "members"})");
+    EXPECT_THROW(deserializer.deserialize<SpaceRules>(misspelt, "rules"), core::InvalidParamsException);
+    EXPECT_THROW(deserializer.deserialize<SpaceRulesUpdate>(misspelt, "rules"), core::InvalidParamsException);
+    EXPECT_THROW(
+        deserializer.deserialize<GroupRulesUpdate>(privmx::utils::Utils::parseJsonObject(R"({"manage": "x"})"), "rules"),
+        core::InvalidParamsException
+    );
+}
+
+TEST(SpaceRulesVar, AnUpdateKeepsOnlyTheRulesItNames) {
+    const auto json = privmx::utils::Utils::parseJsonObject(R"({"changeRules": "nobody", "rotateKey": "members"})");
+    const SpaceRulesUpdate update = core::VarDeserializer().deserialize<SpaceRulesUpdate>(json, "rules");
+    EXPECT_EQ(update.changeRules, std::optional<std::string>("nobody"));
+    EXPECT_EQ(update.rotateKey, std::optional<std::string>("members"));
+    EXPECT_FALSE(update.addGroupRecipients.has_value()) << "no default for a rule left out";
+    EXPECT_FALSE(update.editPrivateMeta.has_value());
 }

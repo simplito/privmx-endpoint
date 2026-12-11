@@ -51,6 +51,8 @@ public:
     void spaceAddRecipients(server::SpaceAddRecipientsModel model);
     // With `groups` or `users` set in the model this is `spaceRemoveRecipients`.
     server::SpaceRotateKeyResult spaceRotateKey(server::SpaceRotateKeyModel model);
+    void spaceSetRoles(server::SpaceSetRolesModel model);
+    void spaceUpdateRules(server::SpaceUpdateRulesModel model);
     void spaceUpdatePublicMeta(server::SpaceUpdateMetaModel model);
     void spaceUpdatePrivateMeta(server::SpaceUpdateMetaModel model);
     void groupSelfUpdate(server::GroupSelfUpdateModel model);
