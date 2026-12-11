@@ -1,5 +1,6 @@
 #include "privmx/endpoint/search/PrivmxFS.hpp"
 #include "privmx/endpoint/core/ConvertedExceptions.hpp"
+#include "privmx/endpoint/kvdb/KvdbApiImpl.hpp"
 #include "privmx/endpoint/search/DynamicTypes.hpp"
 #include "privmx/endpoint/search/SearchException.hpp"
 #include "privmx/endpoint/store/StoreApiImpl.hpp"
@@ -113,6 +114,13 @@ bool PrivmxFile::lock(LockLevel level) {
     // Only a SHARED lock can find the file changed: while it is held nobody else can write.
     if (result.success && level == LockLevel::SHARED) {
         session->storeApi.syncFile(fh);
+    }
+    // The Store half re-keys in `syncFile`; the KVDB half re-keys only on an entry write, and a batch atomic commit
+    // makes no journal file, so a document write never writes one. The first write re-keys it here.
+    // ponytail: once per session; a group epoch advanced while the session stays open waits for the next open.
+    if (result.success && level == LockLevel::RESERVED && !session->kvdbRekeyChecked) {
+        session->kvdbRekeyChecked = true;
+        session->kvdbApi.getImpl()->autoRotateKvdbKeys(session->kvdbId);
     }
     return result.success;
 }

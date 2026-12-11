@@ -41,6 +41,8 @@ struct PrivmxSession {
     std::string storeId;
     // The rollback journal while sqlite has it open, see `PrivmxFile::flushJournalFirst`
     std::weak_ptr<PrivmxFile> journal;
+    // Whether this session's first write has re-keyed a stale KVDB half, see `PrivmxFile::lock`
+    bool kvdbRekeyChecked = false;
 };
 
 // Page size of new index files, equal to their Store chunk size: a page write replaces a whole chunk.
