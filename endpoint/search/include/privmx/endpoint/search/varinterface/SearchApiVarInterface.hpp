@@ -43,6 +43,7 @@ public:
         Commit = 15,
         Rollback = 16,
         RotateSearchIndexKeys = 17,
+        OptimizeSearchIndex = 18,
     };
 
     SearchApiVarInterface(
@@ -73,6 +74,7 @@ public:
     Poco::Dynamic::Var beginTransaction(const Poco::Dynamic::Var& args);
     Poco::Dynamic::Var commit(const Poco::Dynamic::Var& args);
     Poco::Dynamic::Var rollback(const Poco::Dynamic::Var& args);
+    Poco::Dynamic::Var optimizeSearchIndex(const Poco::Dynamic::Var& args);
 
     Poco::Dynamic::Var exec(METHOD method, const Poco::Dynamic::Var& args);
 

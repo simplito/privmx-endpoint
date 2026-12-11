@@ -47,6 +47,22 @@ enum IndexMode : int64_t {
 };
 
 /**
+ * How much the Index records about where a term occurs in a document, chosen when the Index is created.
+ */
+enum class IndexDetail : int64_t {
+    /**
+     * Term positions too: phrase ("a b") and NEAR queries, and ranking matches by relevance. The default.
+     */
+    FULL = 0,
+    /**
+     * Only which documents hold a term: an Index about 60% smaller that reads fewer pages per search. Phrase, NEAR
+     * and column queries fail, among them a quoted term the tokenizer splits in two ("e-mail"), and every match ranks
+     * the same.
+     */
+    NONE = 1,
+};
+
+/**
  * Holds all available information about a Search Index.
  */
 struct SearchIndex {
@@ -136,6 +152,11 @@ struct SearchIndex {
      * backing it. Members of a stale group cannot read documents written under the current key until then.
      */
     std::vector<std::string> staleGroups;
+
+    /**
+     * What the Index records about term positions, see IndexDetail. FULL for an Index created before it was chosable.
+     */
+    IndexDetail detail;
 };
 
 /**

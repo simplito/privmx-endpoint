@@ -12,6 +12,7 @@ limitations under the License.
 #ifndef _PRIVMXLIB_ENDPOINT_SEARCH_DYNAMICTYPES_HPP_
 #define _PRIVMXLIB_ENDPOINT_SEARCH_DYNAMICTYPES_HPP_
 
+#include <optional>
 #include <privmx/utils/JsonHelper.hpp>
 #include <string>
 
@@ -22,7 +23,8 @@ namespace dynamic {
 
 #define INDEX_DATA_FIELDS(F)                                                                                           \
     F(storeId, std::string)                                                                                            \
-    F(mode, int64_t)
+    F(mode, int64_t)                                                                                                   \
+    F(detail, std::optional<int64_t>)
 JSON_STRUCT(IndexData, INDEX_DATA_FIELDS);
 
 #define LOCK_FIELDS(F)                                                                                                 \

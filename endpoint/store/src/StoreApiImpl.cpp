@@ -281,12 +281,13 @@ int64_t StoreApiImpl::createFile(
     const core::Buffer& publicMeta,
     const core::Buffer& privateMeta,
     const int64_t size,
-    bool randomWriteSupport
+    bool randomWriteSupport,
+    std::optional<size_t> chunkSize
 ) {
     assertStoreExist(storeId);
     std::shared_ptr<FileWriteHandle> handle = _fileHandleManager.createFileWriteHandle(
-        storeId, std::string(), core::EndpointUtils::generateId(), (uint64_t)size, publicMeta, privateMeta, _CHUNK_SIZE,
-        _serverRequestChunkSize, _requestApi, randomWriteSupport
+        storeId, std::string(), core::EndpointUtils::generateId(), (uint64_t)size, publicMeta, privateMeta,
+        chunkSize.value_or(_CHUNK_SIZE), _serverRequestChunkSize, _requestApi, randomWriteSupport
     );
     handle->createRequestData();
     return handle->getId();
@@ -312,7 +313,7 @@ int64_t StoreApiImpl::updateFile(
     return handle->getId();
 }
 
-int64_t StoreApiImpl::openFile(const std::string& fileId) {
+int64_t StoreApiImpl::openFile(const std::string& fileId, std::optional<size_t> readSegmentSize) {
     server::StoreFileGetModel storeFileGetModel;
     storeFileGetModel.fileId = fileId;
     auto file_raw = _serverApi->storeFileGet(storeFileGetModel);
@@ -337,7 +338,8 @@ int64_t StoreApiImpl::openFile(const std::string& fileId) {
                 .fileId = file_raw.file.id,
                 .resourceId = file_raw.file.resourceId
             },
-            encryptionParams, _serverRequestChunkSize, _userPrivKey, _connection, _serverApi, _chunksCache
+            encryptionParams, readSegmentSize.value_or(_serverRequestChunkSize), _userPrivKey, _connection, _serverApi,
+            _chunksCache
         );
         return handle->getId();
     }
@@ -470,6 +472,45 @@ void StoreApiImpl::flushFile(const int64_t handle) {
         rw_handle->file->discardPending();
         e.rethrow();
     }
+}
+
+void StoreApiImpl::beginAtomicWrite(const int64_t handle) {
+    std::shared_ptr<FileReadWriteHandle> rw_handle = _fileHandleManager.tryGetFileReadWriteHandle(handle);
+    if (!rw_handle) {
+        throw InvalidFileReadWriteHandleException();
+    }
+    rw_handle->file->beginAtomicWrite();
+}
+
+bool StoreApiImpl::commitAtomicWrite(const int64_t handle) {
+    std::shared_ptr<FileReadWriteHandle> rw_handle = _fileHandleManager.tryGetFileReadWriteHandle(handle);
+    if (!rw_handle) {
+        throw InvalidFileReadWriteHandleException();
+    }
+    try {
+        return rw_handle->file->commitAtomicWrite();
+    } catch (const core::Exception& e) {
+        if (e.getCode() != privmx::endpoint::server::InvalidKeyException().getCode()) {
+            e.rethrow();
+        }
+    }
+    // Re-keyed meanwhile, as in `flushFile`: commit the pending batch again.
+    try {
+        rw_handle->file->refreshEncKey(getCurrentFileEncKey(rw_handle->getFileId()));
+        return rw_handle->file->commitAtomicWrite();
+    } catch (const core::Exception& e) {
+        rw_handle->file->discardPending();
+        e.rethrow();
+    }
+    return false;
+}
+
+void StoreApiImpl::rollbackAtomicWrite(const int64_t handle) {
+    std::shared_ptr<FileReadWriteHandle> rw_handle = _fileHandleManager.tryGetFileReadWriteHandle(handle);
+    if (!rw_handle) {
+        throw InvalidFileReadWriteHandleException();
+    }
+    rw_handle->file->rollbackAtomicWrite();
 }
 
 // A random-write handle writes the file's metadata under the Store's current key, never the file's own when a

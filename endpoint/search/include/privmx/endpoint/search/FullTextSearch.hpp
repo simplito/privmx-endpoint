@@ -27,14 +27,23 @@ namespace search {
 
 class FullTextSearch {
 public:
-    static std::shared_ptr<FullTextSearch> openDb(const std::string& filename, const IndexMode mode);
-    FullTextSearch(std::shared_ptr<sqlite3> db, const IndexMode mode);
+    static std::shared_ptr<FullTextSearch> openDb(
+        const std::string& filename,
+        const IndexMode mode,
+        const IndexDetail detail = IndexDetail::FULL
+    );
+    FullTextSearch(std::shared_ptr<sqlite3> db, const IndexMode mode, const IndexDetail detail = IndexDetail::FULL);
     int64_t addDocument(const std::string& name, const std::string& content);
     Document getDocument(const int64_t documentId);
     core::PagingList<Document> listDocuments(const core::PagingQuery& pagingQuery);
     void updateDocument(const Document& document);
     void deleteDocument(const int64_t documentId);
-    core::PagingList<Document> search(const std::string& query, const core::PagingQuery& pagingQuery);
+    core::PagingList<Document> search(
+        const std::string& query,
+        const core::PagingQuery& pagingQuery,
+        const bool withTotal = true
+    );
+    void optimize();
     void beginTransaction();
     void commit();
     void rollback();
@@ -45,9 +54,11 @@ public:
 private:
     // One page of documents, and how many the same filter matches in all. `matchQuery` unset lists everything;
     // set, it is the fts5 MATCH expression. Both honour the paging query's sortOrder and lastId.
+    // `withTotal` false skips the count, reported as -1.
     core::PagingList<Document> selectPage(
         const std::optional<std::string>& matchQuery,
-        const core::PagingQuery& pagingQuery
+        const core::PagingQuery& pagingQuery,
+        const bool withTotal = true
     );
     // `cursorRow` is the paging query's `lastId` already parsed, and is read only when it carries one.
     int64_t countMatching(
@@ -63,9 +74,11 @@ private:
     static std::string cursorClause(const core::PagingQuery& pagingQuery, bool hasWhere);
     static int64_t cursorRowId(const core::PagingQuery& pagingQuery);
     static Document readDocument(sqlite3_stmt* stmt);
+    void exec(const char* sql);
 
     std::shared_ptr<sqlite3> _db;
     IndexMode _mode;
+    IndexDetail _detail;
 };
 
 } // namespace search

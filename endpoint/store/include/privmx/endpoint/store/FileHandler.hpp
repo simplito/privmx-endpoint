@@ -64,6 +64,11 @@ public:
     void flush();
     void refreshEncKey(const core::DecryptedEncKey& fileEncKey);
     void discardPending();
+    // Batch atomic write: writes between begin and commit reach the server as one request. commitAtomicWrite
+    // returns false and drops the batch when it does not fit in one.
+    void beginAtomicWrite();
+    bool commitAtomicWrite();
+    void rollbackAtomicWrite();
 
 private:
     struct UpdateChunkData {
@@ -81,6 +86,9 @@ private:
     static constexpr uint64_t MAX_UPDATE_SERVER_BYTES = 5ULL * 1024 * 1024;
 
     void loadChunkIntoDirty(uint64_t chunkIndex);
+    size_t chunksPerRequest();
+    // With `atomic`, uploads only as one request; when it would take more, sends nothing and returns false.
+    bool upload(bool atomic);
     bool isMidTruncateActive() const;
     uint64_t midTruncateClearStart() const;
     uint64_t committedChunkCount() const;
@@ -108,6 +116,7 @@ private:
     uint64_t _pendingPlainfileSize = 0;
     uint64_t _pendingTruncateBoundary = UINT64_MAX;
     std::map<uint64_t, std::string> _dirtyChunks;
+    bool _atomicWrite = false;
 };
 
 class FileHandlerImpl : public IFileHandler {
@@ -131,6 +140,9 @@ public:
     inline void flush() override { _file->flush(); }
     inline void refreshEncKey(const core::DecryptedEncKey& fileEncKey) override { _file->refreshEncKey(fileEncKey); }
     inline void discardPending() override { _file->discardPending(); }
+    inline void beginAtomicWrite() override { _file->beginAtomicWrite(); }
+    inline bool commitAtomicWrite() override { return _file->commitAtomicWrite(); }
+    inline void rollbackAtomicWrite() override { _file->rollbackAtomicWrite(); }
 
 private:
     std::shared_ptr<FileHandler> _file;

@@ -12,6 +12,8 @@ limitations under the License.
 #ifndef _PRIVMXLIB_ENDPOINT_SEARCH_SEARCHTYPES_HPP_
 #define _PRIVMXLIB_ENDPOINT_SEARCH_SEARCHTYPES_HPP_
 
+#include <cstddef>
+#include <memory>
 #include <string>
 
 #include "privmx/endpoint/core/Connection.hpp"
@@ -27,6 +29,8 @@ namespace search {
 // contract, so it is documented on SearchApi::searchDocuments; kept here so the two readers of it agree.
 inline constexpr const char* SORT_BY_RELEVANCE = "relevance";
 
+class PrivmxFile;
+
 struct PrivmxSession {
     std::string id;
     privmx::endpoint::core::Connection connection;
@@ -35,7 +39,15 @@ struct PrivmxSession {
     privmx::endpoint::lock::LockApi lockApi;
     std::string kvdbId;
     std::string storeId;
+    // The rollback journal while sqlite has it open, see `PrivmxFile::flushJournalFirst`
+    std::weak_ptr<PrivmxFile> journal;
 };
+
+// Page size of new index files, equal to their Store chunk size: a page write replaces a whole chunk.
+constexpr size_t INDEX_PAGE_SIZE = 16 * 1024;
+
+// Bytes per read request of an index file: sqlite reads scattered pages, one at a time.
+constexpr size_t INDEX_READ_SEGMENT_SIZE = 64 * 1024;
 
 enum LockLevel {
     NONE = 0,
