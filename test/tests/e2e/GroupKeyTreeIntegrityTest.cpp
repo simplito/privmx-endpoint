@@ -200,7 +200,7 @@ protected:
                 connectAs(index);
             }
         });
-        onFreshSessionWith(reader->getString("Login.user_" + std::to_string(index) + "_privKey"), body);
+        onFreshSessionWith(privKeyOf(index), body);
     }
 
     // Whether a probe produced a verified read. A refused read counts as no access just as a non-zero status
@@ -1691,7 +1691,7 @@ TEST_F(GroupKeyTreeIntegrityTest, pins_saved_by_one_session_carry_the_next_acros
     const auto store = std::make_shared<MemoryPinStore>();
     disconnect();
     privmx::test::ScopeExit restore([&] { connectAs(1); });
-    const std::string key = reader->getString("Login.user_1_privKey");
+    const std::string key = privKeyOf(1);
     {
         auto session = connectWith(key);
         session->setPinStore(store);
@@ -1728,7 +1728,7 @@ TEST_F(GroupKeyTreeIntegrityTest, two_live_sessions_of_one_user_converge_on_one_
     const auto store = std::make_shared<MemoryPinStore>();
     disconnect();
     privmx::test::ScopeExit restore([&] { connectAs(1); });
-    auto session = connectWith(reader->getString("Login.user_1_privKey"));
+    auto session = connectWith(privKeyOf(1));
     privmx::test::ScopeExit closeIt([&] { session->disconnect(); });
     session->setPinStore(store);
     auto first = group::GroupApi::create(*session);
@@ -1752,7 +1752,7 @@ TEST_F(GroupKeyTreeIntegrityTest, a_corrupted_pin_blob_is_ignored_and_the_sessio
     const auto store = std::make_shared<MemoryPinStore>();
     disconnect();
     privmx::test::ScopeExit restore([&] { connectAs(1); });
-    const std::string key = reader->getString("Login.user_1_privKey");
+    const std::string key = privKeyOf(1);
     {
         auto session = connectWith(key);
         session->setPinStore(store);

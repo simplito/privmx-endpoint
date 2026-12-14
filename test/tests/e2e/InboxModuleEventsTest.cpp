@@ -26,6 +26,7 @@ using namespace privmx::endpoint;
 
 class InboxEventTest : public privmx::test::BaseEndpointEventTest {
 protected:
+    std::vector<privmx::test::DatasetChunk> datasetChunks() const override { return {privmx::test::DatasetChunk::INBOXES}; }
     void setUpModuleApis() override {
         threadApi = std::make_shared<thread::ThreadApi>(
             thread::ThreadApi::create(*connection)

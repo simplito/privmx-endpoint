@@ -36,6 +36,8 @@ docker compose down
 
 `run_tests.sh` and `bridge.sh` bring this up and tear it down for you; do it by hand only when driving `e2e_runner.py` yourself.
 
+To run beside other stacks on the same docker host, point the runner elsewhere with `--mongo-port`, `--mongo-host` (Mongo's name in the network), `--network`, `--bridge-port` (host port of the first Bridge) and `--name-prefix` (container and database names), or with the matching `PRIVMX_E2E_*` variables — see [Driving the e2e runner directly](#driving-the-e2e-runner-directly). These point the runner at a backend that is already somewhere else; `compose.yaml` above still publishes Mongo on 27017 under its own names, so a second stack from it needs that file edited too.
+
 ### Python
 
 The runner keeps its own virtual environment in `test/runner/.venv`, built from `runner/requirements.txt` (`requests`, `pymongo`). It bootstraps and re-executes itself on the first run that finds the dependencies missing, so setup is usually automatic. To do it up front:
@@ -108,12 +110,21 @@ python3 test/runner/e2e_runner.py
 | `--tests-dir DIR` | Directory with the `test_e2e_*` binaries, or a CMake build root — `build/test` is used automatically when it exists (default: `build`) |
 | `--dataset-dir DIR` | Dataset to seed each Bridge with; `ServerData.ini` is read from inside it, so it is never passed separately (default: `test/env/datasets/Dataset`) |
 | `--max-workers N` | Tests in parallel (default: 4) |
+| `--timeout-per-test SECONDS` | Timeout for a single test (default: 300) |
+| `--retry-count N` | Retries of a failed test, each on a fresh Bridge (default: 1) |
+| `--docker-image IMAGE` | Bridge image (default: `hub.simplito.com/privmx/privmx-bridge:dev`) |
+| `--mongo-port PORT` | Host port of MongoDB (default: 27017) |
+| `--mongo-host NAME` | MongoDB's name inside the docker network (default: `test_mongodb`) |
+| `--network NAME` | Docker network the Bridges join (default: `endpoint_e2e_testing_network`) |
+| `--bridge-port PORT` | Host port of the first Bridge, worker N takes `PORT + N` (default: 3001) — a run needs `--max-workers` + 1 free ports from here, the last one for the Bridge that migrates the dataset |
+| `--name-prefix PREFIX` | Prefix of the container and database names (default: `privmx_e2e`) |
 | `--setup-python` | Create/update `test/runner/.venv` and exit |
 | `--start-bridge` | Start one seeded Bridge and block until `Ctrl+C` instead of running tests — this is what `bridge.sh` wraps |
-| `--index N` | Worker index for `--start-bridge`: container name and host port `3001 + N` |
-| `--docker-image IMAGE` | Bridge image (default: `hub.simplito.com/privmx/privmx-bridge:dev`) |
+| `--index N` | Worker index for `--start-bridge`: container name and host port `--bridge-port + N` |
 
-Each test gets a **freshly created Bridge container and database**, seeded from the dataset and dropped afterwards, and a failing test is retried once. Paths are resolved relative to the current directory, then `test/runner/`, then `test/`, then the repository root, so both of these work:
+Every setting in the table also reads a `PRIVMX_E2E_<SETTING>` variable — `--max-workers` from `PRIVMX_E2E_MAX_WORKERS`, `--mongo-host` from `PRIVMX_E2E_MONGO_HOST` — and the flag wins over it. Put the docker host's coordinates in the environment once and pass the rest per run. The last three pick what this invocation does, so they are flags only.
+
+The dataset is migrated and seeded once at the start, and each worker runs **one Bridge for the whole run**, booted once on that seeded database; nothing is reset between tests. Every test runs with `--own_context`: its fixture (`fixtures/OwnDataset.hpp`) creates two Contexts of its own in the dataset's Solution, registers user_1..user_3 in them under fresh keys, and builds the containers it reads (`Thread_1`, `Group_4`, ...) with the same code that generates `ServerData.ini` (`env/create_dataset/DatasetBuilder.hpp`). Tests read the dataset through `openDataset()` with the same keys as before and get their own objects. A failing test gets a fresh Bridge and is retried once. If MongoDB itself stops answering, the run aborts. Paths are resolved relative to the current directory, then `test/runner/`, then `test/`, then the repository root, so both of these work:
 
 ```bash
 python3 test/runner/e2e_runner.py --tests-dir build --dataset-dir env/datasets/Dataset
@@ -139,12 +150,12 @@ python3 test/runner/e2e_runner.py -- --gtest_repeat=2 --gtest_break_on_failure
 
 ## Datasets
 
-A dataset is a snapshot of a seeded Bridge. The runner recreates that state for every test, from:
+A dataset is a snapshot of a seeded Bridge. The runner restores that state before every test, from:
 
 | Entry | Purpose |
 |-------|---------|
 | `ServerData.ini` | Solution, context ids, API key, and user keys the tests log in with |
-| `mongo_collections/*.json` | Collections inserted into the fresh per-test database |
+| `mongo_collections/*.json` | Collections inserted into the database before each test |
 | `storage/` | Files copied into the Bridge container |
 | `migration.json` | Pins the Bridge to the migration the dataset was created at |
 

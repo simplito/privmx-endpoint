@@ -41,6 +41,7 @@ using namespace privmx::endpoint;
 
 class SearchUsingGroupsTest : public privmx::test::BaseGroupTest {
 protected:
+    std::vector<privmx::test::DatasetChunk> datasetChunks() const override { return {privmx::test::DatasetChunk::GROUPS}; }
     // An Index is a KVDB and a Store, so its group support comes from the APIs handed to `SearchApi::create` -
     // both are built with a GroupApi here, which is what lets a grantee group's member open the Index at all.
     void setUpModuleApis() override {

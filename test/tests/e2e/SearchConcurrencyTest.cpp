@@ -56,13 +56,13 @@ protected:
         return client;
     }
 
-    void customSetUp() override { reader = new Poco::Util::IniFileConfiguration(INI_FILE_PATH); }
+    void customSetUp() override { reader = privmx::test::openDataset({}); }
     void customTearDown() override {
         reader.reset();
         core::EventQueueImpl::getInstance()->clear();
     }
 
-    Poco::Util::IniFileConfiguration::Ptr reader;
+    privmx::test::DatasetPtr reader;
 };
 
 // DISABLED_: fails on devel as it is, independently of the search index optimizations. Writers that collide get

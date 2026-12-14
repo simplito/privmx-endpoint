@@ -4,6 +4,7 @@ source "${SCRIPT_PATH}/default_values.sh"
 cd $SCRIPT_PATH
 
 outputPath=Dataset_$(date '+%Y-%m-%d_%H-%M')
+force=0
 
 while test $# -gt 0; do
   case "$1" in
@@ -16,7 +17,12 @@ while test $# -gt 0; do
       echo "-v ,--docker-version          overwrite DOCKER_BRIDGE_VERSION current value \"${DOCKER_BRIDGE_VERSION}\""
       echo "-p, --docker-port             overwrite DOCKER_BRIDGE_PORT current value \"${DOCKER_BRIDGE_PORT}\""
       echo "-o, --output                  overwrite default value \"Dataset_<date '+%Y-%m-%d_%H-%M'>\""
+      echo "-f, --force                   delete an existing dataset and leftover ServerData files without asking"
       exit 0
+      ;;
+    -f|--force)
+      force=1
+      shift
       ;;
     -i|--docker-image)
       shift
@@ -63,6 +69,44 @@ while test $# -gt 0; do
       ;;
   esac
 done
+
+if [ -z "${outputPath}" ]; then
+    echo "Empty --output name; refusing to touch the datasets directory." >&2
+    exit 1
+fi
+envDir=$(cd "${SCRIPT_PATH}/.." && pwd)
+if [ -z "${envDir}" ]; then
+    echo "Cannot resolve ${SCRIPT_PATH}/.., refusing to delete anything." >&2
+    exit 1
+fi
+datasetDir="${envDir}/datasets/${outputPath}"
+
+# The dataset directory is only merged into, so a file this run no longer makes would survive in it; and
+# ServerData.{ini,json} are moved out at the very end, so finding them here means an earlier run died.
+doomed=""
+for stale in "${SCRIPT_PATH}/ServerData.ini" "${SCRIPT_PATH}/ServerData.json" "${datasetDir}"; do
+    if [ -e "${stale}" ]; then
+        doomed="${doomed}  ${stale}
+"
+    fi
+done
+if [ -n "${doomed}" ]; then
+    echo "Generating '${outputPath}' means deleting what is already there:"
+    printf '%s' "${doomed}"
+    if [ "${force}" = "1" ]; then
+        echo "--force given, deleting."
+    elif [ ! -t 0 ]; then
+        echo "Not an interactive shell: delete them by hand or pass --force. Aborting." >&2
+        exit 1
+    else
+        read -r -p "Delete and continue? [y/N] " answer
+        case "${answer}" in
+            [yY]|[yY][eE][sS]) ;;
+            *) echo "Aborted, nothing was changed."; exit 1 ;;
+        esac
+    fi
+    rm -rf "${SCRIPT_PATH}/ServerData.ini" "${SCRIPT_PATH}/ServerData.json" "${datasetDir}"
+fi
 
 set -e
 

@@ -237,3 +237,12 @@ target_link_libraries(keytree_state_dump privmx privmxendpointcore privmxendpoin
 # Emits the conformance vectors for the cross-implementation diff (not a test, a tool)
 add_executable(keytree_conformance_dump ${CMAKE_CURRENT_SOURCE_DIR}/tools/keytree_conformance_dump.cpp)
 target_link_libraries(keytree_conformance_dump privmxendpointgroup)
+
+# Every e2e fixture can build the dataset in Contexts of its own (fixtures/OwnDataset.hpp), so every e2e binary
+# links the modules the dataset is made of.
+get_property(_test_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
+foreach(_test_target ${_test_targets})
+    if(_test_target MATCHES "^test_e2e_")
+        target_link_libraries(${_test_target} privmxendpointthread privmxendpointstore privmxendpointinbox privmxendpointkvdb privmxendpointlock privmxendpointsearch privmxendpointgroup)
+    endif()
+endforeach()

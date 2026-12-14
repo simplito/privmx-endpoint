@@ -20,6 +20,7 @@ using namespace privmx::endpoint;
 
 class InboxUsingGroupsTest : public privmx::test::BaseGroupTest {
 protected:
+    std::vector<privmx::test::DatasetChunk> datasetChunks() const override { return {privmx::test::DatasetChunk::GROUPS, privmx::test::DatasetChunk::CONTEXT_2}; }
     // An Inbox grants and re-keys its inner Thread and Store along with itself, so the ThreadApi and StoreApi
     // handed to InboxApi::create must carry the same GroupApi or the inner containers stay unreadable.
     void setUpModuleApis() override {
