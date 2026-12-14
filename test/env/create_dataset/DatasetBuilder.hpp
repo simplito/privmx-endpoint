@@ -1,9 +1,8 @@
 #ifndef _PRIVMXLIB_TEST_DATASETBUILDER_HPP_
 #define _PRIVMXLIB_TEST_DATASETBUILDER_HPP_
 
-// Creates the e2e dataset through the Endpoint API: DockerSetupData writes it once into ServerData.ini, and the
-// e2e fixtures (OwnDataset.hpp) build the chunks a test reads in a Context of its own. Chunks follow the order
-// DockerSetupData always used, so the generated ini is unchanged.
+// Creates the e2e dataset through the Endpoint API, for DockerSetupData's ServerData.ini and for the chunks a
+// test builds in its own Context (OwnDataset.hpp). Chunk order is DockerSetupData's, so the ini is unchanged.
 
 #include <iostream>
 #include <sstream>
@@ -51,7 +50,8 @@ struct DatasetWriter {
     Poco::JSON::Object::Ptr json = new Poco::JSON::Object();
 };
 
-// Both artifacts are built in memory and flushed once, so a run that throws leaves the previous files intact.
+// Built in memory and flushed once, so a run that throws changes neither file. The ini is appended to: its head
+// holds the logins DockerSetupInit.sh wrote and this run just read. The json is this run's alone, so it is cut.
 static void saveDataset(DatasetWriter& out, const string& iniPath, const string& jsonPath) {
     fstream iniFile(iniPath, ios::app);
     iniFile << out.ini.str();

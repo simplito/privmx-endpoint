@@ -36,7 +36,7 @@ docker compose down
 
 `run_tests.sh` and `bridge.sh` bring this up and tear it down for you; do it by hand only when driving `e2e_runner.py` yourself.
 
-To run beside other stacks on the same docker host, point the runner elsewhere with `--mongo-port`, `--mongo-host` (Mongo's name in the network), `--network`, `--bridge-port` (host port of the first Bridge) and `--name-prefix` (container and database names), or with the matching `PRIVMX_E2E_*` variables — see [Driving the e2e runner directly](#driving-the-e2e-runner-directly).
+To run beside other stacks on the same docker host, point the runner elsewhere with `--mongo-port`, `--mongo-host` (Mongo's name in the network), `--network`, `--bridge-port` (host port of the first Bridge) and `--name-prefix` (container and database names), or with the matching `PRIVMX_E2E_*` variables — see [Driving the e2e runner directly](#driving-the-e2e-runner-directly). These point the runner at a backend that is already somewhere else; `compose.yaml` above still publishes Mongo on 27017 under its own names, so a second stack from it needs that file edited too.
 
 ### Python
 
@@ -116,7 +116,7 @@ python3 test/runner/e2e_runner.py
 | `--mongo-port PORT` | Host port of MongoDB (default: 27017) |
 | `--mongo-host NAME` | MongoDB's name inside the docker network (default: `test_mongodb`) |
 | `--network NAME` | Docker network the Bridges join (default: `endpoint_e2e_testing_network`) |
-| `--bridge-port PORT` | Host port of the first Bridge, worker N takes `PORT + N` (default: 3001) |
+| `--bridge-port PORT` | Host port of the first Bridge, worker N takes `PORT + N` (default: 3001) — a run needs `--max-workers` + 1 free ports from here, the last one for the Bridge that migrates the dataset |
 | `--name-prefix PREFIX` | Prefix of the container and database names (default: `privmx_e2e`) |
 | `--setup-python` | Create/update `test/runner/.venv` and exit |
 | `--start-bridge` | Start one seeded Bridge and block until `Ctrl+C` instead of running tests — this is what `bridge.sh` wraps |
