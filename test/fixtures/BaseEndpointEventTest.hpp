@@ -24,7 +24,12 @@ protected:
     BaseEndpointEventTest() : BaseTest(BaseTestMode::online) {}
 
     void customSetUp() override {
-        reader = new Poco::Util::IniFileConfiguration(INI_FILE_PATH);
+        reader = openDataset(datasetChunks());
+        if (OWN_CONTEXT && !datasetChunks().empty()) {
+            // The Bridge folds item changes into one collectionChanged per container each second; waiting a
+            // flush out keeps the dataset just built from being counted in the event the test triggers.
+            std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+        }
         connection = std::make_shared<privmx::endpoint::core::Connection>(
             privmx::endpoint::core::Connection::connect(
                 reader->getString("Login.user_1_privKey"),
@@ -42,6 +47,8 @@ protected:
         privmx::endpoint::core::EventQueueImpl::getInstance()->clear();
     }
 
+    // The dataset chunks this suite reads; see OwnDataset.hpp.
+    virtual std::vector<DatasetChunk> datasetChunks() const { return {}; }
     virtual void setUpModuleApis() {}
     virtual void tearDownModuleApis() {}
 
@@ -137,7 +144,7 @@ protected:
 
     std::shared_ptr<privmx::endpoint::core::Connection> connection;
     privmx::endpoint::core::EventQueue eventQueue = privmx::endpoint::core::EventQueue::getInstance();
-    Poco::Util::IniFileConfiguration::Ptr reader;
+    DatasetPtr reader;
 };
 
 } // test

@@ -41,7 +41,7 @@ protected:
     SearchCrashTest() : BaseTest(privmx::test::BaseTestMode::online) {}
 
     void customSetUp() override {
-        reader = new Poco::Util::IniFileConfiguration(INI_FILE_PATH);
+        reader = privmx::test::openDataset({});
         connection = std::make_shared<core::Connection>(core::Connection::connect(
             reader->getString("Login.user_1_privKey"), reader->getString("Login.solutionId"),
             getPlatformUrl(reader->getString("Login.instanceUrl"))
@@ -65,7 +65,7 @@ protected:
     std::shared_ptr<kvdb::KvdbApi> kvdbApi;
     std::shared_ptr<lock::LockApi> lockApi;
     std::shared_ptr<search::SearchApi> searchApi;
-    Poco::Util::IniFileConfiguration::Ptr reader;
+    privmx::test::DatasetPtr reader;
     std::string stateFile;
 };
 

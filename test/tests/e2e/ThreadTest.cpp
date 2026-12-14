@@ -76,7 +76,7 @@ protected:
         threadApi.reset();
     }
     void customSetUp() override {
-        reader = new Poco::Util::IniFileConfiguration(INI_FILE_PATH);
+        reader = privmx::test::openDataset({privmx::test::DatasetChunk::THREADS});
         connectAs(ConnectionType::User1);
     }
     void customTearDown() override { // tmp segfault fix
@@ -240,7 +240,7 @@ protected:
 
     std::shared_ptr<core::Connection> connection;
     std::shared_ptr<thread::ThreadApi> threadApi;
-    Poco::Util::IniFileConfiguration::Ptr reader;
+    privmx::test::DatasetPtr reader;
     core::VarSerializer _serializer = core::VarSerializer({});
 };
 

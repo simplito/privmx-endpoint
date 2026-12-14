@@ -26,6 +26,7 @@ using namespace privmx::endpoint;
 
 class GroupTest : public privmx::test::BaseGroupTest {
 protected:
+    std::vector<privmx::test::DatasetChunk> datasetChunks() const override { return {privmx::test::DatasetChunk::GROUPS}; }
     // A group in Context_1 with the given members, managed by whoever is listed first.
     std::string createGroupOf(const std::vector<core::UserWithPubKey>& users) {
         std::string groupId = groupApi->createGroup(

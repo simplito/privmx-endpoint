@@ -28,7 +28,7 @@ class StoreRandomWriteTruncateTest : public privmx::test::BaseTest {
 protected:
     StoreRandomWriteTruncateTest() : BaseTest(privmx::test::BaseTestMode::online) {}
     void customSetUp() override {
-        reader = new Poco::Util::IniFileConfiguration(INI_FILE_PATH);
+        reader = privmx::test::openDataset({});
         connection = std::make_shared<core::Connection>(core::Connection::connect(
             reader->getString("Login.user_1_privKey"), reader->getString("Login.solutionId"),
             getPlatformUrl(reader->getString("Login.instanceUrl"))
@@ -44,7 +44,7 @@ protected:
 
     std::shared_ptr<core::Connection> connection;
     std::shared_ptr<store::StoreApi> storeApi;
-    Poco::Util::IniFileConfiguration::Ptr reader;
+    privmx::test::DatasetPtr reader;
 };
 
 TEST_F(StoreRandomWriteTruncateTest, truncateToAChunkBoundaryBelowWhichAChunkChanged) {
