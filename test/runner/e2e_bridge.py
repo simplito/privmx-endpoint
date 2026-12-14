@@ -14,7 +14,6 @@ import e2e_common
 requests = None
 MongoClient = None
 
-DOCKER_NETWORK = e2e_common.DOCKER_NETWORK
 BACKEND_READY_TIMEOUT_SECONDS = 5
 # Per-test writes ride out an election or a container restart, like the bridge start timeout.
 MONGO_PRIMARY_TIMEOUT_SECONDS = 30
@@ -66,9 +65,12 @@ def wait_for_writable_primary(client: Any, timeout_seconds: int = MONGO_PRIMARY_
 def check_backend_ready() -> None:
     hint = "Start it with 'docker compose up -d' from the test/env/ directory (see test/env/compose.yaml)."
 
+    mongo_port = e2e_common.CONFIG.mongo_port
+    docker_network = e2e_common.CONFIG.docker_network
+
     try:
         client = MongoClient(
-            f"mongodb://localhost:{e2e_common.MONGO_PORT}/?directConnection=true",
+            f"mongodb://localhost:{mongo_port}/?directConnection=true",
             serverSelectionTimeoutMS=BACKEND_READY_TIMEOUT_SECONDS * 1000,
         )
         try:
@@ -76,11 +78,11 @@ def check_backend_ready() -> None:
         finally:
             client.close()
     except Exception as exc:
-        raise RuntimeError(f"MongoDB is not usable at localhost:{e2e_common.MONGO_PORT}: {exc} {hint}") from exc
+        raise RuntimeError(f"MongoDB is not usable at localhost:{mongo_port}: {exc} {hint}") from exc
 
-    rc, _, _ = e2e_common.run_command(["docker", "network", "inspect", DOCKER_NETWORK])
+    rc, _, _ = e2e_common.run_command(["docker", "network", "inspect", docker_network])
     if rc != 0:
-        raise RuntimeError(f"Docker network '{DOCKER_NETWORK}' was not found. {hint}")
+        raise RuntimeError(f"Docker network '{docker_network}' was not found. {hint}")
 
 
 def print_container_logs(container_name: str) -> None:
@@ -235,11 +237,13 @@ def resolve_dataset_migration_id(dataset_dir_path: str) -> str | None:
 
 def create_bridge_docker(index: int, docker_image: str, dataset: Dataset) -> BridgeInfo:
     """Seeds the database and storage before the first boot, so the bridge starts only once."""
-    host_port = e2e_common.BRIDGE_BASE_PORT + index
-    container_name = f"{e2e_common.NAME_PREFIX}_worker_{index}"
-    db_name = f"{e2e_common.NAME_PREFIX}_db_{index}"
-    internal_mongo_url = f"mongodb://{e2e_common.MONGO_HOST_IN_NETWORK}:27017/{db_name}"
-    local_mongo_url = f"mongodb://localhost:{e2e_common.MONGO_PORT}/{db_name}?directConnection=true"
+    config = e2e_common.CONFIG
+    host_port = config.bridge_base_port + index
+    container_name = f"{config.name_prefix}_worker_{index}"
+    db_name = f"{config.name_prefix}_db_{index}"
+    # Inside the network mongo always listens on its own port; only the host side is configurable.
+    internal_mongo_url = f"mongodb://{config.mongo_host_in_network}:27017/{db_name}"
+    local_mongo_url = f"mongodb://localhost:{config.mongo_port}/{db_name}?directConnection=true"
 
     env_list = [
         "PRIVMX_PORT=3000",
@@ -278,7 +282,7 @@ def create_bridge_docker(index: int, docker_image: str, dataset: Dataset) -> Bri
             "-p",
             f"{host_port}:3000",
             "--network",
-            DOCKER_NETWORK,
+            config.docker_network,
             "--label",
             "com.docker.compose.project=endpoint_e2e_testing",
             "--label",

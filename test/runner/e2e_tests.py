@@ -53,8 +53,9 @@ class BridgePool:
     since the test may have left it in any state.
     """
 
-    def __init__(self, size: int, dataset: Dataset) -> None:
+    def __init__(self, size: int, dataset: Dataset, docker_image: str) -> None:
         self.dataset = dataset
+        self.docker_image = docker_image
         self.free: queue.SimpleQueue[int] = queue.SimpleQueue()
         for index in range(size):
             self.free.put(index)
@@ -63,7 +64,7 @@ class BridgePool:
     def acquire(self, index: int) -> BridgeInfo:
         if index in self.bridges:
             return self.bridges.pop(index)
-        return create_bridge_docker(index, e2e_common.DEFAULT_BRIDGE_DOCKER_IMAGE, self.dataset)
+        return create_bridge_docker(index, self.docker_image, self.dataset)
 
     def release(self, index: int, bridge_info: BridgeInfo, healthy: bool) -> None:
         if healthy:
@@ -94,7 +95,7 @@ def execute_test(
         *passthrough_args,
         f"--gtest_filter={test_name}",
     ]
-    rc, out, err = e2e_common.run_command(command, timeout=e2e_common.TIMEOUT_PER_TEST, runtime_libs=True)
+    rc, out, err = e2e_common.run_command(command, timeout=e2e_common.CONFIG.timeout_per_test, runtime_libs=True)
     e2e_common.log("=" * 80)
     e2e_common.log(e2e_common.decode_output(out))
     e2e_common.log(e2e_common.decode_output(err))
@@ -115,7 +116,7 @@ def run_single_test(
     index = pool.free.get()
 
     try:
-        for attempt in range(1, e2e_common.RETRY_COUNT + 2):
+        for attempt in range(1, e2e_common.CONFIG.retry_count + 2):
             bridge_info: BridgeInfo | None = None
             success = False
             try:
