@@ -59,7 +59,7 @@ Datasets live in `test/env/datasets/`, which is git-ignored: they are generated,
 
 ```bash
 ./scripts/generate_test_dataset.sh                                   # the default Dataset, as CI does before the e2e tests
-./scripts/dataset.sh <name>                                             # create a new dataset, or refresh <name> in place
+./scripts/dataset.sh <name>                                             # create <name>; asks before deleting one that exists
 ./scripts/dataset.sh Dataset -i privmx-bridge -v my-tag                 # against a specific Bridge image
 ```
 
