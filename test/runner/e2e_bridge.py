@@ -143,34 +143,47 @@ def copy_storage(storage_dir: Path | None, bridge_container_name: str) -> None:
 
 @dataclass
 class Dataset:
-    # collection name -> (index specs, documents), taken from a migrated and seeded database
-    collections: dict[str, tuple[list[Any], list[Any]]]
+    # collection name -> (creation options, index specs, documents), from a migrated and seeded database
+    collections: dict[str, tuple[dict[str, Any], list[Any], list[Any]]]
     storage_dir: Path | None
     migration_id: str | None
 
 
-def snapshot_database(db: Any) -> dict[str, tuple[list[Any], list[Any]]]:
-    snapshot = {}
-    for name in db.list_collection_names():
+def snapshot_database(db: Any) -> dict[str, tuple[dict[str, Any], list[Any], list[Any]]]:
+    # Options come along because a capped collection or a validator restored as a plain one fails silently.
+    collections: dict[str, tuple[dict[str, Any], list[Any], list[Any]]] = {}
+    views: dict[str, tuple[dict[str, Any], list[Any], list[Any]]] = {}
+    for entry in db.list_collections():
+        name = entry["name"]
         if name.startswith("system."):
+            continue
+        options = entry.get("options", {})
+        if entry.get("type") == "view":
+            views[name] = (options, [], [])
             continue
         indexes = [
             {key: value for key, value in spec.items() if key not in ("v", "ns")}
             for spec in db[name].list_indexes()
             if spec["name"] != "_id_"
         ]
-        snapshot[name] = (indexes, list(db[name].find()))
-    return snapshot
+        collections[name] = (options, indexes, list(db[name].find()))
+    # A view reads a collection, so it can only be created once that collection is back.
+    return {**collections, **views}
 
 
 def restore_database(db: Any, dataset: Dataset) -> None:
     wait_for_writable_primary(db.client)
-    for name, (indexes, docs) in dataset.collections.items():
-        db.create_collection(name)
+    for name, (options, indexes, docs) in dataset.collections.items():
+        db.create_collection(name, **options)
         if indexes:
             db.command("createIndexes", name, indexes=indexes)
         if docs:
             db[name].insert_many(docs)
+
+
+# A bridge whose database is about to be snapshotted gets SIGTERM first, so no write is torn mid-flight.
+def stop_container(container_name: str) -> None:
+    e2e_common.run_command(["docker", "stop", "-t", str(e2e_common.STOP_GRACE_SECONDS), container_name])
 
 
 def ensure_container_running(container_name: str) -> None:
@@ -319,17 +332,25 @@ def prepare_dataset(index: int, docker_image: str, dataset_dir_path: str) -> Dat
     The first boot migrates an empty database up to PMX_MIGRATION; the second runs the migrations past it on the
     seeded data. Test bridges then start on a fully migrated database and boot only once.
     """
-    dataset = Dataset(collections={}, storage_dir=None, migration_id=resolve_dataset_migration_id(dataset_dir_path))
-    for seed in (True, False):
-        bridge_info = create_bridge_docker(index, docker_image, dataset)
-        try:
-            e2e_common.run_command(["docker", "rm", "-f", bridge_info.container_name])
-            if seed:
-                load_mongo_dataset(bridge_info.db, dataset_dir_path)
-            dataset.collections = snapshot_database(bridge_info.db)
-        finally:
-            destroy_bridge_docker(bridge_info)
-    dataset.storage_dir = stage_storage(dataset_dir_path)
+    dataset = Dataset(
+        collections={},
+        # Staged before the first boot, so a migration that reads the files sees them.
+        storage_dir=stage_storage(dataset_dir_path),
+        migration_id=resolve_dataset_migration_id(dataset_dir_path),
+    )
+    try:
+        for seed in (True, False):
+            bridge_info = create_bridge_docker(index, docker_image, dataset)
+            try:
+                stop_container(bridge_info.container_name)
+                if seed:
+                    load_mongo_dataset(bridge_info.db, dataset_dir_path)
+                dataset.collections = snapshot_database(bridge_info.db)
+            finally:
+                destroy_bridge_docker(bridge_info)
+    except Exception:
+        discard_dataset(dataset)
+        raise
     return dataset
 
 

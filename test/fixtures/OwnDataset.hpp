@@ -15,22 +15,9 @@
 #include <privmx/crypto/ecc/PrivateKey.hpp>
 #include <privmx/endpoint/core/BackendRequester.hpp>
 #include <privmx/endpoint/core/EventQueueImpl.hpp>
+// Holds BRIDGE_URL, INI_FILE_PATH and OWN_CONTEXT, which this header reads.
+#include "./Main.hpp"
 #include "../env/create_dataset/DatasetBuilder.hpp"
-
-/**
- * The dataset a test reads, as a configuration with the keys of ServerData.ini.
- *
- * Without --own_context (OWN_CONTEXT) it is ServerData.ini itself: the data the runner seeded into a fresh Bridge.
- *
- * With --own_context it is built for this test alone on a long-lived shared Bridge: two new Contexts in the
- * dataset's Solution, user_1..user_3 registered in both under freshly generated keys, and the containers of the
- * requested chunks created through the Endpoint API by the same code that generates ServerData.ini
- * (DatasetBuilder.hpp). Tests keep reading `Thread_1.threadId` etc. and get this test's own objects.
- *
- * Chunks are built up front, before the test opens its own sessions: the builder connects as user_1, and one
- * process holds one session per user key. Reading a chunk that was not requested throws, so a missing entry in a
- * fixture's chunk list shows up as an error rather than as data from somewhere else.
- */
 
 namespace privmx {
 namespace test {
@@ -38,6 +25,16 @@ namespace test {
 using DatasetPtr = Poco::AutoPtr<Poco::Util::AbstractConfiguration>;
 using DatasetChunk = dataset::Chunk;
 
+/**
+ * The dataset a test reads, as a configuration with the keys of ServerData.ini.
+ *
+ * Without --own_context it is ServerData.ini itself. With it, the dataset is built for this test alone on a
+ * shared Bridge: two new Contexts in the dataset's Solution, user_1..user_3 registered in both under freshly
+ * generated keys, and the containers of the requested chunks created by the same code that generates
+ * ServerData.ini (DatasetBuilder.hpp). Tests keep reading `Thread_1.threadId` and get this test's own objects.
+ * Chunks are built before the test opens its own sessions, because one process holds one session per user key.
+ * Reading a chunk the fixture did not request throws, so a missing entry is an error, not data from elsewhere.
+ */
 class OwnDataset : public Poco::Util::AbstractConfiguration {
 public:
     explicit OwnDataset(const std::vector<DatasetChunk>& chunks) : _base(new Poco::Util::IniFileConfiguration(INI_FILE_PATH)) {
@@ -81,19 +78,21 @@ public:
             ini << "[Context_" << c + 1 << "]\ncontextId = " << contextIds[c] << "\n";
         }
         if (!chunks.empty()) {
-            dataset::Session session(endpoint::core::Connection::connect(
-                keys[0].toWIF(), solution, "http://" + BRIDGE_URL
-            ));
             dataset::DatasetWriter out;
-            for (const DatasetChunk chunk : dataset::ALL_CHUNKS) {
-                if (std::find(chunks.begin(), chunks.end(), chunk) != chunks.end()) {
-                    dataset::buildChunk(chunk, out, session, users, contextIds[0], contextIds[1]);
-                    _built.insert(chunk);
+            {
+                dataset::Session session(endpoint::core::Connection::connect(
+                    keys[0].toWIF(), solution, "http://" + BRIDGE_URL
+                ));
+                for (const DatasetChunk chunk : dataset::ALL_CHUNKS) {
+                    if (std::find(chunks.begin(), chunks.end(), chunk) != chunks.end()) {
+                        dataset::buildChunk(chunk, out, session, users, contextIds[0], contextIds[1]);
+                        _built.insert(chunk);
+                    }
                 }
+                session.connection.disconnect();
             }
-            session.connection.disconnect();
-            // The builder's own session must not show up in the test: its libDisconnected lands in the one
-            // process-wide queue the event tests read.
+            // Cleared once the builder's session is gone, so nothing it emits on disconnect or teardown is left
+            // in the one process-wide queue the event tests read.
             privmx::endpoint::core::EventQueueImpl::getInstance()->clear();
             ini << out.ini.str();
         }

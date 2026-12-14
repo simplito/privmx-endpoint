@@ -23,6 +23,8 @@ DEFAULT_MAX_WORKERS = 4
 DEFAULT_TIMEOUT_PER_TEST = 300
 DEFAULT_RETRY_COUNT = 1
 DEFAULT_BRIDGE_DOCKER_IMAGE = "hub.simplito.com/privmx/privmx-bridge:dev"
+# A bridge stopped to be snapshotted still gets SIGTERM, but it has nothing long to finish.
+STOP_GRACE_SECONDS = 1
 # The docker coordinates a run needs when it lives beside other stacks on the same host.
 DEFAULT_MONGO_PORT = 27017
 DEFAULT_MONGO_HOST_IN_NETWORK = "test_mongodb"
