@@ -185,6 +185,38 @@ TEST_F(SearchOptimizationTest, searchWithoutTotalSkipsTheCount) {
     client.searchApi->closeSearchIndex(handle);
 }
 
+// listDocuments counts a committed WITH_CONTENT index from FTS5's own row count; everything else counts rows
+TEST_F(SearchOptimizationTest, listDocumentsTotalFollowsAddsDeletesUpdatesAndTransactions) {
+    for (auto mode : {search::IndexMode::WITH_CONTENT, search::IndexMode::WITHOUT_CONTENT}) {
+        SCOPED_TRACE(mode == search::IndexMode::WITH_CONTENT ? "WITH_CONTENT" : "WITHOUT_CONTENT");
+        int64_t handle = client.searchApi->openSearchIndex(createIndex(mode));
+        auto total = [&] { return client.searchApi->listDocuments(handle, page(1)).totalAvailable; };
+        EXPECT_EQ(total(), 0);
+        std::vector<int64_t> ids;
+        for (int i = 0; i < 5; i++) {
+            ids.push_back(client.searchApi->addDocument(handle, "doc", "text " + std::to_string(i)));
+        }
+        EXPECT_EQ(total(), 5);
+        client.searchApi->deleteDocument(handle, ids[0]);
+        client.searchApi->updateDocument(
+            handle, search::Document{.documentId = ids[1], .name = "doc", .content = "new"}
+        );
+        EXPECT_EQ(total(), 4);
+
+        client.searchApi->beginTransaction(handle);
+        client.searchApi->addDocument(handle, "doc", "uncommitted");
+        EXPECT_EQ(total(), 5);
+        client.searchApi->rollback(handle);
+        EXPECT_EQ(total(), 4);
+
+        auto behindCursor = client.searchApi->listDocuments(
+            handle, core::PagingQuery{.skip = 0, .limit = 1, .sortOrder = "desc", .lastId = std::to_string(ids[3])}
+        );
+        EXPECT_EQ(behindCursor.totalAvailable, 2);
+        client.searchApi->closeSearchIndex(handle);
+    }
+}
+
 TEST_F(SearchOptimizationTest, optimizeKeepsEveryDocument) {
     std::string indexId = createIndex(search::IndexMode::WITHOUT_CONTENT);
     int64_t handle = client.searchApi->openSearchIndex(indexId);

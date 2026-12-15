@@ -287,10 +287,19 @@ core::PagingList<Document> FullTextSearch::selectPage(
     const bool withTotal
 ) {
     clearStashedVfsException();
+    bool inCallerTransaction = sqlite3_get_autocommit(_db.get()) == 0;
     // One lock for the count and the page.
     ReadTransaction transaction(_db.get());
     int64_t cursorRow = pagingQuery.lastId.has_value() ? cursorRowId(pagingQuery) : 0;
-    int64_t total = withTotal ? countMatching(matchQuery, pagingQuery, cursorRow) : -1;
+    int64_t total = -1;
+    if (withTotal) {
+        // FTS5's own row count is stale inside an uncommitted transaction, and with contentless_delete it does not
+        // drop on delete, so only a committed WITH_CONTENT index can use it.
+        bool wholeIndex = !matchQuery.has_value() && !pagingQuery.lastId.has_value();
+        total = wholeIndex && _mode == IndexMode::WITH_CONTENT && !inCallerTransaction ?
+            countFromAverages() :
+            countMatching(matchQuery, pagingQuery, cursorRow);
+    }
 
     std::string sql = std::string("SELECT rowid, name, content FROM pmx.documents") +
         (matchQuery.has_value() ? " WHERE documents MATCH ?" : "") +
@@ -431,6 +440,40 @@ void FullTextSearch::close() {
     _db.reset();
 }
 
+// FTS5 keeps the number of rows as the first varint of its averages record (documents_data id 1), one page, where
+// counting documents_docsize reads a page per few hundred documents scattered over the whole file.
+int64_t FullTextSearch::countFromAverages() {
+    sqlite3_stmt* stmt;
+    if (sqlite3_prepare_v2(_db.get(), "SELECT block FROM pmx.documents_data WHERE id=1;", -1, &stmt, nullptr) !=
+        SQLITE_OK) {
+        rethrowStashedVfsException();
+        throw SelectPrepareException(sqlite3_errmsg(_db.get()));
+    }
+    int64_t count = 0;
+    int stepStatus = sqlite3_step(stmt);
+    if (stepStatus == SQLITE_ROW) {
+        auto block = static_cast<const unsigned char*>(sqlite3_column_blob(stmt, 0));
+        int size = sqlite3_column_bytes(stmt, 0);
+        // SQLite varint: 7 bits per byte, high bit set on all but the last; a 9th byte carries 8 bits.
+        for (int i = 0; i < size && i < 9; i++) {
+            if (i == 8) {
+                count = (count << 8) | block[i];
+                break;
+            }
+            count = (count << 7) | (block[i] & 0x7f);
+            if (!(block[i] & 0x80)) {
+                break;
+            }
+        }
+    }
+    sqlite3_finalize(stmt);
+    if (stepStatus != SQLITE_ROW && stepStatus != SQLITE_DONE) {
+        rethrowStashedVfsException();
+        throw SelectExecuteException(sqlite3_errmsg(_db.get()));
+    }
+    return count;
+}
+
 // Counted behind the same cursor as the page, so totalAvailable is what is left to page through rather than
 // what the Index holds. This is how the Bridge counts a cursored list too.
 int64_t FullTextSearch::countMatching(
@@ -438,8 +481,10 @@ int64_t FullTextSearch::countMatching(
     const core::PagingQuery& pagingQuery,
     int64_t cursorRow
 ) {
-    std::string sql = std::string("SELECT count(*) FROM pmx.documents") +
-        (matchQuery.has_value() ? " WHERE documents MATCH ?" : "") +
+    // Without MATCH, FTS5 counts by scanning its content table (nearly the whole Index); documents_docsize has one
+    // small row per document.
+    std::string sql = std::string("SELECT count(*) FROM ") +
+        (matchQuery.has_value() ? "pmx.documents WHERE documents MATCH ?" : "pmx.documents_docsize") +
         cursorClause(pagingQuery, matchQuery.has_value()) +
         ";";
 

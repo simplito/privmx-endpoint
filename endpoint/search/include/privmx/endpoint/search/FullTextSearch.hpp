@@ -60,6 +60,7 @@ private:
         const core::PagingQuery& pagingQuery,
         const bool withTotal = true
     );
+    int64_t countFromAverages();
     // `cursorRow` is the paging query's `lastId` already parsed, and is read only when it carries one.
     int64_t countMatching(
         const std::optional<std::string>& matchQuery,
