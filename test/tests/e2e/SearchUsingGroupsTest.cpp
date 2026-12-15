@@ -728,7 +728,7 @@ TEST_F(SearchUsingGroupsTest, rotateSearchIndexKeys_clears_staleGroups_after_the
     ASSERT_NO_THROW({ rotatedGroup = groupApi->getGroup(groupId); });
     ASSERT_EQ(rotatedGroup.keyVersion, 2);
 
-    // Nothing may write to the Index between the removal and this read: a write would re-key it on its own.
+    // Nothing may touch the Index between the removal and this read: an open or a write re-keys it on its own.
     search::SearchIndex stale;
     ASSERT_NO_THROW({ stale = searchApi->getSearchIndex(indexId); });
     ASSERT_EQ(errCode(stale), 0);
@@ -759,9 +759,9 @@ TEST_F(SearchUsingGroupsTest, rotateSearchIndexKeys_clears_staleGroups_after_the
     EXPECT_EQ(countMatches(indexId, "epoch"), 1);
 }
 
-TEST_F(SearchUsingGroupsTest, a_write_to_a_stale_index_re_keys_both_of_its_containers) {
-    // A batch atomic commit writes no journal file, so a document write sends nothing to the KVDB half: unless the
-    // write re-keys it explicitly, the KVDB stays wrapped to the superseded epoch and `staleGroups` never clears.
+TEST_F(SearchUsingGroupsTest, opening_a_stale_index_re_keys_its_kvdb_half) {
+    // Staleness that arose while no session was open: nothing has synced since, so only the open itself can notice
+    // it. The Store half re-keys in `StoreApiImpl::openFile`; nothing opens the KVDB half, so the open must.
     std::string groupId;
     ASSERT_NO_THROW({
         groupId = groupApi->createGroup(
@@ -783,12 +783,16 @@ TEST_F(SearchUsingGroupsTest, a_write_to_a_stale_index_re_keys_both_of_its_conta
     search::SearchIndex stale;
     ASSERT_NO_THROW({ stale = searchApi->getSearchIndex(indexId); });
     ASSERT_EQ(stale.staleGroups.size(), 1);
+    EXPECT_EQ(stale.staleGroups[0], groupId);
 
-    ASSERT_NO_THROW({ seedDocuments(indexId, {{"doc-2", "epoch two document"}}); });
-
+    // A read-only open: clearing the staleness is the open's doing, not a write's.
+    EXPECT_EQ(countMatches(indexId, "epoch"), 1);
     search::SearchIndex healed;
     ASSERT_NO_THROW({ healed = searchApi->getSearchIndex(indexId); });
     EXPECT_EQ(healed.staleGroups.size(), 0);
+
+    // The re-key supersedes the key the Index was seeded under, so a later write and read must still work.
+    ASSERT_NO_THROW({ seedDocuments(indexId, {{"doc-2", "epoch two document"}}); });
     EXPECT_EQ(countMatches(indexId, "epoch"), 2);
 }
 
@@ -890,7 +894,7 @@ TEST_F(SearchUsingGroupsTest, removing_the_worker_from_the_grantee_group_locks_t
     });
     ASSERT_EQ(groupNow(groupId).keyVersion, 2);
 
-    // Nothing may write to the Index between the removal and this read: a write re-keys it on its own.
+    // Nothing may touch the Index between the removal and this read: an open or a write re-keys it on its own.
     search::SearchIndex stale;
     ASSERT_NO_THROW({ stale = owner.searchApi->getSearchIndex(indexId); });
     ASSERT_EQ(errCode(stale), 0);
@@ -954,23 +958,17 @@ TEST_F(SearchUsingGroupsTest, removing_another_member_from_the_grantee_group_kee
         << "a member who kept their group could not write after the group's epoch moved; see the refusal above";
     EXPECT_EQ(searchThrough(worker, SHARED_TERM), ledger.committed);
 
+    // The write re-keyed both halves without reopening: its lock sync found the Store half stale, and the halves
+    // share their grantee groups, so the KVDB half was re-keyed on the same signal.
+    search::SearchIndex midSession;
+    ASSERT_NO_THROW({ midSession = owner.searchApi->getSearchIndex(indexId); });
+    EXPECT_EQ(midSession.staleGroups.size(), 0)
+        << "a write in an already-open session left the KVDB half on the superseded epoch";
+
     // And reading is unaffected too, from a cold start as much as through the open handle.
     auto asWorker = openAndRead(worker, indexId);
     ASSERT_TRUE(asWorker.opened) << "the remaining member can no longer open the Index: " << asWorker.error;
     EXPECT_EQ(asWorker.listed, ledger.committed);
-
-    // The KVDB half is still wrapped to epoch 1 - only the Store half was re-keyed by the write above.
-    ASSERT_NO_THROW({ stale = owner.searchApi->getSearchIndex(indexId); });
-    ASSERT_NO_THROW({
-        owner.searchApi->rotateSearchIndexKeys(
-            indexId, std::vector<core::UserWithPubKey>{user(1)},
-            std::vector<core::UserWithPubKey>{user(1)}, stale.version, false,
-            std::vector<core::GroupGrantWithKey>{}
-        );
-    });
-    search::SearchIndex rekeyed;
-    ASSERT_NO_THROW({ rekeyed = owner.searchApi->getSearchIndex(indexId); });
-    EXPECT_EQ(rekeyed.staleGroups.size(), 0);
 
     closeHandle(worker);
     expectIntact(worker, indexId, ledger.committed);

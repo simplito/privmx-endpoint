@@ -109,17 +109,12 @@ int64_t PrivmxFile::getFileSize() {
     return session->storeApi.getFileSize(fh);
 }
 
+// Syncs on a SHARED lock, the only level at which the file can have changed: while one is held nobody else writes.
+// Both halves of an Index are granted to the same groups, so a Store re-key here means the KVDB half needs one too.
 bool PrivmxFile::lock(LockLevel level) {
     auto result = session->lockApi.lock(fileId, _uuid, static_cast<lock::LockLevel>(level));
-    // Only a SHARED lock can find the file changed: while it is held nobody else can write.
     if (result.success && level == LockLevel::SHARED) {
         session->storeApi.syncFile(fh);
-    }
-    // The Store half re-keys in `syncFile`; the KVDB half re-keys only on an entry write, and a batch atomic commit
-    // makes no journal file, so a document write never writes one. The first write re-keys it here.
-    // ponytail: once per session; a group epoch advanced while the session stays open waits for the next open.
-    if (result.success && level == LockLevel::RESERVED && !session->kvdbRekeyChecked) {
-        session->kvdbRekeyChecked = true;
         session->kvdbApi.getImpl()->autoRotateKvdbKeys(session->kvdbId);
     }
     return result.success;

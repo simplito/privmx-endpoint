@@ -170,7 +170,10 @@ core::PagingList<SearchIndex> SearchApiImpl::listSearchIndexes(
     return {.totalAvailable = kvdbs.totalAvailable, mapSearchIndexes(kvdbs.readItems)};
 }
 
+// Re-keys the KVDB half when a group epoch has passed it by. The Store half does this for itself in
+// `StoreApiImpl::openFile`, which opening the index file reaches, but nothing ever opens a KVDB.
 int64_t SearchApiImpl::openSearchIndex(const std::string& indexId) {
+    _kvdbApi.getImpl()->autoRotateKvdbKeys(indexId);
     auto data = getIndexData(indexId);
     auto session = SessionManager::get()->addSession(_connection, _storeApi, _kvdbApi, _lockApi, indexId, data.storeId);
     std::string filename = "/pmx/" + session->id + "/index.db";
@@ -290,8 +293,6 @@ SearchIndex SearchApiImpl::mapSearchIndex(const kvdb::Kvdb& kvdb) {
         .mode = data.has_value() ? (IndexMode)data->mode : IndexMode::UNKNOWN,
         .error = kvdb.error,
         .schemaVersion = kvdb.schemaVersion,
-        // Reported off the KVDB half alone: both halves are granted together, and reading the Store's would cost
-        // a round trip per Index. A re-key of either half clears its own staleness.
         .groups = kvdb.groups,
         .staleGroups = kvdb.staleGroups,
         .detail = data.has_value() ? detailOf(data.value()) : IndexDetail::FULL
