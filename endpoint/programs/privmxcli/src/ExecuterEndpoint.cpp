@@ -23,6 +23,8 @@ limitations under the License.
 #include "privmx/endpoint/kvdb/VarSerializer.hpp"
 #include "privmx/endpoint/group/VarSerializer.hpp"
 #include "privmx/endpoint/event/VarSerializer.hpp"
+#include "privmx/endpoint/lock/VarSerializer.hpp"
+#include "privmx/endpoint/search/VarSerializer.hpp"
 
 using namespace std;
 using namespace privmx::endpoint::privmxcli;
@@ -43,7 +45,9 @@ ExecuterEndpoint::ExecuterEndpoint(std::thread::id main_thread_id, std::shared_p
     std::shared_ptr<kvdb::KvdbApiVarInterface> kvdb = std::make_shared<kvdb::KvdbApiVarInterface>(connection->getApi(),serializer);
     std::shared_ptr<group::GroupApiVarInterface> group = std::make_shared<group::GroupApiVarInterface>(connection->getApi(),serializer);
     std::shared_ptr<event::EventApiVarInterface> eventApi = std::make_shared<event::EventApiVarInterface>(connection->getApi(),serializer);
-    _endpoint = std::make_shared<ApiVar>(serializer, event, connection, backendRequester, utils, crypto, extKey, thread, store, inbox, kvdb, group, eventApi);
+    std::shared_ptr<lock::LockApiVarInterface> lockApi = std::make_shared<lock::LockApiVarInterface>(connection->getApi(),serializer);
+    std::shared_ptr<search::SearchApiVarInterface> searchApi = std::make_shared<search::SearchApiVarInterface>(connection->getApi(), store->getApi(), kvdb->getApi(), lockApi->getApi(), serializer);
+    _endpoint = std::make_shared<ApiVar>(serializer, event, connection, backendRequester, utils, crypto, extKey, thread, store, inbox, kvdb, group, eventApi, lockApi, searchApi);
 
 }
 bool ExecuterEndpoint::execute(const func_enum& fun_code, const Tokens &st, const std::string& result_var) {
