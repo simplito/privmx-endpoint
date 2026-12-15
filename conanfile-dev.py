@@ -77,7 +77,6 @@ class PrivmxEndpointDevRecipe(ConanFile):
         self.requires("privmxdrvecc/1.0.3", transitive_headers=headers)
         self.requires("privmxdrvnet/1.0.3", transitive_headers=headers)
         self.requires("gmp/6.3.0", transitive_headers=headers)
-        self.requires("openssl/[>=3.0 <3.1]")
         self.requires("poco/1.13.2", transitive_headers=headers)
         self.requires("pson/1.0.7", transitive_headers=headers)
         self.requires("sqlite3/[^3.50.4]", transitive_headers=headers)
@@ -87,7 +86,7 @@ class PrivmxEndpointDevRecipe(ConanFile):
         if self.options.with_cli:
             self.requires("readline/[^8.2.0]")
         if self.options.with_tests:
-            self.requires("gtest/[^1.15.0]")
+            self.test_requires("gtest/[^1.15.0]")
 
     def config_options(self):
         if self.settings.os == "Windows":
