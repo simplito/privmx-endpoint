@@ -1,5 +1,6 @@
 #include "privmx/endpoint/search/PrivmxFS.hpp"
 #include "privmx/endpoint/core/ConvertedExceptions.hpp"
+#include "privmx/endpoint/kvdb/KvdbApiImpl.hpp"
 #include "privmx/endpoint/search/DynamicTypes.hpp"
 #include "privmx/endpoint/search/SearchException.hpp"
 #include "privmx/endpoint/store/StoreApiImpl.hpp"
@@ -108,11 +109,13 @@ int64_t PrivmxFile::getFileSize() {
     return session->storeApi.getFileSize(fh);
 }
 
+// Syncs on a SHARED lock, the only level at which the file can have changed: while one is held nobody else writes.
+// Both halves of an Index are granted to the same groups, so a Store re-key here means the KVDB half needs one too.
 bool PrivmxFile::lock(LockLevel level) {
     auto result = session->lockApi.lock(fileId, _uuid, static_cast<lock::LockLevel>(level));
-    // Only a SHARED lock can find the file changed: while it is held nobody else can write.
     if (result.success && level == LockLevel::SHARED) {
         session->storeApi.syncFile(fh);
+        session->kvdbApi.getImpl()->autoRotateKvdbKeys(session->kvdbId);
     }
     return result.success;
 }

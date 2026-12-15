@@ -728,7 +728,7 @@ TEST_F(SearchUsingGroupsTest, rotateSearchIndexKeys_clears_staleGroups_after_the
     ASSERT_NO_THROW({ rotatedGroup = groupApi->getGroup(groupId); });
     ASSERT_EQ(rotatedGroup.keyVersion, 2);
 
-    // Nothing may write to the Index between the removal and this read: a write would re-key it on its own.
+    // Nothing may touch the Index between the removal and this read: an open or a write re-keys it on its own.
     search::SearchIndex stale;
     ASSERT_NO_THROW({ stale = searchApi->getSearchIndex(indexId); });
     ASSERT_EQ(errCode(stale), 0);
@@ -757,6 +757,43 @@ TEST_F(SearchUsingGroupsTest, rotateSearchIndexKeys_clears_staleGroups_after_the
     disconnect();
     connectAs(2);
     EXPECT_EQ(countMatches(indexId, "epoch"), 1);
+}
+
+TEST_F(SearchUsingGroupsTest, opening_a_stale_index_re_keys_its_kvdb_half) {
+    // Staleness that arose while no session was open: nothing has synced since, so only the open itself can notice
+    // it. The Store half re-keys in `StoreApiImpl::openFile`; nothing opens the KVDB half, so the open must.
+    std::string groupId;
+    ASSERT_NO_THROW({
+        groupId = groupApi->createGroup(
+            reader->getString("Context_1.contextId"),
+            std::vector<core::UserWithPubKey>{user(1), user(2), user(3)},
+            std::vector<core::UserWithPubKey>{user(1)},
+            core::Buffer::from("idx_grp_pub"),
+            core::Buffer::from("idx_grp_priv")
+        );
+    });
+    group::Group group;
+    ASSERT_NO_THROW({ group = groupApi->getGroup(groupId); });
+
+    std::string indexId;
+    ASSERT_NO_THROW({ indexId = createIndexWithGroups(reader->getString("Context_1.contextId"), {group}); });
+    ASSERT_NO_THROW({ seedDocuments(indexId, {{"doc-1", "epoch one document"}}); });
+
+    ASSERT_NO_THROW({ groupApi->removeGroupMembers(groupId, {reader->getString("Login.user_3_id")}); });
+    search::SearchIndex stale;
+    ASSERT_NO_THROW({ stale = searchApi->getSearchIndex(indexId); });
+    ASSERT_EQ(stale.staleGroups.size(), 1);
+    EXPECT_EQ(stale.staleGroups[0], groupId);
+
+    // A read-only open: clearing the staleness is the open's doing, not a write's.
+    EXPECT_EQ(countMatches(indexId, "epoch"), 1);
+    search::SearchIndex healed;
+    ASSERT_NO_THROW({ healed = searchApi->getSearchIndex(indexId); });
+    EXPECT_EQ(healed.staleGroups.size(), 0);
+
+    // The re-key supersedes the key the Index was seeded under, so a later write and read must still work.
+    ASSERT_NO_THROW({ seedDocuments(indexId, {{"doc-2", "epoch two document"}}); });
+    EXPECT_EQ(countMatches(indexId, "epoch"), 2);
 }
 
 // -- the Index's access list, case 1: the grantee group user_2 belongs to is revoked --
@@ -857,7 +894,7 @@ TEST_F(SearchUsingGroupsTest, removing_the_worker_from_the_grantee_group_locks_t
     });
     ASSERT_EQ(groupNow(groupId).keyVersion, 2);
 
-    // Nothing may write to the Index between the removal and this read: a write re-keys it on its own.
+    // Nothing may touch the Index between the removal and this read: an open or a write re-keys it on its own.
     search::SearchIndex stale;
     ASSERT_NO_THROW({ stale = owner.searchApi->getSearchIndex(indexId); });
     ASSERT_EQ(errCode(stale), 0);
@@ -921,23 +958,17 @@ TEST_F(SearchUsingGroupsTest, removing_another_member_from_the_grantee_group_kee
         << "a member who kept their group could not write after the group's epoch moved; see the refusal above";
     EXPECT_EQ(searchThrough(worker, SHARED_TERM), ledger.committed);
 
+    // The write re-keyed both halves without reopening: its lock sync found the Store half stale, and the halves
+    // share their grantee groups, so the KVDB half was re-keyed on the same signal.
+    search::SearchIndex midSession;
+    ASSERT_NO_THROW({ midSession = owner.searchApi->getSearchIndex(indexId); });
+    EXPECT_EQ(midSession.staleGroups.size(), 0)
+        << "a write in an already-open session left the KVDB half on the superseded epoch";
+
     // And reading is unaffected too, from a cold start as much as through the open handle.
     auto asWorker = openAndRead(worker, indexId);
     ASSERT_TRUE(asWorker.opened) << "the remaining member can no longer open the Index: " << asWorker.error;
     EXPECT_EQ(asWorker.listed, ledger.committed);
-
-    // The KVDB half is still wrapped to epoch 1 - only the Store half was re-keyed by the write above.
-    ASSERT_NO_THROW({ stale = owner.searchApi->getSearchIndex(indexId); });
-    ASSERT_NO_THROW({
-        owner.searchApi->rotateSearchIndexKeys(
-            indexId, std::vector<core::UserWithPubKey>{user(1)},
-            std::vector<core::UserWithPubKey>{user(1)}, stale.version, false,
-            std::vector<core::GroupGrantWithKey>{}
-        );
-    });
-    search::SearchIndex rekeyed;
-    ASSERT_NO_THROW({ rekeyed = owner.searchApi->getSearchIndex(indexId); });
-    EXPECT_EQ(rekeyed.staleGroups.size(), 0);
 
     closeHandle(worker);
     expectIntact(worker, indexId, ledger.committed);
