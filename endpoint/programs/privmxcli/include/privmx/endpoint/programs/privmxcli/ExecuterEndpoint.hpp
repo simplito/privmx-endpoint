@@ -38,6 +38,8 @@ limitations under the License.
 #include "privmx/endpoint/inbox/varinterface/InboxApiVarInterface.hpp"
 #include "privmx/endpoint/kvdb/varinterface/KvdbApiVarInterface.hpp"
 #include "privmx/endpoint/group/varinterface/GroupApiVarInterface.hpp"
+#include "privmx/endpoint/lock/varinterface/LockApiVarInterface.hpp"
+#include "privmx/endpoint/search/varinterface/SearchApiVarInterface.hpp"
 #include "privmx/endpoint/core/varinterface/VarInterfaceUtil.hpp"
 #include "privmx/endpoint/core/CoreException.hpp"
 
@@ -60,8 +62,10 @@ struct ApiVar {
         std::shared_ptr<privmx::endpoint::inbox::InboxApiVarInterface> _inbox,
         std::shared_ptr<privmx::endpoint::kvdb::KvdbApiVarInterface> _kvdb,
         std::shared_ptr<privmx::endpoint::group::GroupApiVarInterface> _group,
-        std::shared_ptr<privmx::endpoint::event::EventApiVarInterface> _eventApi
-    ) : serializer(_serializer), event(_event), connection(_connection), backendRequester(_backendRequester), utils(_utils), crypto(_crypto), extKey(_extKey), thread(_thread), store(_store), inbox(_inbox), kvdb(_kvdb), group(_group), eventApi(_eventApi) {}
+        std::shared_ptr<privmx::endpoint::event::EventApiVarInterface> _eventApi,
+        std::shared_ptr<privmx::endpoint::lock::LockApiVarInterface> _lock,
+        std::shared_ptr<privmx::endpoint::search::SearchApiVarInterface> _search
+    ) : serializer(_serializer), event(_event), connection(_connection), backendRequester(_backendRequester), utils(_utils), crypto(_crypto), extKey(_extKey), thread(_thread), store(_store), inbox(_inbox), kvdb(_kvdb), group(_group), eventApi(_eventApi), lock(_lock), search(_search) {}
     core::VarSerializer serializer;
     std::shared_ptr<privmx::endpoint::core::EventQueueVarInterface> event;
     std::shared_ptr<privmx::endpoint::core::ConnectionVarInterface> connection;
@@ -75,6 +79,8 @@ struct ApiVar {
     std::shared_ptr<privmx::endpoint::kvdb::KvdbApiVarInterface> kvdb;
     std::shared_ptr<privmx::endpoint::group::GroupApiVarInterface> group;
     std::shared_ptr<privmx::endpoint::event::EventApiVarInterface> eventApi;
+    std::shared_ptr<privmx::endpoint::lock::LockApiVarInterface> lock;
+    std::shared_ptr<privmx::endpoint::search::SearchApiVarInterface> search;
 };
 
 class ExecuterEndpoint {
@@ -131,6 +137,13 @@ private:
             std::shared_ptr<kvdb::KvdbApiVarInterface> kvdb = std::make_shared<kvdb::KvdbApiVarInterface>(api->connection->getApi(), api->serializer, api->group->getApi());
             kvdb->create(Poco::JSON::Array::Ptr(new Poco::JSON::Array()));
             api->kvdb = kvdb;
+            std::shared_ptr<lock::LockApiVarInterface> lock = std::make_shared<lock::LockApiVarInterface>(api->connection->getApi(), api->serializer);
+            lock->create(Poco::JSON::Array::Ptr(new Poco::JSON::Array()));
+            api->lock = lock;
+            // Built last: a Search Index is a Store plus a KVDB, serialized by the LockApi above.
+            std::shared_ptr<search::SearchApiVarInterface> search = std::make_shared<search::SearchApiVarInterface>(api->connection->getApi(), api->store->getApi(), api->kvdb->getApi(), api->lock->getApi(), api->serializer);
+            search->create(Poco::JSON::Array::Ptr(new Poco::JSON::Array()));
+            api->search = search;
             std::shared_ptr<event::EventApiVarInterface> eventApi = std::make_shared<event::EventApiVarInterface>(api->connection->getApi(), api->serializer);
             eventApi->create(Poco::JSON::Array::Ptr(new Poco::JSON::Array()));
             api->eventApi = eventApi;
@@ -154,6 +167,13 @@ private:
             std::shared_ptr<kvdb::KvdbApiVarInterface> kvdb = std::make_shared<kvdb::KvdbApiVarInterface>(api->connection->getApi(), api->serializer, api->group->getApi());
             kvdb->create(Poco::JSON::Array::Ptr(new Poco::JSON::Array()));
             api->kvdb = kvdb;
+            std::shared_ptr<lock::LockApiVarInterface> lock = std::make_shared<lock::LockApiVarInterface>(api->connection->getApi(), api->serializer);
+            lock->create(Poco::JSON::Array::Ptr(new Poco::JSON::Array()));
+            api->lock = lock;
+            // Built last: a Search Index is a Store plus a KVDB, serialized by the LockApi above.
+            std::shared_ptr<search::SearchApiVarInterface> search = std::make_shared<search::SearchApiVarInterface>(api->connection->getApi(), api->store->getApi(), api->kvdb->getApi(), api->lock->getApi(), api->serializer);
+            search->create(Poco::JSON::Array::Ptr(new Poco::JSON::Array()));
+            api->search = search;
             std::shared_ptr<event::EventApiVarInterface> eventApi = std::make_shared<event::EventApiVarInterface>(api->connection->getApi(), api->serializer);
             eventApi->create(Poco::JSON::Array::Ptr(new Poco::JSON::Array()));
             api->eventApi = eventApi;
@@ -642,6 +662,69 @@ private:
         }},
         {group_seekInEncryptedFile, [](std::shared_ptr<ApiVar> api, const Poco::JSON::Array::Ptr& args) -> Poco::Dynamic::Var{
             return api->group->seekInEncryptedFile(args);
+        }},
+        {lock_lock, [](std::shared_ptr<ApiVar> api, const Poco::JSON::Array::Ptr& args) -> Poco::Dynamic::Var{
+            return api->lock->lock(args);
+        }},
+        {lock_unlock, [](std::shared_ptr<ApiVar> api, const Poco::JSON::Array::Ptr& args) -> Poco::Dynamic::Var{
+            return api->lock->unlock(args);
+        }},
+        {lock_checkReservedLock, [](std::shared_ptr<ApiVar> api, const Poco::JSON::Array::Ptr& args) -> Poco::Dynamic::Var{
+            return api->lock->checkReservedLock(args);
+        }},
+        {search_createSearchIndex, [](std::shared_ptr<ApiVar> api, const Poco::JSON::Array::Ptr& args) -> Poco::Dynamic::Var{
+            return api->search->createSearchIndex(args);
+        }},
+        {search_updateSearchIndex, [](std::shared_ptr<ApiVar> api, const Poco::JSON::Array::Ptr& args) -> Poco::Dynamic::Var{
+            return api->search->updateSearchIndex(args);
+        }},
+        {search_rotateSearchIndexKeys, [](std::shared_ptr<ApiVar> api, const Poco::JSON::Array::Ptr& args) -> Poco::Dynamic::Var{
+            return api->search->rotateSearchIndexKeys(args);
+        }},
+        {search_deleteSearchIndex, [](std::shared_ptr<ApiVar> api, const Poco::JSON::Array::Ptr& args) -> Poco::Dynamic::Var{
+            return api->search->deleteSearchIndex(args);
+        }},
+        {search_getSearchIndex, [](std::shared_ptr<ApiVar> api, const Poco::JSON::Array::Ptr& args) -> Poco::Dynamic::Var{
+            return api->search->getSearchIndex(args);
+        }},
+        {search_listSearchIndexes, [](std::shared_ptr<ApiVar> api, const Poco::JSON::Array::Ptr& args) -> Poco::Dynamic::Var{
+            return api->search->listSearchIndexes(args);
+        }},
+        {search_openSearchIndex, [](std::shared_ptr<ApiVar> api, const Poco::JSON::Array::Ptr& args) -> Poco::Dynamic::Var{
+            return api->search->openSearchIndex(args);
+        }},
+        {search_closeSearchIndex, [](std::shared_ptr<ApiVar> api, const Poco::JSON::Array::Ptr& args) -> Poco::Dynamic::Var{
+            return api->search->closeSearchIndex(args);
+        }},
+        {search_beginTransaction, [](std::shared_ptr<ApiVar> api, const Poco::JSON::Array::Ptr& args) -> Poco::Dynamic::Var{
+            return api->search->beginTransaction(args);
+        }},
+        {search_commit, [](std::shared_ptr<ApiVar> api, const Poco::JSON::Array::Ptr& args) -> Poco::Dynamic::Var{
+            return api->search->commit(args);
+        }},
+        {search_rollback, [](std::shared_ptr<ApiVar> api, const Poco::JSON::Array::Ptr& args) -> Poco::Dynamic::Var{
+            return api->search->rollback(args);
+        }},
+        {search_addDocument, [](std::shared_ptr<ApiVar> api, const Poco::JSON::Array::Ptr& args) -> Poco::Dynamic::Var{
+            return api->search->addDocument(args);
+        }},
+        {search_updateDocument, [](std::shared_ptr<ApiVar> api, const Poco::JSON::Array::Ptr& args) -> Poco::Dynamic::Var{
+            return api->search->updateDocument(args);
+        }},
+        {search_deleteDocument, [](std::shared_ptr<ApiVar> api, const Poco::JSON::Array::Ptr& args) -> Poco::Dynamic::Var{
+            return api->search->deleteDocument(args);
+        }},
+        {search_getDocument, [](std::shared_ptr<ApiVar> api, const Poco::JSON::Array::Ptr& args) -> Poco::Dynamic::Var{
+            return api->search->getDocument(args);
+        }},
+        {search_listDocuments, [](std::shared_ptr<ApiVar> api, const Poco::JSON::Array::Ptr& args) -> Poco::Dynamic::Var{
+            return api->search->listDocuments(args);
+        }},
+        {search_searchDocuments, [](std::shared_ptr<ApiVar> api, const Poco::JSON::Array::Ptr& args) -> Poco::Dynamic::Var{
+            return api->search->searchDocuments(args);
+        }},
+        {search_optimizeSearchIndex, [](std::shared_ptr<ApiVar> api, const Poco::JSON::Array::Ptr& args) -> Poco::Dynamic::Var{
+            return api->search->optimizeSearchIndex(args);
         }},
     };
 
@@ -1807,6 +1890,189 @@ private:
             "\t\tfileHandle [NUMBER] - handle from group.beginFileDecryption\n"
             "\t\tposition [NUMBER] - new cursor position in the plaintext\n"
             "\treturns the ciphertext offset to resume feeding from; gives up the completeness check"
+        },
+        {lock_lock,
+            "lock JSON_ARRAY\n"
+            "\tjson format - [resourceId, uuid, lockLevel]\n"
+            "\t\tresourceId [STRING] - identifier of the resource to lock\n"
+            "\t\tuuid [STRING] - caller-unique identifier used to track lock ownership\n"
+            "\t\tlockLevel [NUMBER] - desired level (lock::LockLevel: 1 - SHARED, 2 - RESERVED, 3 - PENDING, 4 - EXCLUSIVE)\n"
+            "\treturns {success, currentLevel} - the level the caller holds after the attempt"
+        },
+        {lock_unlock,
+            "unlock JSON_ARRAY\n"
+            "\tjson format - [resourceId, uuid, lockLevel]\n"
+            "\t\tresourceId [STRING] - identifier of the resource to unlock\n"
+            "\t\tuuid [STRING] - the same identifier the lock was taken with\n"
+            "\t\tlockLevel [NUMBER] - level to drop to (lock::LockLevel: 0 - NONE releases fully, 1 - SHARED keeps a reader lock)\n"
+            "\treturns {success, currentLevel} - the level the caller holds after the operation"
+        },
+        {lock_checkReservedLock,
+            "checkReservedLock JSON_ARRAY\n"
+            "\tjson format - [resourceId, uuid]\n"
+            "\t\tresourceId [STRING] - identifier of the resource to check\n"
+            "\t\tuuid [STRING] - caller-unique identifier\n"
+            "\ttrue when any connection, the caller included, holds RESERVED or higher"
+        },
+        {search_createSearchIndex,
+            "createSearchIndex JSON_ARRAY\n"
+            "\tjson format - [contextId, users:[{userId, pubKey}], managers:[{userId, pubKey}], publicMeta, privateMeta, mode, policies?, groups:[{groupId, role, groupPubKey, groupEpoch}], detail?]\n"
+            "\t\tcontextId [STRING] - ID of the Context to create the Index in\n"
+            "\t\tusers [ARRAY] - vector of UserWithPubKey which indicates who will have access to the created Index\n"
+            "\t\t\tuserId [STRING] - ID of the user\n"
+            "\t\t\tpubKey [STRING] - user's public key\n"
+            "\t\tmanagers [ARRAY] - vector of UserWithPubKey which indicates who will have access (and management rights) to the created Index\n"
+            "\t\t\tuserId [STRING] - ID of the user\n"
+            "\t\t\tpubKey [STRING] - user's public key\n"
+            "\t\tpublicMeta [BUFFER] - public (unencrypted) metadata\n"
+            "\t\tprivateMeta [BUFFER] - private (encrypted) metadata\n"
+            "\t\tmode [NUMBER] - operational mode (search::IndexMode: 1 - WITH_CONTENT, 2 - WITHOUT_CONTENT)\n"
+            "\t\tpolicies [OBJECT] - (optional) Index's policies (ContainerPolicy), applied to both containers backing it; item.update and item.delete default to \"user\" rather than to the Bridge's \"itemOwner&user,manager\"\n"
+            "\t\tgroups [ARRAY] - groups granted access to the Index; pass [] for none\n"
+            "\t\t\tgroupId [STRING] - ID of the group\n"
+            "\t\t\trole [STRING] - role held by the group (\"user\" or \"manager\")\n"
+            "\t\t\tgroupPubKey [STRING] - verified group epoch public key (base58-DER); \"\" to read it from the Bridge\n"
+            "\t\t\tgroupEpoch [NUMBER] - epoch groupPubKey was verified at; 0 to read it from the Bridge\n"
+            "\t\tdetail [NUMBER] - (optional) what the Index records about term positions (search::IndexDetail: 0 - FULL, 1 - NONE); fixed for the Index's lifetime"
+        },
+        {search_updateSearchIndex,
+            "updateSearchIndex JSON_ARRAY\n"
+            "\tjson format - [indexId, users:[{userId, pubKey}], managers:[{userId, pubKey}], publicMeta, privateMeta, version, force, forceGenerateNewKey, policies?, groups:[{groupId, role, groupPubKey, groupEpoch}]]\n"
+            "\t\tindexId [STRING] - ID of the Index to update\n"
+            "\t\tusers [ARRAY] - vector of UserWithPubKey which indicates who will have access to the Index\n"
+            "\t\t\tuserId [STRING] - ID of the user\n"
+            "\t\t\tpubKey [STRING] - user's public key\n"
+            "\t\tmanagers [ARRAY] - vector of UserWithPubKey which indicates who will have access (and management rights) to the Index\n"
+            "\t\t\tuserId [STRING] - ID of the user\n"
+            "\t\t\tpubKey [STRING] - user's public key\n"
+            "\t\tpublicMeta [BUFFER] - public (unencrypted) metadata\n"
+            "\t\tprivateMeta [BUFFER] - private (encrypted) metadata\n"
+            "\t\tversion [NUMBER] - current version of the updated Index\n"
+            "\t\tforce [BOOL] - force update (without checking version)\n"
+            "\t\tforceGenerateNewKey [BOOL] - force to regenerate a key for the Index\n"
+            "\t\tpolicies [OBJECT] - (optional) Index's policies (ContainerPolicy); left unset the stored policies are kept, and passing one at all needs the updatePolicy right\n"
+            "\t\tgroups [ARRAY] - groups granted access to the Index; authoritative, so [] revokes every group grant\n"
+            "\t\t\tgroupId [STRING] - ID of the group\n"
+            "\t\t\trole [STRING] - role held by the group (\"user\" or \"manager\")\n"
+            "\t\t\tgroupPubKey [STRING] - verified group epoch public key (base58-DER); \"\" to read it from the Bridge\n"
+            "\t\t\tgroupEpoch [NUMBER] - epoch groupPubKey was verified at; 0 to read it from the Bridge"
+        },
+        {search_rotateSearchIndexKeys,
+            "rotateSearchIndexKeys JSON_ARRAY\n"
+            "\tjson format - [indexId, users:[{userId, pubKey}], managers:[{userId, pubKey}], version, force, groups:[{groupId, role, groupPubKey, groupEpoch}]]\n"
+            "\t\tindexId [STRING] - ID of the Index to re-key\n"
+            "\t\tusers [ARRAY] - current Index users with their public keys\n"
+            "\t\t\tuserId [STRING] - ID of the user\n"
+            "\t\t\tpubKey [STRING] - user's public key\n"
+            "\t\tmanagers [ARRAY] - current Index managers with their public keys\n"
+            "\t\t\tuserId [STRING] - ID of the user\n"
+            "\t\t\tpubKey [STRING] - user's public key\n"
+            "\t\tversion [NUMBER] - current Index version (optimistic lock guard)\n"
+            "\t\tforce [BOOL] - skip the version check\n"
+            "\t\tgroups [ARRAY] - epoch public keys the caller has verified itself; pass [] to read them all from the Bridge. A re-key changes no grants, so groups the Index does not grant are ignored\n"
+            "\t\t\tgroupId [STRING] - ID of the group\n"
+            "\t\t\trole [STRING] - role held by the group (\"user\" or \"manager\")\n"
+            "\t\t\tgroupPubKey [STRING] - verified group epoch public key (base58-DER)\n"
+            "\t\t\tgroupEpoch [NUMBER] - epoch groupPubKey was verified at\n"
+            "\tre-keys both containers backing the Index, each against its own current version"
+        },
+        {search_deleteSearchIndex,
+            "deleteSearchIndex JSON_ARRAY\n"
+            "\tjson format - [indexId]\n"
+            "\t\tindexId [STRING] - ID of the Index to delete"
+        },
+        {search_getSearchIndex,
+            "getSearchIndex JSON_ARRAY\n"
+            "\tjson format - [indexId]\n"
+            "\t\tindexId [STRING] - ID of the Index to get"
+        },
+        {search_listSearchIndexes,
+            "listSearchIndexes JSON_ARRAY\n"
+            "\tjson format - [contextId, pagingQuery:{skip, limit, sortOrder, lastId?}]\n"
+            "\t\tcontextId [STRING] - ID of the Context to get the Indexes from\n"
+            "\t\tpagingQuery [OBJECT] - list query parameters"
+        },
+        {search_openSearchIndex,
+            "openSearchIndex JSON_ARRAY\n"
+            "\tjson format - [indexId]\n"
+            "\t\tindexId [STRING] - ID of the Index to open\n"
+            "\treturns the indexHandle every document call below takes"
+        },
+        {search_closeSearchIndex,
+            "closeSearchIndex JSON_ARRAY\n"
+            "\tjson format - [indexHandle]\n"
+            "\t\tindexHandle [NUMBER] - handle from search.openSearchIndex"
+        },
+        {search_beginTransaction,
+            "beginTransaction JSON_ARRAY\n"
+            "\tjson format - [indexHandle]\n"
+            "\t\tindexHandle [NUMBER] - handle of the Index to begin the transaction on"
+        },
+        {search_commit,
+            "commit JSON_ARRAY\n"
+            "\tjson format - [indexHandle]\n"
+            "\t\tindexHandle [NUMBER] - handle of the Index to commit the transaction on"
+        },
+        {search_rollback,
+            "rollback JSON_ARRAY\n"
+            "\tjson format - [indexHandle]\n"
+            "\t\tindexHandle [NUMBER] - handle of the Index to roll back the transaction on"
+        },
+        {search_addDocument,
+            "addDocument JSON_ARRAY\n"
+            "\tjson format - [indexHandle, name, content]\n"
+            "\t\tindexHandle [NUMBER] - handle from search.openSearchIndex\n"
+            "\t\tname [STRING] - name of the document\n"
+            "\t\tcontent [STRING] - content of the document\n"
+            "\twrites the one Store file backing the Index, so the Index's item.update policy decides who may call it"
+        },
+        {search_updateDocument,
+            "updateDocument JSON_ARRAY\n"
+            "\tjson format - [indexHandle, document:{documentId, name, content}]\n"
+            "\t\tindexHandle [NUMBER] - handle from search.openSearchIndex\n"
+            "\t\tdocument [OBJECT] - the document to write\n"
+            "\t\t\tdocumentId [NUMBER] - ID of the document to update\n"
+            "\t\t\tname [STRING] - name of the document\n"
+            "\t\t\tcontent [STRING] - content of the document\n"
+            "\tgoverned by item.update, which covers the whole database and not the one document"
+        },
+        {search_deleteDocument,
+            "deleteDocument JSON_ARRAY\n"
+            "\tjson format - [indexHandle, documentId]\n"
+            "\t\tindexHandle [NUMBER] - handle from search.openSearchIndex\n"
+            "\t\tdocumentId [NUMBER] - ID of the document to delete\n"
+            "\tneeds item.update and item.delete: the transaction writes through a journal file of its own"
+        },
+        {search_getDocument,
+            "getDocument JSON_ARRAY\n"
+            "\tjson format - [indexHandle, documentId]\n"
+            "\t\tindexHandle [NUMBER] - handle from search.openSearchIndex\n"
+            "\t\tdocumentId [NUMBER] - ID of the document to get"
+        },
+        {search_listDocuments,
+            "listDocuments JSON_ARRAY\n"
+            "\tjson format - [indexHandle, pagingQuery:{skip, limit, sortOrder, lastId?, sortBy?}]\n"
+            "\t\tindexHandle [NUMBER] - handle from search.openSearchIndex\n"
+            "\t\tpagingQuery [OBJECT] - list query parameters\n"
+            "\t\t\tlastId [STRING] - (optional) ID of the document the page starts after, exclusive\n"
+            "\t\t\tsortBy [STRING] - (optional) \"documentId\", the only order available here\n"
+            "\tqueryAsJson is not supported and is ignored"
+        },
+        {search_searchDocuments,
+            "searchDocuments JSON_ARRAY\n"
+            "\tjson format - [indexHandle, searchQuery, pagingQuery:{skip, limit, sortOrder, lastId?, sortBy?}, withTotal?]\n"
+            "\t\tindexHandle [NUMBER] - handle from search.openSearchIndex\n"
+            "\t\tsearchQuery [STRING] - the search query (fts5 syntax)\n"
+            "\t\tpagingQuery [OBJECT] - list query parameters\n"
+            "\t\t\tsortBy [STRING] - (optional) \"documentId\" or \"relevance\"; a relevance order cannot be paged with lastId\n"
+            "\t\twithTotal [BOOL] - (optional, default true) false skips counting all matches and leaves totalAvailable at -1\n"
+            "\tqueryAsJson is not supported and is ignored"
+        },
+        {search_optimizeSearchIndex,
+            "optimizeSearchIndex JSON_ARRAY\n"
+            "\tjson format - [indexHandle]\n"
+            "\t\tindexHandle [NUMBER] - handle from search.openSearchIndex\n"
+            "\treads and rewrites the whole Index in small transactions; call it where the Index is already cached"
         }
     };
 
@@ -1967,6 +2233,27 @@ private:
         {group_finishFileDecryption, "Finishes opening a file and reports where it came from."},
         {group_beginFileEncryptionAnonymously, "Begins sealing a file for a Group anonymously."},
         {group_seekInEncryptedFile, "Moves the read cursor within an encrypted file."},
+        {lock_lock, "Attempts to acquire a lock on a resource at the requested level."},
+        {lock_unlock, "Releases or downgrades a lock held on a resource."},
+        {lock_checkReservedLock, "Checks whether any connection holds a RESERVED or higher lock on a resource."},
+        {search_createSearchIndex, "Creates a new Search Index in given Context."},
+        {search_updateSearchIndex, "Updates an existing Search Index."},
+        {search_rotateSearchIndexKeys, "Re-encrypts the Search Index keys for its current members and grantee groups."},
+        {search_deleteSearchIndex, "Deletes a Search Index by given Index ID."},
+        {search_getSearchIndex, "Gets a Search Index by given Index ID."},
+        {search_listSearchIndexes, "Gets a list of Search Indexes in given Context."},
+        {search_openSearchIndex, "Opens a Search Index for use and returns a handle."},
+        {search_closeSearchIndex, "Closes the Search Index associated with the given handle."},
+        {search_beginTransaction, "Begins a SQLite transaction on the Search Index."},
+        {search_commit, "Commits the active transaction on the Search Index."},
+        {search_rollback, "Rolls back the active transaction on the Search Index."},
+        {search_addDocument, "Adds a new document to the Search Index."},
+        {search_updateDocument, "Updates an existing document in the Search Index."},
+        {search_deleteDocument, "Deletes a document by given document ID from the Search Index."},
+        {search_getDocument, "Gets a document by given document ID from the Search Index."},
+        {search_listDocuments, "Gets a list of documents from a Search Index."},
+        {search_searchDocuments, "Searches for documents in the Search Index."},
+        {search_optimizeSearchIndex, "Merges the Index's internal segments into one, so later searches read fewer pages."},
     };
 
     const std::unordered_map<func_enum, std::string> functions_endpoint_action_description = {
@@ -2121,6 +2408,27 @@ private:
         {group_finishFileDecryption, "Finishing file decryption"},
         {group_beginFileEncryptionAnonymously, "Opening anonymous file encryption"},
         {group_seekInEncryptedFile, "Seeking in encrypted file"},
+        {lock_lock, "Locking resource"},
+        {lock_unlock, "Unlocking resource"},
+        {lock_checkReservedLock, "Checking reserved lock"},
+        {search_createSearchIndex, "Creating search index"},
+        {search_updateSearchIndex, "Updating search index"},
+        {search_rotateSearchIndexKeys, "Rotating search index keys"},
+        {search_deleteSearchIndex, "Deleting search index"},
+        {search_getSearchIndex, "Getting search index"},
+        {search_listSearchIndexes, "Getting search indexes"},
+        {search_openSearchIndex, "Opening search index"},
+        {search_closeSearchIndex, "Closing search index"},
+        {search_beginTransaction, "Beginning transaction"},
+        {search_commit, "Committing transaction"},
+        {search_rollback, "Rolling back transaction"},
+        {search_addDocument, "Adding document"},
+        {search_updateDocument, "Updating document"},
+        {search_deleteDocument, "Deleting document"},
+        {search_getDocument, "Getting document"},
+        {search_listDocuments, "Getting documents"},
+        {search_searchDocuments, "Searching documents"},
+        {search_optimizeSearchIndex, "Optimizing search index"},
     };
 };
 
