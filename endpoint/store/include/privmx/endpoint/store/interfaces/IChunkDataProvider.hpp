@@ -32,6 +32,8 @@ public:
     virtual void cacheChunk(uint32_t chunkNumber, const std::string& encryptedData) = 0;
 
     virtual std::string getCurrentChecksumsFromBridge() = 0;
+    // Returns the file's checksum list, from the cache when its HMAC matches topHash, otherwise from the bridge.
+    virtual std::string getChecksums(const std::string& topHashKey, const std::string& topHash) = 0;
 };
 
 } // namespace store

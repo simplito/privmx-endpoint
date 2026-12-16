@@ -4,6 +4,8 @@
 #include <thread>
 #include <vector>
 
+#include <privmx/crypto/Crypto.hpp>
+#include <privmx/endpoint/store/ChunkDataProvider.hpp>
 #include <privmx/endpoint/store/cache/GlobalCache.hpp>
 
 using namespace privmx::endpoint;
@@ -15,7 +17,46 @@ core::Buffer chunkOf(size_t size, char fill) {
     return core::Buffer::from(std::string(size, fill));
 }
 
+// Serves `checksums` as the bridge's checksum list and counts the requests.
+class FakeBridgeChunkDataProvider : public ChunkDataProvider {
+public:
+    FakeBridgeChunkDataProvider(std::shared_ptr<CacheInterface> cache)
+        : ChunkDataProvider(nullptr, nullptr, 1024, 1024, "file1", 0, 1, std::move(cache)) {}
+    std::string getCurrentChecksumsFromBridge() override {
+        ++requests;
+        return checksums;
+    }
+    std::string checksums;
+    int requests = 0;
+};
+
 } // namespace
+
+// Reopening an unchanged file reuses the cached checksum list; once the file changes (new top hash in its metadata)
+// the cached list no longer matches and is fetched again.
+TEST(ChunkCacheTest, checksum_list_is_fetched_only_when_top_hash_changes) {
+    auto cache = GlobalCache::createMemoryCache(64 * 1024);
+    const std::string key(32, 'k');
+    const std::string v1 = std::string(32, 'a') + std::string(32, 'b');
+    const std::string v2 = std::string(32, 'a') + std::string(32, 'c');
+    const auto topHash1 = privmx::crypto::Crypto::hmacSha256(key, v1);
+    const auto topHash2 = privmx::crypto::Crypto::hmacSha256(key, v2);
+
+    FakeBridgeChunkDataProvider firstOpen(cache);
+    firstOpen.checksums = v1;
+    EXPECT_EQ(firstOpen.getChecksums(key, topHash1), v1);
+    EXPECT_EQ(firstOpen.requests, 1);
+
+    FakeBridgeChunkDataProvider secondOpen(cache);
+    secondOpen.checksums = v1;
+    EXPECT_EQ(secondOpen.getChecksums(key, topHash1), v1);
+    EXPECT_EQ(secondOpen.requests, 0);
+
+    FakeBridgeChunkDataProvider afterChange(cache);
+    afterChange.checksums = v2;
+    EXPECT_EQ(afterChange.getChecksums(key, topHash2), v2);
+    EXPECT_EQ(afterChange.requests, 1);
+}
 
 TEST(ChunkCacheTest, memory_cache_keeps_within_its_limit) {
     auto cache = GlobalCache::createMemoryCache(3 * 1024);

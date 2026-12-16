@@ -52,6 +52,7 @@ public:
     ) override;
     virtual void cacheChunk(uint32_t chunkNumber, const std::string& encryptedData) override;
     virtual std::string getCurrentChecksumsFromBridge() override;
+    virtual std::string getChecksums(const std::string& topHashKey, const std::string& topHash) override;
 
 private:
     static int64_t getSegmentSize(int64_t encryptedChunkSize, int64_t serverChunkSize);

@@ -300,7 +300,7 @@ void FileHandler::sync(
 ) {
     // Same version and top hash: the checksums held are current.
     if (newParms.version != _version || newParms.hmac != _hashList->getTopHash()) {
-        _hashList->sync(newParms.key, newParms.hmac, _chunkDataProvider->getCurrentChecksumsFromBridge());
+        _hashList->sync(newParms.key, newParms.hmac, _chunkDataProvider->getChecksums(newParms.key, newParms.hmac));
     }
     _chunkDataProvider->sync(_version, _encryptedFileSize);
     _chunkReader->sync(newParms);
