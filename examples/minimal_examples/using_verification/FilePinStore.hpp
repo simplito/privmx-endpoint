@@ -25,8 +25,7 @@
 // POSIX only, and a network share breaks both the lock and the rename.
 class FilePinStore : public privmx::endpoint::core::PinStoreInterface {
 public:
-    explicit FilePinStore(const std::string& directory)
-        : _slots(directory + "/slots"), _locks(directory + "/locks") {
+    explicit FilePinStore(const std::string& directory) : _slots(directory + "/slots"), _locks(directory + "/locks") {
         std::filesystem::create_directories(_slots);
         std::filesystem::create_directories(_locks);
     }

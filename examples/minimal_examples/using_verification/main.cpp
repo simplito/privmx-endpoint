@@ -53,8 +53,8 @@ int main() {
     } else {
         std::cout << "Group " << read.groupId << " read, " << read.users.size() << " members" << std::endl;
     }
-    std::cout << (firstRun ? "First contact: every key was taken on first use and pinned"
-                           : "The pins of an earlier run were loaded: no key was taken on trust")
+    std::cout << (firstRun ? "First contact: every key was taken on first use and pinned" :
+                             "The pins of an earlier run were loaded: no key was taken on trust")
               << std::endl;
 
     // ----- 2. a key that changed -----
