@@ -1,0 +1,12 @@
+[requires]
+privmx-endpoint/2.9.0
+
+[options]
+privmx-endpoint/*:with_webrtc=True
+
+[generators]
+CMakeDeps
+CMakeToolchain
+
+[layout]
+cmake_layout

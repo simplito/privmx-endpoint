@@ -1,5 +1,5 @@
 [requires]
-privmx-endpoint/2.2.2
+privmx-endpoint/2.9.0
 ncurses/6.5
 
 [generators]
