@@ -7,9 +7,8 @@
 // Accepts every key without asking anything, which is what the library's default verifier does too - the
 // only difference is that this one keeps quiet. The default writes a warning to std::cerr, and a stray
 // write to the terminal scrambles the ncurses screen this example draws on.
-// It verifies nothing, so it is not what an application should ship. With a service to ask, implement
-// UserVerifierInterface against it; without one, Connection::useKeyContinuity gives a real verifier that
-// needs no service.
+// It verifies nothing, so it is not what an application should ship: see examples/minimal_examples/using_verification
+// for the two real answers, and for the store that keeps one across restarts.
 class SilentUserVerifier : public privmx::endpoint::core::UserVerifierInterface {
 public:
     std::vector<bool> verify(const std::vector<privmx::endpoint::core::VerificationRequest>& request) override {
