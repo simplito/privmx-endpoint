@@ -28,6 +28,8 @@ public:
     static std::string chunk(const std::string& fileId, uint32_t chunkNumber) {
         return "chunk;" + fileId + ";" + std::to_string(chunkNumber);
     }
+
+    static std::string checksums(const std::string& fileId) { return "checksums;" + fileId; }
 };
 
 } // namespace store

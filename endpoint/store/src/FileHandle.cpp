@@ -81,7 +81,8 @@ FileReadHandle::FileReadHandle(
         decryptionParams.sizeOnServer, decryptionParams.version, std::move(cache)
     );
     _hashList = std::make_shared<HmacList>(
-        decryptionParams.key, decryptionParams.hmac, _chunkDataProvider->getCurrentChecksumsFromBridge()
+        decryptionParams.key, decryptionParams.hmac,
+        _chunkDataProvider->getChecksums(decryptionParams.key, decryptionParams.hmac)
     );
     _chunkReader = std::make_shared<ChunkReader>(_chunkDataProvider, _chunkEncryptor, _hashList, decryptionParams);
     _fileReader = std::make_shared<FileReader>(_chunkReader, decryptionParams);
@@ -99,7 +100,8 @@ void FileReadHandle::sync(const store::FileDecryptionParams& newDecryptionParams
     }
     _chunkEncryptor->sync(newDecryptionParams.key, newDecryptionParams.chunkSize);
     _hashList->sync(
-        newDecryptionParams.key, newDecryptionParams.hmac, _chunkDataProvider->getCurrentChecksumsFromBridge()
+        newDecryptionParams.key, newDecryptionParams.hmac,
+        _chunkDataProvider->getChecksums(newDecryptionParams.key, newDecryptionParams.hmac)
     );
     _chunkDataProvider->sync(newDecryptionParams.version, newDecryptionParams.sizeOnServer);
     _chunkReader->sync(newDecryptionParams);
@@ -209,7 +211,9 @@ FileReadWriteHandle::FileReadWriteHandle(
     );
     std::shared_ptr<IHashList> hashList = std::make_shared<HmacList>(
         encryptionParams.fileDecryptionParams.key, encryptionParams.fileDecryptionParams.hmac,
-        chunkDataProvider->getCurrentChecksumsFromBridge()
+        chunkDataProvider->getChecksums(
+            encryptionParams.fileDecryptionParams.key, encryptionParams.fileDecryptionParams.hmac
+        )
     );
     std::shared_ptr<IChunkReader> chunkReader = std::make_shared<ChunkReader>(
         chunkDataProvider, chunkEncryptor, hashList, encryptionParams.fileDecryptionParams

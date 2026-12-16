@@ -211,8 +211,8 @@ Document FullTextSearch::getDocument(const int64_t documentId) {
     return result;
 }
 
-core::PagingList<Document> FullTextSearch::listDocuments(const core::PagingQuery& pagingQuery) {
-    return selectPage(std::nullopt, pagingQuery);
+core::PagingList<Document> FullTextSearch::listDocuments(const core::PagingQuery& pagingQuery, const bool withTotal) {
+    return selectPage(std::nullopt, pagingQuery, withTotal);
 }
 
 void FullTextSearch::updateDocument(const Document& document) {
@@ -438,8 +438,10 @@ int64_t FullTextSearch::countMatching(
     const core::PagingQuery& pagingQuery,
     int64_t cursorRow
 ) {
-    std::string sql = std::string("SELECT count(*) FROM pmx.documents") +
-        (matchQuery.has_value() ? " WHERE documents MATCH ?" : "") +
+    // Without MATCH, FTS5 counts by scanning its content table (nearly the whole Index); documents_docsize has one
+    // small row per document.
+    std::string sql = std::string("SELECT count(*) FROM ") +
+        (matchQuery.has_value() ? "pmx.documents WHERE documents MATCH ?" : "pmx.documents_docsize") +
         cursorClause(pagingQuery, matchQuery.has_value()) +
         ";";
 

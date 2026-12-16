@@ -2051,11 +2051,12 @@ private:
         },
         {search_listDocuments,
             "listDocuments JSON_ARRAY\n"
-            "\tjson format - [indexHandle, pagingQuery:{skip, limit, sortOrder, lastId?, sortBy?}]\n"
+            "\tjson format - [indexHandle, pagingQuery:{skip, limit, sortOrder, lastId?, sortBy?}, withTotal?]\n"
             "\t\tindexHandle [NUMBER] - handle from search.openSearchIndex\n"
             "\t\tpagingQuery [OBJECT] - list query parameters\n"
             "\t\t\tlastId [STRING] - (optional) ID of the document the page starts after, exclusive\n"
             "\t\t\tsortBy [STRING] - (optional) \"documentId\", the only order available here\n"
+            "\t\twithTotal [BOOL] - (optional, default false) also count totalAvailable, otherwise it is -1\n"
             "\tqueryAsJson is not supported and is ignored"
         },
         {search_searchDocuments,

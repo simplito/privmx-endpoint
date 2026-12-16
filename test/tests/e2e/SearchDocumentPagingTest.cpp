@@ -106,7 +106,7 @@ protected:
     }
 
     core::PagingList<search::Document> list(const core::PagingQuery& pagingQuery) {
-        return searchApi->listDocuments(handle, pagingQuery);
+        return searchApi->listDocuments(handle, pagingQuery, true);
     }
 
     core::PagingList<search::Document> find(const core::PagingQuery& pagingQuery) {

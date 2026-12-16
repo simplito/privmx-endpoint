@@ -125,7 +125,7 @@ TEST_F(SearchCrashTest, DISABLED_checker) {
         total += found;
     }
     EXPECT_EQ(searchApi->searchDocuments(handle, "everydoc", onePage()).totalAvailable, total);
-    EXPECT_EQ(searchApi->listDocuments(handle, onePage()).totalAvailable, total);
+    EXPECT_EQ(searchApi->listDocuments(handle, onePage(), true).totalAvailable, total);
     std::cout << "CHECK last begun " << lastBegun << ", last committed " << lastCommitted << ", documents " << total
               << std::endl;
     searchApi->closeSearchIndex(handle);

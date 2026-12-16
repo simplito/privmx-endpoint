@@ -154,7 +154,7 @@ TEST_F(SearchConcurrencyTest, DISABLED_concurrentWritersAndReadersKeepTheIndexWh
              {user1.searchApi.get(), writerA}, {user2.searchApi.get(), searcher}
          }) {
         EXPECT_EQ(api->searchDocuments(handle, "everydoc", onePage()).totalAvailable, expected);
-        EXPECT_EQ(api->listDocuments(handle, onePage()).totalAvailable, expected);
+        EXPECT_EQ(api->listDocuments(handle, onePage(), true).totalAvailable, expected);
         for (int i = 0; i < singles; i++) {
             EXPECT_EQ(api->searchDocuments(handle, "alpha" + std::to_string(i), onePage()).totalAvailable, 1);
             EXPECT_EQ(api->searchDocuments(handle, "beta" + std::to_string(i), onePage()).totalAvailable, 1);

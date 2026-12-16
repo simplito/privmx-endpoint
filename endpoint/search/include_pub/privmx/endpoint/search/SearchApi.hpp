@@ -292,9 +292,15 @@ public:
      * many of the documents behind the cursor, and `totalAvailable` counts what is left after the cursor
      * rather than the whole Index. A `lastId` that is not a document ID raises `InvalidParamsException`, the
      * same as any other malformed paging field; one naming a document that is gone is not an error
+     * @param withTotal true also counts the documents (behind the cursor, if any) into `totalAvailable`, which reads a
+     * page per few hundred documents across the whole Index; false, the default, skips it and `totalAvailable` is -1
      * @return struct containing a list of documents
      */
-    core::PagingList<Document> listDocuments(const int64_t indexHandle, const core::PagingQuery& pagingQuery);
+    core::PagingList<Document> listDocuments(
+        const int64_t indexHandle,
+        const core::PagingQuery& pagingQuery,
+        const bool withTotal = false
+    );
 
     /**
      * Searches for documents in the Index.

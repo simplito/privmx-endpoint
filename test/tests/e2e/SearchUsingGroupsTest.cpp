@@ -311,7 +311,7 @@ protected:
         }
         probe.opened = true;
         auto readError = tryCall([&] {
-            probe.listed = client.searchApi->listDocuments(handle, paging()).totalAvailable;
+            probe.listed = client.searchApi->listDocuments(handle, paging(), true).totalAvailable;
             probe.matched = client.searchApi->searchDocuments(handle, SHARED_TERM, paging()).totalAvailable;
         });
         if (readError.has_value()) {

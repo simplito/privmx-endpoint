@@ -185,6 +185,43 @@ TEST_F(SearchOptimizationTest, searchWithoutTotalSkipsTheCount) {
     client.searchApi->closeSearchIndex(handle);
 }
 
+// listDocuments counts only when asked (withTotal), from documents_docsize rather than the FTS5 content table
+TEST_F(SearchOptimizationTest, listDocumentsTotalFollowsAddsDeletesUpdatesAndTransactions) {
+    for (auto mode : {search::IndexMode::WITH_CONTENT, search::IndexMode::WITHOUT_CONTENT}) {
+        SCOPED_TRACE(mode == search::IndexMode::WITH_CONTENT ? "WITH_CONTENT" : "WITHOUT_CONTENT");
+        int64_t handle = client.searchApi->openSearchIndex(createIndex(mode));
+        auto total = [&] { return client.searchApi->listDocuments(handle, page(1), true).totalAvailable; };
+        EXPECT_EQ(total(), 0);
+        std::vector<int64_t> ids;
+        for (int i = 0; i < 5; i++) {
+            ids.push_back(client.searchApi->addDocument(handle, "doc", "text " + std::to_string(i)));
+        }
+        EXPECT_EQ(total(), 5);
+        client.searchApi->deleteDocument(handle, ids[0]);
+        client.searchApi->updateDocument(
+            handle, search::Document{.documentId = ids[1], .name = "doc", .content = "new"}
+        );
+        EXPECT_EQ(total(), 4);
+
+        client.searchApi->beginTransaction(handle);
+        client.searchApi->addDocument(handle, "doc", "uncommitted");
+        EXPECT_EQ(total(), 5);
+        client.searchApi->rollback(handle);
+        EXPECT_EQ(total(), 4);
+
+        auto behindCursor = client.searchApi->listDocuments(
+            handle,
+            core::PagingQuery{.skip = 0, .limit = 1, .sortOrder = "desc", .lastId = std::to_string(ids[3])},
+            true
+        );
+        EXPECT_EQ(behindCursor.totalAvailable, 2);
+        auto uncounted = client.searchApi->listDocuments(handle, page(10));
+        EXPECT_EQ(uncounted.totalAvailable, -1);
+        EXPECT_EQ(uncounted.readItems.size(), 4u);
+        client.searchApi->closeSearchIndex(handle);
+    }
+}
+
 TEST_F(SearchOptimizationTest, optimizeKeepsEveryDocument) {
     std::string indexId = createIndex(search::IndexMode::WITHOUT_CONTENT);
     int64_t handle = client.searchApi->openSearchIndex(indexId);
@@ -244,7 +281,7 @@ TEST_F(SearchOptimizationTest, twoClientsSeeEachOthersWrites) {
         client.searchApi->updateDocument(mine, search::Document{.documentId = theirDoc, .name = "t", .content = "moved"});
         EXPECT_EQ(other.searchApi->searchDocuments(theirs, theirTerm, page(5)).totalAvailable, 0);
     }
-    EXPECT_EQ(other.searchApi->listDocuments(theirs, page(100)).totalAvailable, 10);
+    EXPECT_EQ(other.searchApi->listDocuments(theirs, page(100), true).totalAvailable, 10);
     other.searchApi->closeSearchIndex(theirs);
     client.searchApi->closeSearchIndex(mine);
 }

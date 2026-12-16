@@ -14,6 +14,7 @@ limitations under the License.
 #include "privmx/endpoint/store/StoreException.hpp"
 #include "privmx/endpoint/store/cache/CacheKey.hpp"
 #include <Pson/BinaryString.hpp>
+#include <privmx/crypto/Crypto.hpp>
 
 using namespace privmx::endpoint::store;
 
@@ -91,6 +92,22 @@ std::string ChunkDataProvider::getCurrentChecksumsFromBridge() {
     fileDataModel.range = server::BufferReadRange{.type = "checksum"}.toJSON();
     fileDataModel.thumb = false;
     return _server->storeFileRead(fileDataModel).data;
+}
+
+// The cached list is used only if it hashes to the top hash from the file's signed metadata, so a list cached before
+// another client changed the file is never served: its HMAC no longer matches and the list is fetched again.
+std::string ChunkDataProvider::getChecksums(const std::string& topHashKey, const std::string& topHash) {
+    auto cacheKey = CacheKey::checksums(_fileId);
+    auto cached = _cache->get(cacheKey);
+    if (cached.has_value()) {
+        auto hashes = cached->stdString();
+        if (privmx::crypto::Crypto::hmacSha256(topHashKey, hashes) == topHash) {
+            return hashes;
+        }
+    }
+    auto hashes = getCurrentChecksumsFromBridge();
+    _cache->put(cacheKey, core::Buffer::from(hashes));
+    return hashes;
 }
 
 void ChunkDataProvider::update(

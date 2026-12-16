@@ -173,7 +173,7 @@ protected:
         int64_t count = -1;
         auto error = tryCall([&] {
             count = client.searchApi
-                        ->listDocuments(handle, core::PagingQuery{.skip = 0, .limit = 100, .sortOrder = "asc"})
+                        ->listDocuments(handle, core::PagingQuery{.skip = 0, .limit = 100, .sortOrder = "asc"}, true)
                         .totalAvailable;
         });
         if (error.has_value()) {
