@@ -1950,7 +1950,18 @@ SequenceHandle GroupApiImpl::openSequence(
     const std::optional<core::Buffer>& resumeFrom
 ) {
     const DecryptedEnvelope opened = decrypt(groupId, location, header, options, EnvelopeContent::Sequence);
-    return openSequenceOver(header, opened.data, opened.author.pubKey, resumeFrom);
+    const SequenceHandle handle = openSequenceOver(header, opened.data, opened.author.pubKey, resumeFrom);
+    // The reader learns from it whether the author is still a member: a removed one keeps the sequence key.
+    sequenceOf(handle, true)->author = opened.author;
+    return handle;
+}
+
+EnvelopeAuthor GroupApiImpl::getSequenceAuthor(SequenceHandle handle) {
+    const auto sequence = sequenceOf(handle, true);
+    if (!sequence->author.has_value()) {
+        throw core::InvalidParamsException("field:sequence was not opened with openSequence");
+    }
+    return sequence->author.value();
 }
 
 SequenceHandle GroupApiImpl::openSequenceOver(

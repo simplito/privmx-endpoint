@@ -102,6 +102,7 @@ public:
         // 82 was CutHistory (removed): reserved, never reused.
         SetSpaceRoles = 83,
         UpdateSpaceRules = 84,
+        GetSequenceAuthor = 85,
     };
 
     GroupApiVarInterface(core::Connection connection, const core::VarSerializer& serializer)
@@ -160,6 +161,7 @@ public:
     Poco::Dynamic::Var finishSequence(const Poco::Dynamic::Var& args);
     Poco::Dynamic::Var openSequence(const Poco::Dynamic::Var& args);
     Poco::Dynamic::Var readSequenceItem(const Poco::Dynamic::Var& args);
+    Poco::Dynamic::Var getSequenceAuthor(const Poco::Dynamic::Var& args);
     Poco::Dynamic::Var verifySequenceMark(const Poco::Dynamic::Var& args);
     Poco::Dynamic::Var closeSequence(const Poco::Dynamic::Var& args);
     Poco::Dynamic::Var peekSequenceItem(const Poco::Dynamic::Var& args);

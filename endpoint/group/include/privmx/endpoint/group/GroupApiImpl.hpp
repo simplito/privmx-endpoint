@@ -252,6 +252,7 @@ public:
         const std::optional<core::Buffer>& resumeFrom
     );
     SequenceItem readSequenceItem(SequenceHandle sequence, const core::Buffer& item);
+    EnvelopeAuthor getSequenceAuthor(SequenceHandle sequence);
     SequenceMarkInfo verifySequenceMark(SequenceHandle sequence, const core::Buffer& mark);
     void closeSequence(SequenceHandle sequence);
     static SequenceItemHeader peekSequenceItem(const core::Buffer& itemOrMark);
@@ -464,6 +465,7 @@ private:
         // Read side.
         std::string authorPubKey{};
         std::optional<SpaceOrigin> spaceOrigin{}; // a sequence read from a Space
+        std::optional<EnvelopeAuthor> author{};   // a sequence read from a Group
         bool gap = false;          // an item since the last mark never arrived: the transcript cannot be checked
         std::uint64_t inOrder = 0; // the position after the last item read with no gap before it
         std::uint64_t attested = 0;

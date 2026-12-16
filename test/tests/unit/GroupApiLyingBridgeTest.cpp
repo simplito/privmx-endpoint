@@ -5637,6 +5637,22 @@ TEST_F(GroupSequences, SECURITY_TheHeaderIsCheckedLikeAMessage) {
     EXPECT_THROW(bob.openSequence(groupId, ops, message, ANY, std::nullopt), InvalidEnvelopeFormatException);
 }
 
+TEST_F(GroupSequences, SECURITY_AReaderSeesThatASequencesAuthorWasRemoved) {
+    // A removed member keeps the sequence key and may go on appending: the reader has to be able to tell.
+    const SequenceHandle w = client("carol").beginSequence(groupId, ops, 0);
+    const core::Buffer carolsHeader = client("carol").getSequenceHeader(w);
+    const SequenceHandle before = client("bob").openSequence(groupId, ops, carolsHeader, by("carol"), std::nullopt);
+    EXPECT_FALSE(client("bob").getSequenceAuthor(before).role.empty());
+    client("alice").removeGroupMembers(groupId, {"carol"});
+    client("bob").getGroup(groupId); // past bob's cached roster, which still has carol
+    const SequenceHandle after = client("bob").openSequence(groupId, ops, carolsHeader, by("carol"), std::nullopt);
+    const EnvelopeAuthor author = client("bob").getSequenceAuthor(after);
+    EXPECT_EQ(author.userId, "carol");
+    EXPECT_EQ(author.role, "");
+    // A writer's handle has no author to report.
+    EXPECT_THROW(client("alice").getSequenceAuthor(writer), core::InvalidParamsException);
+}
+
 TEST_F(GroupSequences, SECURITY_ARepeatedEarlierOrMovedItemIsRefused) {
     GroupApiImpl& bob = client("bob");
     const core::Buffer e0 = append("e0"), e1 = append("e1"), e2 = append("e2");

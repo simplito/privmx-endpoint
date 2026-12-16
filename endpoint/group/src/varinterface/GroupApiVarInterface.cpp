@@ -63,6 +63,7 @@ std::map<GroupApiVarInterface::METHOD, Poco::Dynamic::Var (GroupApiVarInterface:
         {FinishSequence, &GroupApiVarInterface::finishSequence},
         {OpenSequence, &GroupApiVarInterface::openSequence},
         {ReadSequenceItem, &GroupApiVarInterface::readSequenceItem},
+        {GetSequenceAuthor, &GroupApiVarInterface::getSequenceAuthor},
         {VerifySequenceMark, &GroupApiVarInterface::verifySequenceMark},
         {CloseSequence, &GroupApiVarInterface::closeSequence},
         {PeekSequenceItem, &GroupApiVarInterface::peekSequenceItem},
@@ -730,6 +731,12 @@ Poco::Dynamic::Var GroupApiVarInterface::openSequenceInSpace(const Poco::Dynamic
         std::optional<core::Buffer>(_deserializer.deserialize<core::Buffer>(argsArr->get(4), "resumeFrom")) :
         std::optional<core::Buffer>();
     return _serializer.serialize(_groupApi.openSequenceInSpace(spaceId, location, header, options, resumeFrom));
+}
+
+Poco::Dynamic::Var GroupApiVarInterface::getSequenceAuthor(const Poco::Dynamic::Var& args) {
+    auto argsArr = core::VarInterfaceUtil::validateAndExtractArray(args, 1);
+    auto sequence = _deserializer.deserialize<int64_t>(argsArr->get(0), "sequence");
+    return _serializer.serialize(_groupApi.getSequenceAuthor(sequence));
 }
 
 Poco::Dynamic::Var GroupApiVarInterface::getSpaceSequenceOrigin(const Poco::Dynamic::Var& args) {

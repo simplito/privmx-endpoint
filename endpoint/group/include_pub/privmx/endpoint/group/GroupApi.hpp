@@ -667,7 +667,8 @@ public:
     core::Buffer finishSequence(const SequenceHandle sequence);
 
     /**
-     * Opens a sequence for reading; checks the header as decrypt() checks an envelope.
+     * Opens a sequence for reading; checks the header as decrypt() checks an envelope. Its author, read with
+     * getSequenceAuthor, may no longer be a member (an empty role), as with decrypt().
      * @param resumeFrom a checkpoint of this sequence to start after, for a reader that joins late or
      * continues another day. Without it, reading starts at item 0.
      */
@@ -684,6 +685,8 @@ public:
      * after that count may then arrive (and be returned) again, so a reader de-duplicates by `SequenceItem::index`.
      */
     SequenceItem readSequenceItem(const SequenceHandle sequence, const core::Buffer& item);
+    /** Who wrote the sequence opened with openSequence. An empty role: they are no longer a member. */
+    EnvelopeAuthor getSequenceAuthor(const SequenceHandle sequence);
     /**
      * Checks a checkpoint or a close against the items read. Throws `EnvelopeSequenceOrderException` if any
      * item was missing or forged; reading may go on, and the next mark attests what follows this one only
