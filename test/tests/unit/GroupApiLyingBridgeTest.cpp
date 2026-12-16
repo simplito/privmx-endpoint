@@ -5357,6 +5357,27 @@ protected:
     }
 };
 
+TEST_F(GroupFiles, SECURITY_ARemovedMembersFileAndBatchItemOpenWithNoRole) {
+    const std::string groupId = createGroup({"alice", "bob", "carol"});
+    const Written file = write(client("carol"), groupId, scan, {"carol's scan"});
+    const Envelope note = client("carol").encrypt(groupId, otherScan, core::Buffer::from("note"), {});
+    client("alice").removeGroupMembers(groupId, {"carol"});
+
+    GroupApiImpl& bob = client("bob");
+    const FileHandle h = bob.beginFileDecryption(groupId, scan, file.envelope, by("carol"));
+    EXPECT_EQ(read(bob, h, file.all(), 4096), "carol's scan");
+    const DecryptedFileInfo info = bob.finishFileDecryption(h);
+    ASSERT_TRUE(info.author.has_value());
+    EXPECT_EQ(info.author->userId, "carol");
+    EXPECT_EQ(info.author->role, "");
+
+    const auto results = bob.decryptMany(groupId, {{.envelope = note, .location = otherScan, .options = by("carol")}});
+    ASSERT_EQ(results.size(), 1u);
+    EXPECT_FALSE(results[0].error.has_value());
+    EXPECT_EQ(results[0].envelope.data.stdString(), "note");
+    EXPECT_EQ(results[0].envelope.author.role, "");
+}
+
 TEST_F(GroupFiles, AFileOfUnknownSizeRoundTripsAndNamesItsAuthor) {
     const std::string groupId = createGroup({"alice", "bob"});
     const std::string big(GroupEnvelopeEncryptor::CHUNK_SIZE + 77, 'b'); // one call, two chunks
