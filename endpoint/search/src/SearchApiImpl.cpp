@@ -225,10 +225,11 @@ Document SearchApiImpl::getDocument(const int64_t indexHandle, const int64_t doc
 
 core::PagingList<Document> SearchApiImpl::listDocuments(
     const int64_t indexHandle,
-    const core::PagingQuery& pagingQuery
+    const core::PagingQuery& pagingQuery,
+    const bool withTotal
 ) {
     auto fts = _fts.get(indexHandle);
-    return fts->listDocuments(pagingQuery);
+    return fts->listDocuments(pagingQuery, withTotal);
 }
 
 core::PagingList<Document> SearchApiImpl::searchDocuments(

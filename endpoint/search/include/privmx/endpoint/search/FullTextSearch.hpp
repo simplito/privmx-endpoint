@@ -35,7 +35,7 @@ public:
     FullTextSearch(std::shared_ptr<sqlite3> db, const IndexMode mode, const IndexDetail detail = IndexDetail::FULL);
     int64_t addDocument(const std::string& name, const std::string& content);
     Document getDocument(const int64_t documentId);
-    core::PagingList<Document> listDocuments(const core::PagingQuery& pagingQuery);
+    core::PagingList<Document> listDocuments(const core::PagingQuery& pagingQuery, const bool withTotal = false);
     void updateDocument(const Document& document);
     void deleteDocument(const int64_t documentId);
     core::PagingList<Document> search(
@@ -60,7 +60,6 @@ private:
         const core::PagingQuery& pagingQuery,
         const bool withTotal = true
     );
-    int64_t countFromAverages();
     // `cursorRow` is the paging query's `lastId` already parsed, and is read only when it carries one.
     int64_t countMatching(
         const std::optional<std::string>& matchQuery,

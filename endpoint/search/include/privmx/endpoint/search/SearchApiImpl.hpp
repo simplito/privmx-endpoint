@@ -123,7 +123,11 @@ public:
 
     Document getDocument(const int64_t indexHandle, const int64_t documentId);
 
-    core::PagingList<Document> listDocuments(const int64_t indexHandle, const core::PagingQuery& pagingQuery);
+    core::PagingList<Document> listDocuments(
+        const int64_t indexHandle,
+        const core::PagingQuery& pagingQuery,
+        const bool withTotal = false
+    );
 
     core::PagingList<Document> searchDocuments(
         const int64_t indexHandle,

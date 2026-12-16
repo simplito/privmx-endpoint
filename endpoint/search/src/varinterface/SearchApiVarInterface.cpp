@@ -167,10 +167,12 @@ Poco::Dynamic::Var SearchApiVarInterface::getDocument(const Poco::Dynamic::Var& 
 }
 
 Poco::Dynamic::Var SearchApiVarInterface::listDocuments(const Poco::Dynamic::Var& args) {
-    auto argsArr = core::VarInterfaceUtil::validateAndExtractArray(args, 2);
+    // `withTotal`, the 3rd argument, is optional.
+    auto argsArr = core::VarInterfaceUtil::validateAndExtractArray(args, 2, 3);
     auto indexHandle = _deserializer.deserialize<int64_t>(argsArr->get(0), "indexHandle");
     auto pagingQuery = _deserializer.deserialize<core::PagingQuery>(argsArr->get(1), "pagingQuery");
-    auto result = _searchApi.listDocuments(indexHandle, pagingQuery);
+    auto withTotal = argsArr->size() > 2 ? _deserializer.deserialize<bool>(argsArr->get(2), "withTotal") : false;
+    auto result = _searchApi.listDocuments(indexHandle, pagingQuery, withTotal);
     return _serializer.serialize(result);
 }
 

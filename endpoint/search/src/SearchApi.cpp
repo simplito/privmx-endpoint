@@ -172,10 +172,14 @@ Document SearchApi::getDocument(const int64_t indexHandle, const int64_t documen
     return impl->getDocument(indexHandle, documentId);
 }
 
-core::PagingList<Document> SearchApi::listDocuments(const int64_t indexHandle, const core::PagingQuery& pagingQuery) {
+core::PagingList<Document> SearchApi::listDocuments(
+    const int64_t indexHandle,
+    const core::PagingQuery& pagingQuery,
+    const bool withTotal
+) {
     auto impl = getImpl();
     Validator::validateListDocumentsPagingQuery(pagingQuery);
-    return impl->listDocuments(indexHandle, pagingQuery);
+    return impl->listDocuments(indexHandle, pagingQuery, withTotal);
 }
 
 core::PagingList<Document> SearchApi::searchDocuments(
