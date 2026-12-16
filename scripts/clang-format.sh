@@ -38,6 +38,7 @@ DIRS=(
     endpoint/search
     endpoint/lock
     endpoint/group
+    examples/minimal_examples
 )
 
 FILES=$(find "${DIRS[@]}" \( -name "*.cpp" -o -name "*.hpp" \))
