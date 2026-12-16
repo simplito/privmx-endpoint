@@ -1364,10 +1364,10 @@ DecryptedEnvelope GroupApiImpl::decrypt(
     }
     const RosterView roster = rosterOf(groupId);
     requireVerifiedWriter(roster.contextId, opened, options);
+    // A removed member's writing stays readable, signed by them and marked as theirs: `role` is empty. Refusing it
+    // would make a removal delete their history. What they seal later with a key they kept is old-epoch only
+    // (`currentEpochOnly`).
     const std::string role = roster.roleOf(opened.authorUserId);
-    if (role.empty()) {
-        throw EnvelopeAuthorNotMemberException(opened.authorUserId);
-    }
     return DecryptedEnvelope{
         .data = opened.data,
         .author = EnvelopeAuthor{.userId = opened.authorUserId, .pubKey = opened.authorPubKey, .role = role},
@@ -1396,8 +1396,7 @@ std::vector<DecryptResult> GroupApiImpl::decryptMany(
                 if (e.getCode() == EnvelopeWrongKindException::FULL_CODE) {
                     result.details.envelopeKind = kindOf(routing);
                 } else if (e.getCode() == EnvelopeWrongAuthorException::FULL_CODE ||
-                           e.getCode() == EnvelopeUnverifiedAuthorException::FULL_CODE ||
-                           e.getCode() == EnvelopeAuthorNotMemberException::FULL_CODE) {
+                           e.getCode() == EnvelopeUnverifiedAuthorException::FULL_CODE) {
                     result.details.userId = routing.authorUserId;
                     result.details.pubKey = routing.authorPubKey;
                 }
@@ -1951,7 +1950,22 @@ SequenceHandle GroupApiImpl::openSequence(
     const std::optional<core::Buffer>& resumeFrom
 ) {
     const DecryptedEnvelope opened = decrypt(groupId, location, header, options, EnvelopeContent::Sequence);
-    return openSequenceOver(header, opened.data, opened.author.pubKey, resumeFrom);
+    const SequenceHandle handle = openSequenceOver(header, opened.data, opened.author.pubKey, resumeFrom);
+    // The reader learns from it whether the author is still a member: a removed one keeps the sequence key.
+    // Set before the handle is handed out, so never written concurrently; verifySequenceMark refreshes the role.
+    const auto sequence = sequenceOf(handle, true);
+    sequence->author = opened.author;
+    sequence->groupId = groupId;
+    return handle;
+}
+
+EnvelopeAuthor GroupApiImpl::getSequenceAuthor(SequenceHandle handle) {
+    const auto sequence = sequenceOf(handle, true);
+    std::lock_guard lock(sequence->mutex);
+    if (!sequence->author.has_value()) {
+        throw core::InvalidParamsException("field:sequence was not opened with openSequence");
+    }
+    return sequence->author.value();
 }
 
 SequenceHandle GroupApiImpl::openSequenceOver(
@@ -2028,6 +2042,11 @@ SequenceItem GroupApiImpl::readSequenceItem(SequenceHandle handle, const core::B
 SequenceMarkInfo GroupApiImpl::verifySequenceMark(SequenceHandle handle, const core::Buffer& markBytes) {
     const auto sequence = sequenceOf(handle, true);
     std::lock_guard lock(sequence->mutex);
+    // Each mark confirms the author's role again: removed since, it is empty (the cached roster, as decrypt reads).
+    // Read under the lock, so two marks verified at once cannot store their roles in the wrong order.
+    const std::optional<std::string> role = sequence->author.has_value() ?
+        std::optional(rosterOf(sequence->groupId).roleOf(sequence->author->userId)) :
+        std::nullopt;
     const auto wire = GroupEnvelopeEncryptor::parseSequenceWire(markBytes);
     if (!wire.isMark) {
         throw core::InvalidParamsException("field:mark is an item; give it to readSequenceItem");
@@ -2036,6 +2055,9 @@ SequenceMarkInfo GroupApiImpl::verifySequenceMark(SequenceHandle handle, const c
         throw InvalidEnvelopeFormatException("mark of another sequence");
     }
     const auto mark = _envelopeEncryptor.openSequenceMark(wire, sequence->key, sequence->authorPubKey);
+    if (role.has_value()) {
+        sequence->author->role = role.value(); // a genuine mark of the author's: the role as of now
+    }
     // After a gap the position is only what an unsigned item claimed. The author's mark is signed: it puts the
     // reader back, but never behind an item that was read in order, or that item could be replayed.
     if (mark.count < sequence->attested || mark.count < (sequence->gap ? sequence->inOrder : sequence->next)) {

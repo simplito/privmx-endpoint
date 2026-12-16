@@ -419,6 +419,11 @@ SequenceHandle GroupApi::openSequence(
     return impl->openSequence(groupId, location, header, options, resumeFrom);
 }
 
+EnvelopeAuthor GroupApi::getSequenceAuthor(const SequenceHandle sequence) {
+    auto impl = getImpl();
+    return impl->getSequenceAuthor(sequence);
+}
+
 SequenceItem GroupApi::readSequenceItem(const SequenceHandle sequence, const core::Buffer& item) {
     auto impl = getImpl();
     return impl->readSequenceItem(sequence, item);

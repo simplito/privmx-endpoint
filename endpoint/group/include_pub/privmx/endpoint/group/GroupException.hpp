@@ -105,7 +105,8 @@ DECLARE_ENDPOINT_EXCEPTION(EndpointGroupException, EnvelopeNotARecipientExceptio
 DECLARE_ENDPOINT_EXCEPTION(EndpointGroupException, EnvelopeWrongGroupException, "Envelope was written for another group", 0x0018)
 DECLARE_ENDPOINT_EXCEPTION(EndpointGroupException, EnvelopeWrongAuthorException, "Envelope was written by someone other than the expected author", 0x0019)
 DECLARE_ENDPOINT_EXCEPTION(EndpointGroupException, EnvelopeUnverifiedAuthorException, "The UserVerifier does not accept the key the envelope was signed with for its author", 0x001A)
-DECLARE_ENDPOINT_EXCEPTION(EndpointGroupException, EnvelopeAuthorNotMemberException, "The envelope's author is not a member of the group", 0x001B)
+// 0x001B was EnvelopeAuthorNotMemberException (a removed member's envelope is returned, with an empty role):
+// reserved, never reused.
 DECLARE_ENDPOINT_EXCEPTION(EndpointGroupException, EnvelopeStaleEpochException, "Envelope is not from the group's current epoch", 0x001C)
 DECLARE_ENDPOINT_EXCEPTION(EndpointGroupException, EnvelopeAuthorNotStatedException, "A read must name the expected author or say that any author is accepted", 0x001D)
 DECLARE_ENDPOINT_EXCEPTION(EndpointGroupException, EnvelopeSequenceOrderException, "Sequence item or mark is out of order, repeated, or does not match what was read", 0x001E)

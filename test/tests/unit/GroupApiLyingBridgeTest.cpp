@@ -4914,15 +4914,25 @@ TEST_F(GroupApiLyingBridge, SECURITY_TheEpochInTheHeaderIsTheEpochOfTheKey) {
     EXPECT_THROW(client("bob").decrypt(groupId, NOWHERE, mislabelled, ANY), InvalidEnvelopeFormatException);
 }
 
-TEST_F(GroupApiLyingBridge, SECURITY_ARemovedMembersWritingIsNotShownAsAMembers) {
+TEST_F(GroupApiLyingBridge, SECURITY_ARemovedMembersWritingIsShownAsAFormerMembers) {
     quiet = true;
     const std::string groupId = createGroup({"alice", "bob", "carol"});
     const Envelope before = client("carol").encrypt(groupId, message("m1"), core::Buffer::from("before"), {});
     const Envelope fromAlice = client("alice").encrypt(groupId, message("m2"), core::Buffer::from("old"), {});
     client("alice").removeGroupMembers(groupId, {"carol"});
 
-    // Carol kept epoch 1's key; what she sealed with it still opens, but she is no member to attribute it to.
-    EXPECT_THROW(client("bob").decrypt(groupId, message("m1"), before, ANY), EnvelopeAuthorNotMemberException);
+    // Removing carol does not delete what she wrote: it opens, signed by her, with no role in the group now.
+    const DecryptedEnvelope fromCarol = client("bob").decrypt(groupId, message("m1"), before, ANY);
+    EXPECT_EQ(fromCarol.data.stdString(), "before");
+    EXPECT_EQ(fromCarol.author.userId, "carol");
+    EXPECT_EQ(fromCarol.author.role, "");
+    // She kept epoch 1's key, so anything she seals now is epoch 1: refused as new content.
+    EXPECT_THROW(
+        client("bob").decrypt(
+            groupId, message("m1"), before, DecryptOptions{.expectedAuthor = "carol", .currentEpochOnly = true}
+        ),
+        EnvelopeStaleEpochException
+    );
 
     // Alice is still a member: her epoch 1 envelope is history, readable unless the caller wants current only.
     EXPECT_EQ(client("bob").decrypt(groupId, message("m2"), fromAlice, ANY).keyVersion, 1);
@@ -5243,10 +5253,10 @@ TEST_F(GroupApiLyingBridge, SECURITY_TheRosterAnAuthorIsCheckedAgainstIsNeverOld
     quiet = true;
     const std::string groupId = createGroup({"alice", "bob", "carol"});
     const Envelope fromCarol = client("carol").encrypt(groupId, message("m1"), core::Buffer::from("x"), {});
-    EXPECT_NO_THROW(client("bob").decrypt(groupId, message("m1"), fromCarol, ANY)); // bob's roster: with carol
+    EXPECT_FALSE(client("bob").decrypt(groupId, message("m1"), fromCarol, ANY).author.role.empty()); // with carol
     client("alice").removeGroupMembers(groupId, {"carol"});
     client("bob").getGroup(groupId); // the read that refills bob's key cache
-    EXPECT_THROW(client("bob").decrypt(groupId, message("m1"), fromCarol, ANY), EnvelopeAuthorNotMemberException);
+    EXPECT_EQ(client("bob").decrypt(groupId, message("m1"), fromCarol, ANY).author.role, "");
 }
 
 TEST(GroupApiPaths, AGroupIdFollowsFromItsContextAndItsSeed) {
@@ -5346,6 +5356,27 @@ protected:
         return plain;
     }
 };
+
+TEST_F(GroupFiles, SECURITY_ARemovedMembersFileAndBatchItemOpenWithNoRole) {
+    const std::string groupId = createGroup({"alice", "bob", "carol"});
+    const Written file = write(client("carol"), groupId, scan, {"carol's scan"});
+    const Envelope note = client("carol").encrypt(groupId, otherScan, core::Buffer::from("note"), {});
+    client("alice").removeGroupMembers(groupId, {"carol"});
+
+    GroupApiImpl& bob = client("bob");
+    const FileHandle h = bob.beginFileDecryption(groupId, scan, file.envelope, by("carol"));
+    EXPECT_EQ(read(bob, h, file.all(), 4096), "carol's scan");
+    const DecryptedFileInfo info = bob.finishFileDecryption(h);
+    ASSERT_TRUE(info.author.has_value());
+    EXPECT_EQ(info.author->userId, "carol");
+    EXPECT_EQ(info.author->role, "");
+
+    const auto results = bob.decryptMany(groupId, {{.envelope = note, .location = otherScan, .options = by("carol")}});
+    ASSERT_EQ(results.size(), 1u);
+    EXPECT_FALSE(results[0].error.has_value());
+    EXPECT_EQ(results[0].envelope.data.stdString(), "note");
+    EXPECT_EQ(results[0].envelope.author.role, "");
+}
 
 TEST_F(GroupFiles, AFileOfUnknownSizeRoundTripsAndNamesItsAuthor) {
     const std::string groupId = createGroup({"alice", "bob"});
@@ -5625,6 +5656,35 @@ TEST_F(GroupSequences, SECURITY_TheHeaderIsCheckedLikeAMessage) {
     EXPECT_THROW(bob.decrypt(groupId, ops, header, ANY), InvalidEnvelopeFormatException);
     const Envelope message = client("alice").encrypt(groupId, ops, core::Buffer::from(std::string(32, 'k')), {});
     EXPECT_THROW(bob.openSequence(groupId, ops, message, ANY, std::nullopt), InvalidEnvelopeFormatException);
+}
+
+TEST_F(GroupSequences, SECURITY_AReaderSeesThatASequencesAuthorWasRemoved) {
+    // A removed member keeps the sequence key and may go on appending: each checkpoint confirms their role again.
+    GroupApiImpl& bob = client("bob");
+    const SequenceHandle w = client("carol").beginSequence(groupId, ops, 0);
+    const core::Buffer carolsHeader = client("carol").getSequenceHeader(w);
+    const SequenceHandle r = bob.openSequence(groupId, ops, carolsHeader, by("carol"), std::nullopt);
+    EXPECT_FALSE(bob.getSequenceAuthor(r).role.empty());
+
+    const SequenceAppendResult a = client("carol").appendToSequence(w, core::Buffer::from(std::string("a")));
+    bob.readSequenceItem(r, a.item);
+    EXPECT_FALSE(bob.verifySequenceMark(r, client("carol").checkpointSequence(w)).closed);
+    EXPECT_FALSE(bob.getSequenceAuthor(r).role.empty()); // still a member at that mark
+
+    client("alice").removeGroupMembers(groupId, {"carol"});
+    bob.getGroup(groupId); // past bob's cached roster, which still has carol
+    EXPECT_FALSE(bob.getSequenceAuthor(r).role.empty()) << "unchanged until the next mark";
+    const SequenceAppendResult b = client("carol").appendToSequence(w, core::Buffer::from(std::string("after")));
+    EXPECT_EQ(bob.readSequenceItem(r, b.item).data.stdString(), "after");
+    bob.verifySequenceMark(r, client("carol").checkpointSequence(w));
+    const EnvelopeAuthor author = bob.getSequenceAuthor(r);
+    EXPECT_EQ(author.userId, "carol");
+    EXPECT_EQ(author.role, "");
+
+    // A header opened after the removal: no role from the start.
+    EXPECT_EQ(bob.getSequenceAuthor(bob.openSequence(groupId, ops, carolsHeader, by("carol"), std::nullopt)).role, "");
+    // A writer's handle has no author to report.
+    EXPECT_THROW(client("alice").getSequenceAuthor(writer), core::InvalidParamsException);
 }
 
 TEST_F(GroupSequences, SECURITY_ARepeatedEarlierOrMovedItemIsRefused) {

@@ -417,8 +417,10 @@ public:
      * Checked before anything is returned: the envelope names `groupId` (EnvelopeWrongGroupException), it
      * was written for `location` (EnvelopeWrongLocationException), the epoch its header claims is the epoch
      * of the key that opened it, its author is the expected one (EnvelopeWrongAuthorException), the
-     * UserVerifier accepts the signing key for that author (EnvelopeUnverifiedAuthorException), and the author
-     * is a member of the Group now (EnvelopeAuthorNotMemberException).
+     * UserVerifier accepts the signing key for that author (EnvelopeUnverifiedAuthorException).
+     *
+     * An author removed since is still returned, with an empty `author.role`: removing a member does not delete
+     * what they wrote. Show it as a former member's.
      *
      * A removed member keeps the keys of the epochs they were in. For content that arrived as new, set
      * `options.currentEpochOnly` (EnvelopeStaleEpochException), and have the application's server refuse
@@ -665,7 +667,8 @@ public:
     core::Buffer finishSequence(const SequenceHandle sequence);
 
     /**
-     * Opens a sequence for reading; checks the header as decrypt() checks an envelope.
+     * Opens a sequence for reading; checks the header as decrypt() checks an envelope. Its author, read with
+     * getSequenceAuthor, may no longer be a member (an empty role), as with decrypt().
      * @param resumeFrom a checkpoint of this sequence to start after, for a reader that joins late or
      * continues another day. Without it, reading starts at item 0.
      */
@@ -682,6 +685,11 @@ public:
      * after that count may then arrive (and be returned) again, so a reader de-duplicates by `SequenceItem::index`.
      */
     SequenceItem readSequenceItem(const SequenceHandle sequence, const core::Buffer& item);
+    /**
+     * Who wrote the sequence opened with openSequence. The role is read at openSequence and again at each mark
+     * verifySequenceMark accepts as the author's; an empty role: they are no longer a member.
+     */
+    EnvelopeAuthor getSequenceAuthor(const SequenceHandle sequence);
     /**
      * Checks a checkpoint or a close against the items read. Throws `EnvelopeSequenceOrderException` if any
      * item was missing or forged; reading may go on, and the next mark attests what follows this one only
