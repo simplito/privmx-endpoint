@@ -4914,15 +4914,25 @@ TEST_F(GroupApiLyingBridge, SECURITY_TheEpochInTheHeaderIsTheEpochOfTheKey) {
     EXPECT_THROW(client("bob").decrypt(groupId, NOWHERE, mislabelled, ANY), InvalidEnvelopeFormatException);
 }
 
-TEST_F(GroupApiLyingBridge, SECURITY_ARemovedMembersWritingIsNotShownAsAMembers) {
+TEST_F(GroupApiLyingBridge, SECURITY_ARemovedMembersWritingIsShownAsAFormerMembers) {
     quiet = true;
     const std::string groupId = createGroup({"alice", "bob", "carol"});
     const Envelope before = client("carol").encrypt(groupId, message("m1"), core::Buffer::from("before"), {});
     const Envelope fromAlice = client("alice").encrypt(groupId, message("m2"), core::Buffer::from("old"), {});
     client("alice").removeGroupMembers(groupId, {"carol"});
 
-    // Carol kept epoch 1's key; what she sealed with it still opens, but she is no member to attribute it to.
-    EXPECT_THROW(client("bob").decrypt(groupId, message("m1"), before, ANY), EnvelopeAuthorNotMemberException);
+    // Removing carol does not delete what she wrote: it opens, signed by her, with no role in the group now.
+    const DecryptedEnvelope fromCarol = client("bob").decrypt(groupId, message("m1"), before, ANY);
+    EXPECT_EQ(fromCarol.data.stdString(), "before");
+    EXPECT_EQ(fromCarol.author.userId, "carol");
+    EXPECT_EQ(fromCarol.author.role, "");
+    // She kept epoch 1's key, so anything she seals now is epoch 1: refused as new content.
+    EXPECT_THROW(
+        client("bob").decrypt(
+            groupId, message("m1"), before, DecryptOptions{.expectedAuthor = "carol", .currentEpochOnly = true}
+        ),
+        EnvelopeStaleEpochException
+    );
 
     // Alice is still a member: her epoch 1 envelope is history, readable unless the caller wants current only.
     EXPECT_EQ(client("bob").decrypt(groupId, message("m2"), fromAlice, ANY).keyVersion, 1);
@@ -5243,10 +5253,10 @@ TEST_F(GroupApiLyingBridge, SECURITY_TheRosterAnAuthorIsCheckedAgainstIsNeverOld
     quiet = true;
     const std::string groupId = createGroup({"alice", "bob", "carol"});
     const Envelope fromCarol = client("carol").encrypt(groupId, message("m1"), core::Buffer::from("x"), {});
-    EXPECT_NO_THROW(client("bob").decrypt(groupId, message("m1"), fromCarol, ANY)); // bob's roster: with carol
+    EXPECT_FALSE(client("bob").decrypt(groupId, message("m1"), fromCarol, ANY).author.role.empty()); // with carol
     client("alice").removeGroupMembers(groupId, {"carol"});
     client("bob").getGroup(groupId); // the read that refills bob's key cache
-    EXPECT_THROW(client("bob").decrypt(groupId, message("m1"), fromCarol, ANY), EnvelopeAuthorNotMemberException);
+    EXPECT_EQ(client("bob").decrypt(groupId, message("m1"), fromCarol, ANY).author.role, "");
 }
 
 TEST(GroupApiPaths, AGroupIdFollowsFromItsContextAndItsSeed) {

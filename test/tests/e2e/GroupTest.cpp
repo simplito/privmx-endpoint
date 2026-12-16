@@ -698,7 +698,7 @@ TEST_F(GroupTest, envelope_survives_a_key_rotation) {
     );
 }
 
-TEST_F(GroupTest, envelope_of_a_removed_member_is_not_attributed_to_a_member) {
+TEST_F(GroupTest, envelope_of_a_removed_member_stays_readable_as_a_former_members) {
     std::string groupId = createGroupOf({user(1), user(2)});
     disconnect();
     connectAs(2);
@@ -707,10 +707,10 @@ TEST_F(GroupTest, envelope_of_a_removed_member_is_not_attributed_to_a_member) {
     connectAs(1);
     ASSERT_NO_THROW({ groupApi->removeGroupMembers(groupId, {reader->getString("Login.user_2_id")}); });
 
-    EXPECT_THROW(
-        { groupApi->decrypt(groupId, messagePath("m1"), fromUser2, anyAuthor()); },
-        group::EnvelopeAuthorNotMemberException
-    );
+    group::DecryptedEnvelope opened = groupApi->decrypt(groupId, messagePath("m1"), fromUser2, anyAuthor());
+    EXPECT_EQ(opened.data.stdString(), "before I left");
+    EXPECT_EQ(opened.author.userId, reader->getString("Login.user_2_id"));
+    EXPECT_EQ(opened.author.role, "");
 }
 
 TEST_F(GroupTest, envelope_from_a_non_member) {

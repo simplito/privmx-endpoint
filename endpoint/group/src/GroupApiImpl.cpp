@@ -1364,10 +1364,10 @@ DecryptedEnvelope GroupApiImpl::decrypt(
     }
     const RosterView roster = rosterOf(groupId);
     requireVerifiedWriter(roster.contextId, opened, options);
+    // A removed member's writing stays readable, signed by them and marked as theirs: `role` is empty. Refusing it
+    // would make a removal delete their history. What they seal later with a key they kept is old-epoch only
+    // (`currentEpochOnly`).
     const std::string role = roster.roleOf(opened.authorUserId);
-    if (role.empty()) {
-        throw EnvelopeAuthorNotMemberException(opened.authorUserId);
-    }
     return DecryptedEnvelope{
         .data = opened.data,
         .author = EnvelopeAuthor{.userId = opened.authorUserId, .pubKey = opened.authorPubKey, .role = role},
@@ -1396,8 +1396,7 @@ std::vector<DecryptResult> GroupApiImpl::decryptMany(
                 if (e.getCode() == EnvelopeWrongKindException::FULL_CODE) {
                     result.details.envelopeKind = kindOf(routing);
                 } else if (e.getCode() == EnvelopeWrongAuthorException::FULL_CODE ||
-                           e.getCode() == EnvelopeUnverifiedAuthorException::FULL_CODE ||
-                           e.getCode() == EnvelopeAuthorNotMemberException::FULL_CODE) {
+                           e.getCode() == EnvelopeUnverifiedAuthorException::FULL_CODE) {
                     result.details.userId = routing.authorUserId;
                     result.details.pubKey = routing.authorPubKey;
                 }

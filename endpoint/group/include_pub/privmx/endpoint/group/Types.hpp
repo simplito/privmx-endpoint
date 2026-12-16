@@ -360,8 +360,8 @@ struct EnvelopeAuthor {
     /** Base58-DER. The key the envelope was signed with; the UserVerifier accepted it for `userId`. */
     std::string pubKey;
     /**
-     * "user" or "manager": the author's role in the Group **now**. The Group's past rosters are not kept, so
-     * this is not the role they had when they wrote.
+     * "user" or "manager": the author's role in the Group **now**; empty when the author is no longer a member.
+     * The Group's past rosters are not kept, so this is not the role they had when they wrote.
      */
     std::string role;
 };
@@ -540,7 +540,7 @@ struct EnvelopeHeader {
 /**
  * What is known about a decrypted file. Which fields are set follows from the call that opened it, exactly
  * as with envelopes - an opening call reads one kind of file and refuses the others:
- *   beginFileDecryption              `author` (a member, with a role)
+ *   beginFileDecryption              `author` (a member's; the role is empty once they are removed)
  *   beginFileDecryptionFromOutsider  `sender`
  *   beginAnonymousFileDecryption     neither: nobody signed it
  *   beginSharedFileDecryption        `sender`, and the three fields about its origin

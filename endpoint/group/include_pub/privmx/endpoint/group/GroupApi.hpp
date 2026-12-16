@@ -417,8 +417,10 @@ public:
      * Checked before anything is returned: the envelope names `groupId` (EnvelopeWrongGroupException), it
      * was written for `location` (EnvelopeWrongLocationException), the epoch its header claims is the epoch
      * of the key that opened it, its author is the expected one (EnvelopeWrongAuthorException), the
-     * UserVerifier accepts the signing key for that author (EnvelopeUnverifiedAuthorException), and the author
-     * is a member of the Group now (EnvelopeAuthorNotMemberException).
+     * UserVerifier accepts the signing key for that author (EnvelopeUnverifiedAuthorException).
+     *
+     * An author removed since is still returned, with an empty `author.role`: removing a member does not delete
+     * what they wrote. Show it as a former member's.
      *
      * A removed member keeps the keys of the epochs they were in. For content that arrived as new, set
      * `options.currentEpochOnly` (EnvelopeStaleEpochException), and have the application's server refuse
