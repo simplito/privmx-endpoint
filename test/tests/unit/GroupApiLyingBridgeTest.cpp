@@ -5638,17 +5638,30 @@ TEST_F(GroupSequences, SECURITY_TheHeaderIsCheckedLikeAMessage) {
 }
 
 TEST_F(GroupSequences, SECURITY_AReaderSeesThatASequencesAuthorWasRemoved) {
-    // A removed member keeps the sequence key and may go on appending: the reader has to be able to tell.
+    // A removed member keeps the sequence key and may go on appending: each checkpoint confirms their role again.
+    GroupApiImpl& bob = client("bob");
     const SequenceHandle w = client("carol").beginSequence(groupId, ops, 0);
     const core::Buffer carolsHeader = client("carol").getSequenceHeader(w);
-    const SequenceHandle before = client("bob").openSequence(groupId, ops, carolsHeader, by("carol"), std::nullopt);
-    EXPECT_FALSE(client("bob").getSequenceAuthor(before).role.empty());
+    const SequenceHandle r = bob.openSequence(groupId, ops, carolsHeader, by("carol"), std::nullopt);
+    EXPECT_FALSE(bob.getSequenceAuthor(r).role.empty());
+
+    const SequenceAppendResult a = client("carol").appendToSequence(w, core::Buffer::from(std::string("a")));
+    bob.readSequenceItem(r, a.item);
+    EXPECT_FALSE(bob.verifySequenceMark(r, client("carol").checkpointSequence(w)).closed);
+    EXPECT_FALSE(bob.getSequenceAuthor(r).role.empty()); // still a member at that mark
+
     client("alice").removeGroupMembers(groupId, {"carol"});
-    client("bob").getGroup(groupId); // past bob's cached roster, which still has carol
-    const SequenceHandle after = client("bob").openSequence(groupId, ops, carolsHeader, by("carol"), std::nullopt);
-    const EnvelopeAuthor author = client("bob").getSequenceAuthor(after);
+    bob.getGroup(groupId); // past bob's cached roster, which still has carol
+    EXPECT_FALSE(bob.getSequenceAuthor(r).role.empty()) << "unchanged until the next mark";
+    const SequenceAppendResult b = client("carol").appendToSequence(w, core::Buffer::from(std::string("after")));
+    EXPECT_EQ(bob.readSequenceItem(r, b.item).data.stdString(), "after");
+    bob.verifySequenceMark(r, client("carol").checkpointSequence(w));
+    const EnvelopeAuthor author = bob.getSequenceAuthor(r);
     EXPECT_EQ(author.userId, "carol");
     EXPECT_EQ(author.role, "");
+
+    // A header opened after the removal: no role from the start.
+    EXPECT_EQ(bob.getSequenceAuthor(bob.openSequence(groupId, ops, carolsHeader, by("carol"), std::nullopt)).role, "");
     // A writer's handle has no author to report.
     EXPECT_THROW(client("alice").getSequenceAuthor(writer), core::InvalidParamsException);
 }

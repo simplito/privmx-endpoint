@@ -465,7 +465,8 @@ private:
         // Read side.
         std::string authorPubKey{};
         std::optional<SpaceOrigin> spaceOrigin{}; // a sequence read from a Space
-        std::optional<EnvelopeAuthor> author{};   // a sequence read from a Group
+        std::optional<EnvelopeAuthor> author{};   // a sequence read from a Group: its role as of the last mark
+        std::string groupId{};                    // ... and that Group
         bool gap = false;          // an item since the last mark never arrived: the transcript cannot be checked
         std::uint64_t inOrder = 0; // the position after the last item read with no gap before it
         std::uint64_t attested = 0;

@@ -685,7 +685,10 @@ public:
      * after that count may then arrive (and be returned) again, so a reader de-duplicates by `SequenceItem::index`.
      */
     SequenceItem readSequenceItem(const SequenceHandle sequence, const core::Buffer& item);
-    /** Who wrote the sequence opened with openSequence. An empty role: they are no longer a member. */
+    /**
+     * Who wrote the sequence opened with openSequence. The role is read at openSequence and again at each mark
+     * verifySequenceMark accepts as the author's; an empty role: they are no longer a member.
+     */
     EnvelopeAuthor getSequenceAuthor(const SequenceHandle sequence);
     /**
      * Checks a checkpoint or a close against the items read. Throws `EnvelopeSequenceOrderException` if any
