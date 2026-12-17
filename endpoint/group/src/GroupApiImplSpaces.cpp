@@ -61,9 +61,17 @@ core::Buffer fromWire(const Poco::Dynamic::Var& value) {
     return core::Buffer::from(privmx::utils::Base64::toString(value.convert<std::string>()));
 }
 
-void requireRole(const std::string& role) {
-    if (role != "user" && role != "manager") {
-        throw core::InvalidParamsException("a Space recipient's role is \"user\" or \"manager\"");
+// A recipient Group may also inherit: each of its members holds in the Space the role they hold in the Group.
+bool isRole(const std::string& role, bool isGroup) {
+    return role == "user" || role == "manager" || (isGroup && role == "inherit");
+}
+
+void requireRole(const std::string& role, bool isGroup) {
+    if (!isRole(role, isGroup)) {
+        throw core::InvalidParamsException(
+            isGroup ? "a Space recipient Group's role is \"user\", \"manager\" or \"inherit\"" :
+                      "a Space recipient user's role is \"user\" or \"manager\""
+        );
     }
 }
 
@@ -357,9 +365,9 @@ keytree::SpaceLogState GroupApiImpl::verifySpace(group::server::SpaceInfo& space
     // compared: a caller of this never sees a recipient or a creator that nobody signed. Each recipient's role is the
     // Bridge's word (roles are not signed); a signed recipient it gives none is refused.
     const std::map<std::string, std::string> roles = servedRoles(space);
-    const auto roleOf = [&](const std::string& key) {
-        const auto found = roles.find(key);
-        if (found == roles.end() || (found->second != "user" && found->second != "manager")) {
+    const auto roleOf = [&](bool isGroup, const std::string& id) {
+        const auto found = roles.find(recipientKey(isGroup, id));
+        if (found == roles.end() || !isRole(found->second, isGroup)) {
             throw GroupDataIntegrityException("Space " + space.id + ": a recipient the Bridge serves no role for");
         }
         return found->second;
@@ -370,7 +378,7 @@ keytree::SpaceLogState GroupApiImpl::verifySpace(group::server::SpaceInfo& space
     for (const keytree::SpaceLogGroup& group : state->groups) {
         group::server::SpaceGroup entry;
         entry.groupId = group.groupId;
-        entry.role = roleOf(recipientKey(true, group.groupId));
+        entry.role = roleOf(true, group.groupId);
         entry.groupKeyVersion = static_cast<std::int64_t>(group.groupKeyVersion);
         entry.groupPubKey = group.groupPubKey;
         space.groups.push_back(std::move(entry));
@@ -380,7 +388,7 @@ keytree::SpaceLogState GroupApiImpl::verifySpace(group::server::SpaceInfo& space
         group::server::SpaceUser entry;
         entry.userId = user.userId;
         entry.pubKey = user.pubKey;
-        entry.role = roleOf(recipientKey(false, user.userId));
+        entry.role = roleOf(false, user.userId);
         space.users.push_back(std::move(entry));
     }
     return state.value();
@@ -1156,7 +1164,7 @@ std::string GroupApiImpl::createSpace(
         if (recipient.groupId.empty() == !recipient.user.has_value()) {
             throw core::InvalidParamsException("a Space recipient is one group, by its ID, or one user");
         }
-        requireRole(recipient.role);
+        requireRole(recipient.role, !recipient.user.has_value());
         group::server::SpaceRecipient wire;
         wire.role = recipient.role;
         if (recipient.user.has_value()) {
@@ -1354,8 +1362,8 @@ void GroupApiImpl::setSpaceRoles(const std::string& spaceId, const std::vector<S
         if (change.groupId.empty() == change.userId.empty()) {
             throw core::InvalidParamsException("a Space recipient is one group, by its ID, or one user, by its ID");
         }
-        requireRole(change.role);
         const bool isGroup = !change.groupId.empty();
+        requireRole(change.role, isGroup);
         if (!named.insert(recipientKey(isGroup, isGroup ? change.groupId : change.userId)).second) {
             throw core::InvalidParamsException("a recipient is named twice");
         }
@@ -1426,7 +1434,7 @@ void GroupApiImpl::addSpaceRecipients(const std::string& spaceId, const std::vec
         if (recipient.groupId.empty() == !recipient.user.has_value()) {
             throw core::InvalidParamsException("a Space recipient is one group, by its ID, or one user");
         }
-        requireRole(recipient.role);
+        requireRole(recipient.role, !recipient.user.has_value());
         group::server::SpaceRecipient wire;
         wire.role = recipient.role;
         if (recipient.user.has_value()) {

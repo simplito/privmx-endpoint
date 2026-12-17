@@ -621,8 +621,12 @@ struct SpaceRecipient {
     std::string groupId;
     std::optional<core::UserWithPubKey> user;
     /**
-     * "manager" or "user". What each may do is the Space's rules (SpaceRules); everyone may write and read. The
-     * Bridge's state, enforced by it and not signed.
+     * "manager" or "user", and for a Group also "inherit": each member of the Group holds in the Space the role they
+     * hold in the Group. Whoever may change roles in that Group then decides who manages the Space through it, so
+     * adding a Group that inherits, making one inherit and removing one take the Space's `changeRoles` rule. An
+     * inheriting Group does not count as the Space's manager: the Space keeps a recipient whose role is "manager"
+     * itself. What each role may do is the Space's rules (SpaceRules); everyone may write and read. The Bridge's
+     * state, enforced by it and not signed.
      */
     std::string role;
 };
@@ -637,16 +641,17 @@ struct SpaceRecipientRef {
 struct SpaceRoleChange {
     std::string groupId;
     std::string userId;
-    /** "user" or "manager". */
+    /** "user" or "manager", and for a Group also "inherit" (see SpaceRecipient::role). */
     std::string role;
 };
 
 /**
  * Who of a Space's recipients may do what. Each rule is "managers" (a recipient whose role, its own or that of a
- * recipient Group it acts through, is "manager"), "members" (any recipient) or "nobody"; `rotateKey` is never
+ * recipient Group it acts through, is "manager", or who manages a recipient Group that inherits roles), "members"
+ * (any recipient) or "nobody"; `rotateKey` is never
  * "nobody", so a stale key stays replaceable. Adding a Group takes `addGroupRecipients` and adding a user
- * `addUserRecipients` (an addition of both kinds takes both); adding or removing a manager also takes
- * `changeRoles`; deleting the Space is the managers'. Kept and enforced by the Bridge, not verified by the client (see GroupApi).
+ * `addUserRecipients` (an addition of both kinds takes both); adding or removing a manager, or a Group that
+ * inherits roles, also takes `changeRoles`; deleting the Space is the managers'. Kept and enforced by the Bridge, not verified by the client (see GroupApi).
  */
 struct SpaceRules {
     /** Who may add recipient Groups ("nobody": nobody adds a Group). Default "managers". */
@@ -669,7 +674,10 @@ struct SpaceRules {
 
 struct SpaceGroupRecipient {
     std::string groupId;
-    /** The Bridge's word, not signed. Empty in SpaceLogEntry::refreshedGroups: the history has no roles. */
+    /**
+     * "user", "manager" or "inherit" (see SpaceRecipient::role). The Bridge's word, not signed. Empty in
+     * SpaceLogEntry::refreshedGroups: the history has no roles.
+     */
     std::string role;
     /** The Group's epoch the current key is wrapped for. */
     int64_t keyVersion;

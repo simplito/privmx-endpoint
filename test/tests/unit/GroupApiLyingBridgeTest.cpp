@@ -5948,6 +5948,42 @@ TEST_F(GroupApiLyingBridgeSpaces, RolesAndRulesAreTheBridgesStateAndNoStatement)
     EXPECT_EQ(count("alice", "context.spaceSetRoles"), 1u);
 }
 
+TEST_F(GroupApiLyingBridgeSpaces, AGroupInheritsRolesAndAUserDoesNot) {
+    quiet = true;
+    const std::string sales = createGroup({"alice", "carol"});
+    const auto group = [&](const std::string& role) {
+        return SpaceRecipient{.groupId = sales, .user = std::nullopt, .role = role};
+    };
+    const std::string spaceId = client("alice").createSpace(
+        CONTEXT, {person("alice", "manager"), group("inherit")}, core::Buffer::from("pub"), core::Buffer::from("priv"),
+        std::nullopt
+    );
+    const SpaceState read = client("alice").getSpace(spaceId);
+    ASSERT_EQ(read.groups.size(), 1u);
+    EXPECT_EQ(read.groups[0].role, "inherit") << "served as set";
+    client("alice").setSpaceRoles(spaceId, {SpaceRoleChange{.groupId = sales, .userId = {}, .role = "user"}});
+    client("alice").setSpaceRoles(spaceId, {SpaceRoleChange{.groupId = sales, .userId = {}, .role = "inherit"}});
+    EXPECT_EQ(client("alice").getSpace(spaceId).groups[0].role, "inherit");
+    // Only a Group inherits: refused before anything is sent.
+    const std::size_t sets = count("alice", "context.spaceSetRoles");
+    EXPECT_THROW(
+        client("alice").setSpaceRoles(spaceId, {SpaceRoleChange{.groupId = {}, .userId = "alice", .role = "inherit"}}),
+        core::InvalidParamsException
+    );
+    EXPECT_EQ(count("alice", "context.spaceSetRoles"), sets);
+    const std::size_t adds = count("alice", "context.spaceAddRecipients");
+    EXPECT_THROW(
+        client("alice").addSpaceRecipients(spaceId, {person("bob", "inherit")}), core::InvalidParamsException
+    );
+    EXPECT_EQ(count("alice", "context.spaceAddRecipients"), adds);
+    // A role served is the Bridge's word, but only one there is: "inherit" for a user, or no role at all, is refused.
+    bridge.spaces.at(spaceId).info.users[0].role = "inherit";
+    EXPECT_THROW(client("carol").getSpace(spaceId), GroupDataIntegrityException);
+    bridge.spaces.at(spaceId).info.users[0].role = "manager";
+    bridge.spaces.at(spaceId).info.groups[0].role = "owner";
+    EXPECT_THROW(client("carol").getSpace(spaceId), GroupDataIntegrityException);
+}
+
 TEST_F(GroupApiLyingBridgeSpaces, AddingAUserIsTheAddUserRecipientsRule) {
     quiet = true;
     addUsers({"dave", "erin"});

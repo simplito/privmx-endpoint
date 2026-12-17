@@ -755,8 +755,9 @@ public:
 
     /**
      * @param recipients the Groups and users the key is wrapped for; the caller must be among them as a manager,
-     * themselves or through a Group. Every writer must be able to see each recipient Group (visible to the Context,
-     * or the writer a member): see the note above.
+     * themselves or through a Group (one that inherits roles, when the caller manages it), and one recipient's role
+     * must be "manager" itself. Every writer must be able to see each recipient Group (visible to the Context, or the
+     * writer a member): see the note above.
      * @param publicMeta, privateMeta at most 64 KiB of content per plane (the Bridge's limit)
      * @param idSeed when set, the Space's ID is deriveSpaceId(contextId, idSeed) instead of random. The ID of a
      * deleted Space is never taken again: creating under its seed is refused (server::DuplicateResourceIdException).
@@ -794,7 +795,7 @@ public:
      *
      * Allowed by the Space's `addGroupRecipients` rule for Groups and `addUserRecipients` for users (both for an
      * addition of both kinds; "nobody" means nobody may add that kind of recipient), and `changeRoles` too for a
-     * manager. The Bridge enforces the rules; the client does not check them.
+     * manager or a Group that inherits roles. The Bridge enforces the rules; the client does not check them.
      */
     void addSpaceRecipients(const std::string& spaceId, const std::vector<SpaceRecipient>& recipients);
     /**
@@ -804,7 +805,8 @@ public:
      * out of the Space, the call succeeds and does nothing (it returns the current key version): a retry after a
      * lost reply cannot be told from this. An empty list or a mix of present and absent recipients throws
      * InvalidParamsException, and so does a removal that would leave the Space with no manager: the client refuses
-     * it before sending, so the Bridge's SpaceLastManagerException is not what the caller sees.
+     * it before sending, so the Bridge's SpaceLastManagerException is not what the caller sees. Allowed by the
+     * Space's `removeRecipients` rule, and `changeRoles` too for a manager or a Group that inherits roles.
      * @return the new key version (the current one when nothing was removed)
      */
     int64_t removeSpaceRecipients(const std::string& spaceId, const std::vector<SpaceRecipientRef>& recipients);
@@ -818,8 +820,9 @@ public:
     int64_t rotateSpaceKey(const std::string& spaceId);
     /**
      * Changes the roles of recipients already in the Space: a plain request, nothing signed and no new key. Allowed
-     * by the `changeRoles` rule; a Space keeps a manager. Naming recipients for the roles they have already succeeds
-     * and changes nothing, so a retry after a lost reply is safe.
+     * by the `changeRoles` rule; a Space keeps a recipient whose role is "manager" (a Group that inherits does not
+     * count). Naming recipients for the roles they have already succeeds and changes nothing, so a retry after a lost
+     * reply is safe.
      * @param changes each recipient at most once, by `groupId` or `userId`, with its new role
      */
     void setSpaceRoles(const std::string& spaceId, const std::vector<SpaceRoleChange>& changes);
