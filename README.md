@@ -34,6 +34,7 @@ All Conan builds (local and CI) go through `conanfile-dev.py`. It resolves `poco
 
 | Conan option | Default | Adds | Turns on |
 |--------------|---------|------|----------|
+| `shared` | True | — | `BUILD_SHARED_LIBS` (set to False for `.a` archives) |
 | `with_webrtc` | False | `libwebrtc` | `PRIVMX_BUILD_WITH_WEBRTC`, `USE_PREBUILT_WEBRTC` |
 | `with_cli` | False | `readline` | `PRIVMX_BUILD_CLI` |
 | `with_tests` | True | `gtest` | `PRIVMX_ENABLE_TESTS` |
