@@ -22,7 +22,7 @@ class EventTest : public privmx::test::BaseTest {
 protected:
     EventTest() : BaseTest(privmx::test::BaseTestMode::online) {}
     void customSetUp() override {
-        reader = new Poco::Util::IniFileConfiguration(INI_FILE_PATH);
+        reader = privmx::test::openDataset({});
         connection = std::make_shared<core::Connection>(
             core::Connection::connect(
                 reader->getString("Login.user_1_privKey"), 
@@ -45,7 +45,7 @@ protected:
     std::shared_ptr<core::Connection> connection;
     std::shared_ptr<event::EventApi> eventApi;
     core::EventQueue eventQueue = core::EventQueue::getInstance();
-    Poco::Util::IniFileConfiguration::Ptr reader;
+    privmx::test::DatasetPtr reader;
 };
 
 
@@ -130,7 +130,7 @@ TEST_F(EventTest, waitEvent_getEvent_getCustom_event_enabled) {
             EXPECT_EQ(customContextEvent.data.contextId, reader->getString("Context_1.contextId"));
             EXPECT_EQ(customContextEvent.data.userId, reader->getString("Login.user_1_id"));
             EXPECT_EQ(customContextEvent.data.payload.stdString(), "test event");
-            EXPECT_EQ(customContextEvent.data.statusCode, 0);
+            EXPECT_EQ(errCode(customContextEvent.data), 0);
             EXPECT_EQ(customContextEvent.data.schemaVersion, event::CURRENT_EVENT_DATA_SCHEMA_VERSION);
         } else {
             FAIL();
@@ -154,7 +154,7 @@ TEST_F(EventTest, waitEvent_getEvent_getCustom_event_enabled) {
             EXPECT_EQ(customContextEvent.data.contextId, reader->getString("Context_1.contextId"));
             EXPECT_EQ(customContextEvent.data.userId, reader->getString("Login.user_1_id"));
             EXPECT_EQ(customContextEvent.data.payload.stdString(), "test event");
-            EXPECT_EQ(customContextEvent.data.statusCode, 0);
+            EXPECT_EQ(errCode(customContextEvent.data), 0);
             EXPECT_EQ(customContextEvent.data.schemaVersion, event::CURRENT_EVENT_DATA_SCHEMA_VERSION);
         } else {
             FAIL();

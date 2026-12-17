@@ -85,9 +85,9 @@ struct Kvdb {
     core::ContainerPolicy policy;
 
     /**
-     * Retrieval and decryption status code
+     * Set when retrieval or decryption failed, empty otherwise.
      */
-    int64_t statusCode;
+    std::optional<core::Error> error;
 
     /**
      * Version of the Kvdb data structure and how it is encoded/encrypted
@@ -130,6 +130,16 @@ struct ServerKvdbEntryInfo {
      * ID of the user who created the entry
      */
     std::string author;
+
+    /**
+     * Entry's last modification timestamp
+     */
+    int64_t lastModificationDate;
+
+    /**
+     * ID of the user who last modified the entry
+     */
+    std::string lastModifier;
 };
 
 /**
@@ -158,9 +168,9 @@ struct KvdbEntry {
     core::Buffer data;
 
     /**
-     * public key of an author of the entry
+     * public key of the user who last modified the entry
      */
-    std::string authorPubKey;
+    std::string lastModifierPubKey;
 
     /**
      * version number (changes on every on existing item)
@@ -168,9 +178,9 @@ struct KvdbEntry {
     int64_t version;
 
     /**
-     * Retrieval and decryption status code
+     * Set when retrieval or decryption failed, empty otherwise.
      */
-    int64_t statusCode;
+    std::optional<core::Error> error;
 
     /**
      * Version of the Entry data structure and how it is encoded/encrypted

@@ -47,8 +47,6 @@ struct InboxPublicViewData : public core::DecryptedVersionedData {
     std::optional<int64_t> fileCipherType;
 };
 
-// V4
-
 struct InboxPrivateDataV4 {
     core::Buffer privateMeta;
     std::optional<core::Buffer> internalMeta;
@@ -83,8 +81,6 @@ struct InboxDataResultV4 : public core::DecryptedVersionedData {
     InboxPublicDataV4AsResult publicData;
     InboxPrivateDataV4AsResult privateData;
 };
-
-// V5
 
 struct InboxInternalMetaV5 {
     std::string secret;
@@ -129,8 +125,6 @@ struct InboxDataResultV5 : public core::DecryptedVersionedData {
     InboxPublicDataV5AsResult publicData;
     InboxPrivateDataV5AsResult privateData;
 };
-
-// Entry
 
 struct InboxEntryPublicData {
     std::string userPubKey;

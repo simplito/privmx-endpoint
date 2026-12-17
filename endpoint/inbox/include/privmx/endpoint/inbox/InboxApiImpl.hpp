@@ -70,7 +70,6 @@ public:
 
     ~InboxApiImpl();
 
-    // inbox
     std::string createInbox(
         const std::string& contextId,
         const std::vector<core::UserWithPubKey>& users,

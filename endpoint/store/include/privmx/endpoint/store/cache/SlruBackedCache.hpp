@@ -25,21 +25,15 @@ namespace privmx {
 namespace endpoint {
 namespace store {
 
-/**
- * CacheInterface implementation backed by a persistent CacheBackendInterface,
- * with a configurable size cap and SLRU eviction.
- *
- * Both cached values and SLRU metadata are stored in the backend, so eviction
- * order and segment membership survive process restarts. On construction the
- * SLRU state is restored by reading the metadata from the backend.
- *
- * Internal backend key layout (invisible to callers):
- *   "d;"    + user_key →  raw cached value
- *   "slru;" + user_key →  17-byte metadata: [seq: uint64_le][size: uint64_le][segment: uint8]
- *
- * Both prefixes use ';' which never appears in UUIDs, Base58, or Base64,
- * so data keys and metadata keys never collide with each other or with external entries.
- */
+// CacheInterface implementation backed by a persistent CacheBackendInterface, with a configurable size cap and
+// SLRU eviction. Both cached values and SLRU metadata are stored in the backend, so eviction order and segment
+// membership survive process restarts. On construction the SLRU state is restored by reading the metadata from
+// the backend.
+// Internal backend key layout (invisible to callers):
+//   "d;"    + user_key →  raw cached value
+//   "slru;" + user_key →  17-byte metadata: [seq: uint64_le][size: uint64_le][segment: uint8]
+// Both prefixes use ';' which never appears in UUIDs, Base58, or Base64, so data keys and metadata keys never
+// collide with each other or with external entries.
 class SlruBackedCache : public CacheInterface {
 public:
     static constexpr double DEFAULT_PROTECTED_RATIO = 0.8;

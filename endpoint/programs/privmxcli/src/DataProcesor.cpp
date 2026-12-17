@@ -67,7 +67,6 @@ int DataProcesor::processLine(const string &input_line){
     if(_working_command_reading_string || _working_command_braces != 0 || _working_command_square_brackets !=0) return 1;
     ExecuteCommand(ParseCommand(_working_command));
     clean();
-    //execute command
     return 0;
 }
 
@@ -82,7 +81,6 @@ Tokens DataProcesor::ParseCommand(string command) {
         command = "help" + sep + Poco::trim(command.substr(pos, command.size() - pos - 1));
     }
     auto tokensData = Tokenizer::tokenize(command);
-    //if(-i dont execute waitEvent)
     Tokens result;
     result.push_back(std::get<std::string>(tokensData[0]));
     for(std::size_t i = 1; i < tokensData.size(); i++) {
@@ -235,7 +233,6 @@ std::string DataProcesor::evalArg(std::string value) {
         if((var_pose_stop) - (var_pose_start+2) == 0) {
             value.erase(var_pose_start, var_pose_stop-var_pose_start+1);
             continue;
-            //warning
         }
         auto S = value.substr(var_pose_start+2, (var_pose_stop) - (var_pose_start+2));
         value.erase(var_pose_start, var_pose_stop-var_pose_start+1);

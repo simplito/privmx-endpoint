@@ -11,12 +11,16 @@
  * caller class (non-member, public connection, failing user verifier), which is one subject, not ten.
  */
 #include <gtest/gtest.h>
+#include <map>
 #include "BaseTest.hpp"
 #include "FalseUserVerifierInterface.hpp"
+#include "PairBindingUserVerifierInterface.hpp"
 #include <privmx/endpoint/core/Exception.hpp>
 #include <Poco/Util/IniFileConfiguration.h>
 #include <privmx/endpoint/core/EventQueueImpl.hpp>
 #include <privmx/crypto/Crypto.hpp>
+#include <privmx/crypto/ecc/PrivateKey.hpp>
+#include <privmx/endpoint/core/BackendRequester.hpp>
 #include <privmx/utils/Utils.hpp>
 #include <privmx/endpoint/core/VarSerializer.hpp>
 #include <privmx/endpoint/core/Connection.hpp>
@@ -72,7 +76,7 @@ protected:
         threadApi.reset();
     }
     void customSetUp() override {
-        reader = new Poco::Util::IniFileConfiguration(INI_FILE_PATH);
+        reader = privmx::test::openDataset({privmx::test::DatasetChunk::THREADS});
         connectAs(ConnectionType::User1);
     }
     void customTearDown() override { // tmp segfault fix
@@ -129,7 +133,7 @@ protected:
         EXPECT_EQ(thread.version, reader->getInt64(section + ".version"));
         EXPECT_EQ(thread.lastMsgDate, reader->getInt64(section + ".lastMsgDate"));
         EXPECT_EQ(thread.messagesCount, reader->getInt64(section + ".messagesCount"));
-        EXPECT_EQ(thread.statusCode, 0);
+        EXPECT_EQ(errCode(thread), 0);
         EXPECT_EQ(
             thread.publicMeta.stdString(),
             privmx::utils::Hex::toString(reader->getString(section + ".publicMeta_inHex"))
@@ -162,7 +166,7 @@ protected:
             privmx::utils::Hex::toString(reader->getString(section + ".privateMeta_inHex"))
         );
         EXPECT_EQ(message.data.stdString(), privmx::utils::Hex::toString(reader->getString(section + ".data_inHex")));
-        EXPECT_EQ(message.statusCode, 0);
+        EXPECT_EQ(errCode(message), 0);
         EXPECT_EQ(
             privmx::utils::Utils::stringifyVar(_serializer.serialize(message)),
             reader->getString(section + ".JSON_data")
@@ -236,7 +240,7 @@ protected:
 
     std::shared_ptr<core::Connection> connection;
     std::shared_ptr<thread::ThreadApi> threadApi;
-    Poco::Util::IniFileConfiguration::Ptr reader;
+    privmx::test::DatasetPtr reader;
     core::VarSerializer _serializer = core::VarSerializer({});
 };
 
@@ -281,7 +285,7 @@ TEST_F(ThreadTest, createThread) {
     });
     ASSERT_FALSE(createdId.empty());
     EXPECT_NO_THROW({ thread = threadApi->getThread(createdId); });
-    EXPECT_EQ(thread.statusCode, 0);
+    EXPECT_EQ(errCode(thread), 0);
     EXPECT_EQ(thread.contextId, contextId());
     EXPECT_EQ(thread.publicMeta.stdString(), "public");
     EXPECT_EQ(thread.privateMeta.stdString(), "private");
@@ -296,7 +300,7 @@ TEST_F(ThreadTest, createThread) {
     });
     ASSERT_FALSE(createdId.empty());
     EXPECT_NO_THROW({ thread = threadApi->getThread(createdId); });
-    EXPECT_EQ(thread.statusCode, 0);
+    EXPECT_EQ(errCode(thread), 0);
     EXPECT_EQ(thread.contextId, contextId());
     expectMembers(thread, {1}, {1});
 
@@ -363,7 +367,7 @@ TEST_F(ThreadTest, updateThread) {
         );
     });
     EXPECT_NO_THROW({ thread = threadApi->getThread(threadId(1)); });
-    EXPECT_EQ(thread.statusCode, 0);
+    EXPECT_EQ(errCode(thread), 0);
     EXPECT_EQ(thread.version, 2);
     EXPECT_EQ(thread.publicMeta.stdString(), "public");
     EXPECT_EQ(thread.privateMeta.stdString(), "private");
@@ -410,7 +414,7 @@ TEST_F(ThreadTest, updateThread) {
         );
     });
     EXPECT_NO_THROW({ thread = threadApi->getThread(threadId(3)); });
-    EXPECT_EQ(thread.statusCode, 0);
+    EXPECT_EQ(errCode(thread), 0);
     EXPECT_EQ(thread.version, 2);
     expectMembers(thread, {1}, {1});
 }
@@ -427,7 +431,49 @@ TEST_F(ThreadTest, updateThread_rewraps_keys_for_a_newly_added_user) {
     connectAs(ConnectionType::User2);
     thread::Message message;
     EXPECT_NO_THROW({ message = threadApi->getMessage(messageId(1)); });
-    EXPECT_EQ(message.statusCode, 0);
+    EXPECT_EQ(errCode(message), 0);
+}
+
+TEST_F(ThreadTest, updateThread_rewraps_keys_for_a_member_given_a_new_context_key) {
+    // user_2 joins and so holds the key the seeded message was written under.
+    ASSERT_NO_THROW({
+        threadApi->updateThread(
+            threadId(1), users({1, 2}), users({1, 2}),
+            core::Buffer::from("public"), core::Buffer::from("private"), 1, false, false
+        );
+    });
+    const auto replacementKey = privmx::crypto::PrivateKey::generateRandom();
+    const core::UserWithPubKey rekeyed{
+        .userId=user(2).userId, .pubKey=replacementKey.getPublicKey().toBase58DER()
+    };
+    // The Context hands user_2 a new key, which leaves every key entry of theirs wrapped to the old one.
+    const std::string response = core::BackendRequester::backendRequest(
+        getPlatformUrl(), reader->getString("Api.apiKeyId"), reader->getString("Api.apiKeySecret"), 0,
+        "context/addUserToContext",
+        "{\"contextId\": \"" + contextId() + "\", \"userId\": \"" + rekeyed.userId + "\", \"userPubKey\": \"" +
+            rekeyed.pubKey + "\"}"
+    );
+    ASSERT_EQ(response.find("\"error\""), std::string::npos) << response;
+    // The roster diff is by userId, so this update shows none: the forced key generation is what carries
+    // the thread's history over to the new key.
+    ASSERT_NO_THROW({
+        threadApi->updateThread(
+            threadId(1), {user(1), rekeyed}, {user(1), rekeyed},
+            core::Buffer::from("public"), core::Buffer::from("private"), 2, false, true
+        );
+    });
+    disconnect();
+    connection = std::make_shared<core::Connection>(
+        core::Connection::connect(
+            replacementKey.toBase58(),
+            reader->getString("Login.solutionId"),
+            getPlatformUrl(reader->getString("Login.instanceUrl"))
+        )
+    );
+    threadApi = std::make_shared<thread::ThreadApi>(thread::ThreadApi::create(*connection));
+    thread::Message message;
+    EXPECT_NO_THROW({ message = threadApi->getMessage(messageId(1)); });
+    EXPECT_EQ(errCode(message), 0);
 }
 
 TEST_F(ThreadTest, updateThread_policy) {
@@ -493,7 +539,7 @@ TEST_F(ThreadTest, rotateThreadKeys) {
     ASSERT_NO_THROW({ threadApi->rotateThreadKeys(createdId, user_1, user_1, 0, true); });
     thread::Thread afterFirstRotation;
     ASSERT_NO_THROW({ afterFirstRotation = threadApi->getThread(createdId); });
-    ASSERT_EQ(afterFirstRotation.statusCode, 0); // a single rotation has always been readable
+    ASSERT_EQ(errCode(afterFirstRotation), 0); // a single rotation has always been readable
 
     ASSERT_NO_THROW({ threadApi->rotateThreadKeys(createdId, user_1, user_1, 0, true); });
 
@@ -503,7 +549,7 @@ TEST_F(ThreadTest, rotateThreadKeys) {
 
     thread::Thread thread;
     EXPECT_NO_THROW({ thread = threadApi->getThread(createdId); });
-    EXPECT_EQ(thread.statusCode, 0);
+    EXPECT_EQ(errCode(thread), 0);
     EXPECT_EQ(thread.publicMeta.stdString(), "rotated_public");
     EXPECT_EQ(thread.privateMeta.stdString(), "rotated_private");
 
@@ -516,7 +562,7 @@ TEST_F(ThreadTest, rotateThreadKeys) {
     for(const auto& listed : threadListResult.readItems) {
         if(listed.threadId == createdId) {
             foundInList = true;
-            EXPECT_EQ(listed.statusCode, 0);
+            EXPECT_EQ(errCode(listed), 0);
             EXPECT_EQ(listed.privateMeta.stdString(), "rotated_private");
         }
     }
@@ -525,7 +571,7 @@ TEST_F(ThreadTest, rotateThreadKeys) {
     // Control: a message carries its own keyId, so it must stay readable across the rotations.
     thread::Message message;
     EXPECT_NO_THROW({ message = threadApi->getMessage(createdMessageId); });
-    EXPECT_EQ(message.statusCode, 0);
+    EXPECT_EQ(errCode(message), 0);
     EXPECT_EQ(message.data.stdString(), "msg_data");
 }
 
@@ -652,7 +698,7 @@ TEST_F(ThreadTest, listThreads) {
     EXPECT_EQ(listThreads.totalAvailable, 1);
     ASSERT_EQ(listThreads.readItems.size(), 1);
     EXPECT_EQ(listThreads.readItems[0].threadId, createdId);
-    EXPECT_EQ(listThreads.readItems[0].statusCode, 0);
+    EXPECT_EQ(errCode(listThreads.readItems[0]), 0);
     EXPECT_EQ(listThreads.readItems[0].publicMeta.stdString(), "{\"test\":1}");
     EXPECT_EQ(listThreads.readItems[0].privateMeta.stdString(), "list_query_test");
 }
@@ -793,7 +839,7 @@ TEST_F(ThreadTest, sendMessage) {
     });
     thread::Message message;
     EXPECT_NO_THROW({ message = threadApi->getMessage(sentId); });
-    EXPECT_EQ(message.statusCode, 0);
+    EXPECT_EQ(errCode(message), 0);
     EXPECT_EQ(message.data.stdString().length(), random_data.length());
     if(message.data.stdString().length() == random_data.length()) {
         EXPECT_EQ(message.data.stdString(), random_data);
@@ -816,7 +862,7 @@ TEST_F(ThreadTest, sendMessage) {
         );
     });
     EXPECT_NO_THROW({ message = threadApi->getMessage(sentId); });
-    EXPECT_EQ(message.statusCode, 0);
+    EXPECT_EQ(errCode(message), 0);
     EXPECT_EQ(message.data.stdString(), "data");
 }
 
@@ -853,7 +899,7 @@ TEST_F(ThreadTest, updateMessage) {
     });
     thread::Message message;
     EXPECT_NO_THROW({ message = threadApi->getMessage(messageId(1)); });
-    EXPECT_EQ(message.statusCode, 0);
+    EXPECT_EQ(errCode(message), 0);
     EXPECT_EQ(message.data.stdString().length(), random_data.length());
     if(message.data.stdString().length() == random_data.length()) {
         EXPECT_EQ(message.data.stdString(), random_data);
@@ -876,7 +922,7 @@ TEST_F(ThreadTest, updateMessage) {
         );
     });
     EXPECT_NO_THROW({ message = threadApi->getMessage(messageId(1)); });
-    EXPECT_EQ(message.statusCode, 0);
+    EXPECT_EQ(errCode(message), 0);
     EXPECT_EQ(message.data.stdString(), "data");
 }
 
@@ -999,12 +1045,12 @@ TEST_F(ThreadTest, userValidator_false) {
 
     EXPECT_NO_THROW({
         auto thread = threadApi->getThread(threadId(1));
-        EXPECT_EQ(thread.statusCode, failureCode);
+        EXPECT_EQ(errCode(thread), failureCode);
     });
     EXPECT_NO_THROW({
         auto threads = threadApi->listThreads(contextId(), {.skip=0, .limit=1, .sortOrder="desc"});
         ASSERT_EQ(threads.readItems.size(), 1);
-        EXPECT_EQ(threads.readItems[0].statusCode, failureCode);
+        EXPECT_EQ(errCode(threads.readItems[0]), failureCode);
     });
     EXPECT_THROW({
         threadApi->createThread(
@@ -1021,12 +1067,12 @@ TEST_F(ThreadTest, userValidator_false) {
     EXPECT_NO_THROW({ threadApi->deleteThread(threadId(2)); });
     EXPECT_NO_THROW({
         auto message = threadApi->getMessage(messageId(1));
-        EXPECT_EQ(message.statusCode, failureCode);
+        EXPECT_EQ(errCode(message), failureCode);
     });
     EXPECT_NO_THROW({
         auto messages = threadApi->listMessages(threadId(1), {.skip=0, .limit=1, .sortOrder="desc"});
         ASSERT_EQ(messages.readItems.size(), 1);
-        EXPECT_EQ(messages.readItems[0].statusCode, failureCode);
+        EXPECT_EQ(errCode(messages.readItems[0]), failureCode);
     });
     EXPECT_THROW({
         threadApi->sendMessage(
@@ -1062,4 +1108,42 @@ TEST_F(ThreadTest, SECURITY_a_key_the_verifier_refuses_is_never_wrapped_to) {
     EXPECT_EQ(threadApi->getThread(withOne).version, 1);
     // Without user_2 nothing is refused.
     EXPECT_NO_THROW({ threadApi->updateThread(withBoth, users({1}), users({1}), core::Buffer::from("public"), core::Buffer::from("private"), 1, false, true); });
+}
+
+TEST_F(ThreadTest, messageUpdatedByAnotherManager_bindsTheEditorToTheirOwnKey) {
+    const std::string threadId = threadApi->createThread(contextId(), users({1, 2}), users({1, 2}), core::Buffer::from("public"), core::Buffer::from("private"));
+    const std::string messageId = threadApi->sendMessage(threadId, core::Buffer::from("public"), core::Buffer::from("private"), core::Buffer::from("from user_1"));
+
+    disconnect();
+    connectAs(ConnectionType::User2);
+    auto verifier = std::make_shared<core::PairBindingUserVerifierInterface>(
+        std::map<std::string, std::string>{{user(1).userId, user(1).pubKey}, {user(2).userId, user(2).pubKey}}
+    );
+    connection->setUserVerifier(verifier);
+
+    thread::Message sent;
+    EXPECT_NO_THROW({ sent = threadApi->getMessage(messageId); });
+    EXPECT_FALSE(sent.error.has_value());
+    EXPECT_EQ(sent.info.author, user(1).userId);
+    EXPECT_EQ(sent.lastModifierPubKey, user(1).pubKey);
+
+    EXPECT_NO_THROW({
+        threadApi->updateMessage(messageId, core::Buffer::from("public"), core::Buffer::from("private"), core::Buffer::from("updated by user_2"));
+    });
+
+    thread::Message updated;
+    EXPECT_NO_THROW({ updated = threadApi->getMessage(messageId); });
+    // The message keeps naming user_1 as its author, while the signature over it is now user_2's.
+    EXPECT_EQ(updated.info.author, user(1).userId);
+    EXPECT_EQ(updated.lastModifierPubKey, user(2).pubKey);
+    EXPECT_FALSE(updated.error.has_value());
+
+    core::PagingList<thread::Message> listed;
+    EXPECT_NO_THROW({ listed = threadApi->listMessages(threadId, {.skip=0, .limit=1, .sortOrder="desc"}); });
+    ASSERT_EQ(listed.readItems.size(), 1);
+    EXPECT_FALSE(listed.readItems[0].error.has_value());
+
+    for(const auto& one : verifier->refused) {
+        ADD_FAILURE() << "verifier was asked to accept " << one.senderId << " paired with a key that is not theirs";
+    }
 }

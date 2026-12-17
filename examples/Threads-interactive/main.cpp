@@ -15,12 +15,14 @@
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <memory>
+#include "SilentUserVerifier.hpp"
 #include "utils.hpp"
 
 using namespace privmx::endpoint;
 using namespace utils;
 
-void processKeyPress(thread::ThreadApi& threadApi, const std::string& contextId, std::string& currentInput, std::string& currentThread, int keyCode);
+void processKeyPress(thread::ThreadApi& threadApi, const std::string& contextId, std::string& currentInput, std::string& currentThread, std::vector<std::string>& currentSubscriptions, int keyCode);
 
 void sigint_handler(int s) {
 	endwin();
@@ -44,6 +46,7 @@ int main(int argc, char *argv[]) {
 	TSQueue<ConsoleItem> consoleQueue;
 	std::string currentThread;
 	std::string currentInput;
+	std::vector<std::string> currentSubscriptions;
 
 	setupNCurses();
 	clearScreen();
@@ -78,6 +81,11 @@ int main(int argc, char *argv[]) {
 	
 	// // initialize Endpoint connection and Threads API
 	auto connection {core::Connection::connect(userPrivKey, solutionId, platformUrl)};
+
+	// set before any module API is created; without it the default verifier warns on std::cerr and the
+	// ncurses screen is ruined
+	connection.setUserVerifier(std::make_shared<SilentUserVerifier>());
+
 	auto threadApi {thread::ThreadApi::create(connection)};
 	
 	while(true) {
@@ -88,7 +96,7 @@ int main(int argc, char *argv[]) {
 			} 
 			else
 			if (item.type == 0) {
-				processKeyPress(threadApi, contextId, currentInput, currentThread, item.keyValue);
+				processKeyPress(threadApi, contextId, currentInput, currentThread, currentSubscriptions, item.keyValue);
 			}
 		}
 		printPrompt(currentThread, currentInput);
@@ -99,7 +107,7 @@ int main(int argc, char *argv[]) {
 	return 0;
 }
 
-void processKeyPress(thread::ThreadApi& threadApi, const std::string& contextId, std::string& currentInput, std::string& currentThread, int keyCode) {
+void processKeyPress(thread::ThreadApi& threadApi, const std::string& contextId, std::string& currentInput, std::string& currentThread, std::vector<std::string>& currentSubscriptions, int keyCode) {
 	if (keyCode == KEY_BACKSPACE || keyCode == KEY_BACKSPACE || keyCode == KEY_DC || keyCode == 127) {
 		currentInput = currentInput.substr(0, currentInput.size() - 1);
 	}
@@ -119,11 +127,17 @@ void processKeyPress(thread::ThreadApi& threadApi, const std::string& contextId,
 			clear();
 			auto threadId {currentInput.substr(currentInput.find(" ") + 1, currentInput.length())};
 			if (threadId.length() > 0) {
-				if (currentThread.length() > 0) {
-					threadApi.unsubscribeFromMessageEvents(currentThread);
+				if (!currentSubscriptions.empty()) {
+					threadApi.unsubscribeFrom(currentSubscriptions);
 				}
 				currentThread = threadId;
-				threadApi.subscribeForMessageEvents(currentThread);
+				currentSubscriptions = threadApi.subscribeFor({
+					threadApi.buildSubscriptionQuery(
+						thread::EventType::MESSAGE_CREATE,
+						thread::EventSelectorType::THREAD_ID,
+						currentThread
+					)
+				});
 				core::PagingQuery query = {.skip = 0, .limit = 10, .sortOrder = "asc"};
 
 				auto messages {threadApi.listMessages(threadId, query)};

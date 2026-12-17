@@ -39,6 +39,10 @@ limitations under the License.
 #include <privmx/endpoint/event/ServerTypes.hpp>
 #include <privmx/endpoint/event/encryptors/event/EventDataEncryptorV5.hpp>
 #include <privmx/endpoint/event/encryptors/event/EventDataSchemaMapper.hpp>
+#include <privmx/endpoint/group/GroupException.hpp>
+#include <privmx/endpoint/group/GroupReader.hpp>
+#include <privmx/endpoint/group/ServerApi.hpp>
+#include <privmx/endpoint/group/VerifiedGroup.hpp>
 #include <privmx/endpoint/inbox/InboxApiImpl.hpp>
 #include <privmx/endpoint/inbox/ServerApi.hpp>
 #include <privmx/endpoint/kvdb/KvdbApiImpl.hpp>
@@ -66,6 +70,7 @@ namespace store = privmx::endpoint::store;
 namespace kvdb = privmx::endpoint::kvdb;
 namespace inbox = privmx::endpoint::inbox;
 namespace stream = privmx::endpoint::stream;
+namespace group = privmx::endpoint::group;
 using privmx::endpoint::core::PrivateKey;
 
 namespace privmx::endpoint::store {
@@ -92,6 +97,11 @@ struct StoreApiImplTestAccess {
 namespace {
 
 const int64_t REFUSED = core::UserVerificationFailureException().getCode();
+
+// An optional Error read as a code, 0 for none, so an assertion names the code it expects.
+int64_t codeOf(const std::optional<core::Error>& error) {
+    return error.has_value() ? (int64_t)error->code : 0;
+}
 
 // The application's verifier: vouches for exactly the (user, key) pairs it was given, and records every request.
 class Verifier : public core::UserVerifierInterface {
@@ -122,7 +132,7 @@ struct Listed {
     std::string contextId;
     std::string lastModifier;
     int64_t lastModificationDate = 0;
-    int64_t statusCode = 0;
+    std::optional<core::Error> error;
 };
 
 TEST(ContextBinding, SECURITY_AListedContainerFromAnotherContextIsRefused) {
@@ -133,19 +143,22 @@ TEST(ContextBinding, SECURITY_AListedContainerFromAnotherContextIsRefused) {
     int integrityChecks = 0;
     const auto result = core::DataSchemaMapperUtils::batchValidateDecryptVerifyContainers<Listed>(
         std::vector<Served>{{.contextId = "ctx-b"}, {.contextId = "ctx-a"}}, nullptr, connection,
-        [&](const Served&) -> std::pair<uint32_t, std::optional<core::DataIntegrityObject>> {
+        [&](const Served&) -> std::pair<std::optional<core::Error>, std::optional<core::DataIntegrityObject>> {
             ++integrityChecks;
-            return {7, std::nullopt}; // the item of the asked context stops here, before any key request
+            // The item of the asked context stops here, before any key request.
+            return {core::toPublicError(core::DataIntegrityObjectDuplicatedException()), std::nullopt};
         },
         [](const Served& s) { return core::EncKeyLocation{.contextId = s.contextId, .resourceId = ""}; },
         [](const Served&, const core::DecryptedEncKey&, const std::optional<core::DataIntegrityObject>&)
             -> std::tuple<Listed, core::DataIntegrityObject> { throw std::logic_error("no key to decrypt with"); },
-        [](const Served& s, uint32_t code) { return Listed{.contextId = s.contextId, .statusCode = code}; },
+        [](const Served& s, const std::optional<core::Error>& error) {
+            return Listed{.contextId = s.contextId, .error = error};
+        },
         nullptr, std::string("ctx-a")
     );
     ASSERT_EQ(result.size(), 2u);
-    EXPECT_EQ(result[0].statusCode, REFUSED);
-    EXPECT_EQ(result[1].statusCode, 7);
+    EXPECT_EQ(codeOf(result[0].error), REFUSED);
+    EXPECT_EQ(codeOf(result[1].error), core::DataIntegrityObjectDuplicatedException().getCode());
     EXPECT_EQ(integrityChecks, 1) << "only the item of the asked context is checked";
 }
 
@@ -212,7 +225,7 @@ TEST_F(ContextEventBinding, SECURITY_AnEventIsVerifiedUnderTheAuthorTheApplicati
     const auto relabelled = seal(carol, me, "carol", "ctx-a", "bob", "ctx-a");
     const auto delivered = mapper->decrypt(relabelled);
     EXPECT_EQ(delivered.userId, "bob");
-    EXPECT_EQ(delivered.statusCode, REFUSED);
+    EXPECT_EQ(codeOf(delivered.error), REFUSED);
     EXPECT_EQ(mapper->decryptInternal(relabelled).statusCode(), REFUSED);
     for (const auto& request : verifier->asked) {
         EXPECT_NE(request.senderId, "carol") << "asked about another identity than the one delivered";
@@ -221,7 +234,7 @@ TEST_F(ContextEventBinding, SECURITY_AnEventIsVerifiedUnderTheAuthorTheApplicati
     // Under her own name the same event is carol's, and the verifier is asked about exactly that.
     verifier->asked.clear();
     const auto honest = mapper->decrypt(seal(carol, me, "carol", "ctx-a", "carol", "ctx-a"));
-    EXPECT_EQ(honest.statusCode, 0);
+    EXPECT_FALSE(honest.error.has_value());
     ASSERT_EQ(verifier->asked.size(), 1u);
     EXPECT_EQ(verifier->asked[0].senderId, "carol");
     EXPECT_EQ(verifier->asked[0].contextId, "ctx-a");
@@ -232,7 +245,7 @@ TEST_F(ContextEventBinding, SECURITY_AnEventIsVerifiedUnderTheContextTheApplicat
     const auto relabelled = seal(carol, me, "carol", "ctx-b", "carol", "ctx-a");
     const auto delivered = mapper->decrypt(relabelled);
     EXPECT_EQ(delivered.contextId, "ctx-a");
-    EXPECT_EQ(delivered.statusCode, REFUSED);
+    EXPECT_EQ(codeOf(delivered.error), REFUSED);
     EXPECT_EQ(mapper->decryptInternal(relabelled).statusCode(), REFUSED);
     EXPECT_TRUE(verifier->asked.empty());
 }
@@ -356,8 +369,8 @@ protected:
 
 TEST_F(ContextEventApi, SECURITY_AnEventFromAnotherContextThanSubscribedIsRefused) {
     bob->events.emitEvent("ctx-b", {alice->as("alice")}, "chat", core::Buffer::from("hello"));
-    EXPECT_EQ(deliver("ctx-b", "ctx-a").statusCode, REFUSED) << "a ctx-b event on a ctx-a subscription";
-    EXPECT_EQ(deliver("ctx-b", "ctx-b").statusCode, 0);
+    EXPECT_EQ(codeOf(deliver("ctx-b", "ctx-a").error), REFUSED) << "a ctx-b event on a ctx-a subscription";
+    EXPECT_FALSE(deliver("ctx-b", "ctx-b").error.has_value());
 }
 
 TEST_F(ContextEventApi, SECURITY_AnEventKeyIsNeverWrappedToAKeyTheVerifierRefuses) {
@@ -415,6 +428,8 @@ TEST(ContextBinding, SECURITY_AContainerServedUnderAnotherIdThanAskedIsRefused) 
     kvdb::ServerApi kvdbs(gateway);
     inbox::ServerApi inboxes(gateway);
     stream::ServerApi streams(gateway);
+    group::ServerApi groups(gateway);
+    group::GroupReader groupReader(groups);
     struct Case {
         std::string method;
         std::function<Poco::Dynamic::Var(const std::string& servedId)> answer;
@@ -547,6 +562,20 @@ TEST(ContextBinding, SECURITY_AContainerServedUnderAnotherIdThanAskedIsRefused) 
              return Poco::Dynamic::Var(r.toJSON());
          },
          [&] { streams.streamRoomGet({.id = "a", .type = std::nullopt}); }},
+        {"context.groupGet",
+         [](const std::string& id) {
+             group::server::GroupGetResult r;
+             r.group.id = id;
+             return Poco::Dynamic::Var(r.toJSON());
+         },
+         [&] { groupReader.read(group::VerifiedGroup::pathRead("a")); }},
+        {"context.groupGetPublicKey",
+         [](const std::string& id) {
+             group::server::GroupGetPublicKeyResult r;
+             r.group.id = id;
+             return Poco::Dynamic::Var(r.toJSON());
+         },
+         [&] { groupReader.readPublicKey("a"); }},
     };
     for (const auto& c : cases) {
         bridge.answers[c.method] = c.answer("b");
@@ -554,6 +583,80 @@ TEST(ContextBinding, SECURITY_AContainerServedUnderAnotherIdThanAskedIsRefused) 
         bridge.answers[c.method] = c.answer("a");
         EXPECT_NO_THROW(c.ask()) << c.method << " refused the container it asked for";
     }
+}
+
+// A `groupGetMany` answer holding, in turn, the group each of `served` names; an empty name is an entry the Bridge
+// answered with an error, carrying no group at all.
+Poco::Dynamic::Var manyServing(const std::vector<std::string>& served) {
+    group::server::GroupGetManyResult result;
+    for (const auto& id : served) {
+        group::server::GroupGetManyEntry entry;
+        if (!id.empty()) {
+            group::server::GroupInfo group;
+            group.id = id;
+            entry.group = group;
+        }
+        result.results.push_back(entry);
+    }
+    return Poco::Dynamic::Var(result.toJSON());
+}
+
+TEST(ContextBinding, SECURITY_APrefetchedGroupIsBoundToTheIdItWasAskedFor) {
+    // One answer per id asked, in the order asked: an entry holding another group than its position's id would be
+    // read under the id the caller believes it asked for, and its keys used for that one.
+    auto* answering = new Answering();
+    const privmx::privfs::RpcGateway::Ptr gateway = answering;
+    auto& bridge = *answering;
+    group::ServerApi groups(gateway);
+    group::GroupReader reader(groups);
+    group::server::GroupGetResult served;
+    served.group.id = "a";
+    bridge.answers["context.groupGet"] = served.toJSON();
+
+    bridge.answers["context.groupGetMany"] = manyServing({"a", "c"});
+    EXPECT_THROW(reader.prefetch({"a", "b"}), core::ContainerMismatchException);
+    bridge.answers["context.groupGetMany"] = manyServing({"a"});
+    EXPECT_THROW(reader.prefetch({"a", "b"}), group::GroupDataIntegrityException) << "fewer answers than ids asked";
+
+    // An id the Bridge answered with an error keeps nothing, and does not stop the others being kept.
+    reader.dropPrefetched();
+    bridge.answers["context.groupGetMany"] = manyServing({"", "b"});
+    EXPECT_NO_THROW(reader.prefetch({"a", "b"}));
+    bridge.asked.clear();
+    EXPECT_EQ(reader.read(group::VerifiedGroup::pathRead("b")).id, "b");
+    EXPECT_TRUE(bridge.asked.empty()) << "a kept group was read again";
+    EXPECT_EQ(reader.read(group::VerifiedGroup::pathRead("a")).id, "a");
+    EXPECT_EQ(bridge.asked.size(), 1u) << "the id answered with an error was taken from the cache";
+}
+
+TEST(ContextBinding, APrefetchedGroupIsReadOnceAndOnlyForAPlainRead) {
+    // What `prefetch` kept stands for one plain read of that group: the next read asks again (a read after a failed
+    // verification has to reach the Bridge), and a read in another scope never takes it.
+    auto* answering = new Answering();
+    const privmx::privfs::RpcGateway::Ptr gateway = answering;
+    auto& bridge = *answering;
+    group::ServerApi groups(gateway);
+    group::GroupReader reader(groups);
+    group::server::GroupGetResult served;
+    served.group.id = "a";
+    bridge.answers["context.groupGet"] = served.toJSON();
+    bridge.answers["context.groupGetMany"] = manyServing({"a"});
+
+    reader.prefetch({"a"});
+    bridge.asked.clear();
+    EXPECT_EQ(reader.read(group::VerifiedGroup::pathRead("a")).id, "a");
+    EXPECT_TRUE(bridge.asked.empty()) << "the kept answer was not used";
+    EXPECT_EQ(reader.read(group::VerifiedGroup::pathRead("a")).id, "a");
+    EXPECT_EQ(bridge.asked.size(), 1u) << "the same kept answer was served twice";
+
+    reader.prefetch({"a"});
+    bridge.asked.clear();
+    reader.read(group::VerifiedGroup::planRead("a"));
+    EXPECT_EQ(bridge.asked.size(), 1u) << "a plan read took the answer of a plain one";
+    reader.dropPrefetched();
+    bridge.asked.clear();
+    EXPECT_EQ(reader.read(group::VerifiedGroup::pathRead("a")).id, "a");
+    EXPECT_EQ(bridge.asked.size(), 1u) << "a dropped answer was still served";
 }
 
 TEST(ContextBinding, SECURITY_ASyncedFileServedInAnotherStoreIsRefused) {
@@ -624,7 +727,7 @@ TEST(ContextBinding, SECURITY_AListedContainerRefusedForItsContextLeavesNoKeysIn
     thread::ThreadApiImpl api(gateway, key, impl->getKeyProvider(), "", impl->getEventMiddleware(), connection);
     const auto threads = api.listThreads("ctx-a", {.skip = 0, .limit = 10, .sortOrder = "desc"});
     ASSERT_EQ(threads.readItems.size(), 1u);
-    EXPECT_EQ(threads.readItems[0].statusCode, REFUSED);
+    EXPECT_EQ(codeOf(threads.readItems[0].error), REFUSED);
     bridge.asked.clear();
     EXPECT_ANY_THROW(api.sendMessage("t", core::Buffer::from(""), core::Buffer::from(""), core::Buffer::from("")));
     EXPECT_NE(std::find(bridge.asked.begin(), bridge.asked.end(), "thread.threadGet"), bridge.asked.end())
@@ -683,7 +786,7 @@ TEST(ContextBinding, SECURITY_AListedStoreKvdbOrInboxRefusedForItsContextLeavesN
         );
         const auto stores = api.listStores("ctx-a", page);
         ASSERT_EQ(stores.readItems.size(), 1u);
-        EXPECT_EQ(stores.readItems[0].statusCode, REFUSED);
+        EXPECT_EQ(codeOf(stores.readItems[0].error), REFUSED);
         bridge.asked.clear();
         api.keysOf("t");
         EXPECT_TRUE(asked("store.storeGet")) << "the refused store's keys were taken from the cache";
@@ -701,7 +804,7 @@ TEST(ContextBinding, SECURITY_AListedStoreKvdbOrInboxRefusedForItsContextLeavesN
         Probe<kvdb::KvdbApiImpl> api(gateway, key, impl->getKeyProvider(), "", impl->getEventMiddleware(), connection);
         const auto kvdbs = api.listKvdbs("ctx-a", page);
         ASSERT_EQ(kvdbs.readItems.size(), 1u);
-        EXPECT_EQ(kvdbs.readItems[0].statusCode, REFUSED);
+        EXPECT_EQ(codeOf(kvdbs.readItems[0].error), REFUSED);
         bridge.asked.clear();
         api.keysOf("t");
         EXPECT_TRUE(asked("kvdb.kvdbGet")) << "the refused kvdb's keys were taken from the cache";
@@ -724,7 +827,7 @@ TEST(ContextBinding, SECURITY_AListedStoreKvdbOrInboxRefusedForItsContextLeavesN
         );
         const auto inboxes = api.listInboxes("ctx-a", page);
         ASSERT_EQ(inboxes.readItems.size(), 1u);
-        EXPECT_EQ(inboxes.readItems[0].statusCode, REFUSED);
+        EXPECT_EQ(codeOf(inboxes.readItems[0].error), REFUSED);
         bridge.asked.clear();
         api.keysOf("t");
         EXPECT_TRUE(asked("inbox.inboxGet")) << "the refused inbox's keys were taken from the cache";

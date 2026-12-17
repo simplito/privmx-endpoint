@@ -19,8 +19,6 @@ limitations under the License.
 
 using namespace privmx::endpoint::core;
 
-// primitives
-
 template<>
 Poco::Dynamic::Var VarSerializer::serialize<int64_t>(const int64_t& val) {
     return static_cast<int64_t>(val);
@@ -63,8 +61,6 @@ Poco::Dynamic::Var VarSerializer::serialize(const std::map<std::string, bool>& v
     return obj;
 }
 
-// core
-
 template<>
 Poco::Dynamic::Var VarSerializer::serialize<Context>(const Context& val) {
     Poco::JSON::Object::Ptr obj = new Poco::JSON::Object();
@@ -73,6 +69,21 @@ Poco::Dynamic::Var VarSerializer::serialize<Context>(const Context& val) {
     }
     obj->set("userId", serialize(val.userId));
     obj->set("contextId", serialize(val.contextId));
+    return obj;
+}
+
+template<>
+Poco::Dynamic::Var VarSerializer::serialize<Error>(const Error& val) {
+    Poco::JSON::Object::Ptr obj = new Poco::JSON::Object();
+    if (_options.addType) {
+        obj->set("__type", "core$Error");
+    }
+    obj->set("name", serialize(val.name));
+    obj->set("scope", serialize(val.scope));
+    obj->set("code", serialize((int64_t)val.code));
+    obj->set("message", serialize(val.message));
+    obj->set("description", serialize(val.description));
+    obj->set("what", serialize(val._what));
     return obj;
 }
 

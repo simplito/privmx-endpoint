@@ -1,5 +1,4 @@
 #include "privmx/endpoint/group/ServerApi.hpp"
-#include "privmx/endpoint/group/GroupException.hpp"
 #include <privmx/utils/JsonHelper.hpp>
 
 using namespace privmx::endpoint::group;
@@ -31,17 +30,22 @@ void ServerApi::groupDelete(server::GroupDeleteModel model) {
     request("groupDelete", model.toJSON());
 }
 
+server::GroupGetPublicKeyResult ServerApi::groupGetPublicKey(server::GroupGetPublicKeyModel model) {
+    return request<server::GroupGetPublicKeyResult>("groupGetPublicKey", model.toJSON());
+}
+void ServerApi::groupSetVisibility(server::GroupSetVisibilityModel model) {
+    request("groupSetVisibility", model.toJSON());
+}
 server::GroupGetResult ServerApi::groupGet(server::GroupGetModel model) {
-    auto result = request<server::GroupGetResult>("groupGet", model.toJSON());
-    // Everything verified off the answer is bound to the id it carries, so it has to be the one asked for.
-    if (result.group.id != model.groupId) {
-        throw GroupDataIntegrityException();
-    }
-    return result;
+    return request<server::GroupGetResult>("groupGet", model.toJSON());
 }
 
 server::GroupListResult ServerApi::groupList(server::GroupListModel model) {
     return request<server::GroupListResult>("groupList", model.toJSON());
+}
+
+server::GroupGetManyResult ServerApi::groupGetMany(server::GroupGetManyModel model) {
+    return request<server::GroupGetManyResult>("groupGetMany", model.toJSON());
 }
 
 void ServerApi::groupAddMembers(server::GroupAddMembersModel model) {
@@ -50,6 +54,63 @@ void ServerApi::groupAddMembers(server::GroupAddMembersModel model) {
 
 void ServerApi::groupRemoveMembers(server::GroupRemoveMembersModel model) {
     request("groupRemoveMembers", model.toJSON());
+}
+
+void ServerApi::groupReseat(server::GroupRemoveMembersModel model) {
+    request("groupReseat", model.toJSON());
+}
+
+void ServerApi::groupSetRoles(server::GroupSetRolesModel model) {
+    request("groupSetRoles", model.toJSON());
+}
+
+server::SpaceCreateResult ServerApi::spaceCreate(server::SpaceCreateModel model) {
+    return request<server::SpaceCreateResult>("spaceCreate", model.toJSON());
+}
+
+server::SpaceGetResult ServerApi::spaceGet(server::SpaceIdModel model) {
+    return request<server::SpaceGetResult>("spaceGet", model.toJSON());
+}
+
+server::SpaceGetKeyArchiveResult ServerApi::spaceGetKeyArchive(server::SpaceGetKeyArchiveModel model) {
+    return request<server::SpaceGetKeyArchiveResult>("spaceGetKeyArchive", model.toJSON());
+}
+
+server::SpaceListResult ServerApi::spaceList(server::SpaceListModel model) {
+    return request<server::SpaceListResult>("spaceList", model.toJSON());
+}
+
+server::SpaceGetStatementsResult ServerApi::spaceGetStatements(server::SpaceGetStatementsModel model) {
+    return request<server::SpaceGetStatementsResult>("spaceGetStatements", model.toJSON());
+}
+
+void ServerApi::spaceDelete(server::SpaceIdModel model) {
+    request("spaceDelete", model.toJSON());
+}
+
+void ServerApi::spaceAddRecipients(server::SpaceAddRecipientsModel model) {
+    request("spaceAddRecipients", model.toJSON());
+}
+
+server::SpaceRotateKeyResult ServerApi::spaceRotateKey(server::SpaceRotateKeyModel model) {
+    const bool removal = model.groups.has_value() || model.users.has_value();
+    return request<server::SpaceRotateKeyResult>(removal ? "spaceRemoveRecipients" : "spaceRotateKey", model.toJSON());
+}
+
+void ServerApi::spaceSetRoles(server::SpaceSetRolesModel model) {
+    request("spaceSetRoles", model.toJSON());
+}
+
+void ServerApi::spaceUpdateRules(server::SpaceUpdateRulesModel model) {
+    request("spaceUpdateRules", model.toJSON());
+}
+
+void ServerApi::spaceUpdatePublicMeta(server::SpaceUpdateMetaModel model) {
+    request("spaceUpdatePublicMeta", model.toJSON());
+}
+
+void ServerApi::spaceUpdatePrivateMeta(server::SpaceUpdateMetaModel model) {
+    request("spaceUpdatePrivateMeta", model.toJSON());
 }
 
 void ServerApi::groupSelfUpdate(server::GroupSelfUpdateModel model) {
@@ -62,14 +123,6 @@ void ServerApi::groupGenerateNewKey(server::GroupGenerateNewKeyModel model) {
 
 server::GroupGetTreeCommitsResult ServerApi::groupGetTreeCommits(server::GroupGetTreeCommitsModel model) {
     return request<server::GroupGetTreeCommitsResult>("groupGetTreeCommits", model.toJSON());
-}
-
-void ServerApi::groupCutEra(server::GroupCutEraModel model) {
-    request("groupCutEra", model.toJSON());
-}
-
-void ServerApi::groupPruneArchive(server::GroupPruneArchiveModel model) {
-    request("groupPruneArchive", model.toJSON());
 }
 
 server::GroupGetKeyArchiveResult ServerApi::groupGetKeyArchive(server::GroupGetKeyArchiveModel model) {

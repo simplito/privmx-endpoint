@@ -46,9 +46,8 @@ public:
     )
         : deps(deps), mapper(mapper), keyProvider(keyProvider), keys(keys) {}
 
-    // The entire shared prologue of both metadata writes; neither plane reads the other's envelope.
-    // Kept in one place so the epoch guard cannot drift between the two callers.
-    // `currentGroup` comes from `readForKeys`.
+    // The entire shared prologue of both metadata writes; neither plane reads the other's envelope. Kept in one
+    // place so the epoch guard cannot drift between the two callers.
     MetaWriteContext prepareMetaWrite(const VerifiedGroup& currentGroup) const;
     // One metadata plane (public or private) at `version + 1`, under the current epoch's key.
     void writeMeta(
@@ -59,14 +58,14 @@ public:
     ) const;
 
     // Called after a removal, rotation or narrowing commits, never as part of it: best-effort, re-signing under the
-    // committer's name only an entry identical to the one it read before its own commit whose author held
-    // `update` under that read's rules and roster (`prior`). Returns whether nothing is left to carry.
+    // committer's name only an entry identical to the one it read before its own commit (`prior`).
     bool carryMetadataForward(
         const std::string& groupId,
         CarryScope scope,
         bool historyAbandoned,
-        const std::vector<std::string>& losers,
-        const PriorRole& prior
+        const PriorRole& prior,
+        bool narrowedPublic = false,
+        bool narrowedPrivate = false
     ) const;
     // Runs a narrowing's carry-forward; one that does not complete is kept for `retryPendingCarry`.
     void runPolicyCarry(const std::string& groupId, const PendingCarry& carry) const;

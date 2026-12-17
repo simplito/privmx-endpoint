@@ -233,8 +233,9 @@ void GroupAwareModuleApi::resolveGroupEpochs(
         if (std::find(toFetch.begin(), toFetch.end(), g.groupId) == toFetch.end())
             toFetch.push_back(g.groupId);
     }
+    GroupApiImpl::BridgeRefusals refusals;
     if (!toFetch.empty() && _groupApi) {
-        auto fetched = _groupApi->fetchGroupEpochs(contextId, toFetch);
+        auto fetched = _groupApi->fetchGroupEpochs(contextId, toFetch, refusals);
         groupCache.insert(fetched.begin(), fetched.end());
     }
     for (auto& g : grants) {
@@ -242,6 +243,9 @@ void GroupAwareModuleApi::resolveGroupEpochs(
             continue;
         auto resolved = groupCache.find(g.groupId);
         if (resolved == groupCache.end()) {
+            if (const auto cause = GroupApiImpl::refusalCause(g.groupId, refusals); cause.has_value()) {
+                throw core::UnresolvedGroupGranteeException("groupId=" + g.groupId, cause.value());
+            }
             throw core::UnresolvedGroupGranteeException("groupId=" + g.groupId);
         }
         g.groupPubKey = resolved->second.groupPubKey;

@@ -32,6 +32,16 @@ struct ServerFileInfo {
      * ID of the user who created the file
      */
     std::string author;
+
+    /**
+     * file's last modification timestamp
+     */
+    int64_t lastModificationDate;
+
+    /**
+     * ID of the user who last modified the file
+     */
+    std::string lastModifier;
 };
 
 /**
@@ -80,14 +90,14 @@ struct File {
     int64_t size;
 
     /**
-     * public key of the author of the file
+     * public key of the user who last modified the file
      */
-    std::string authorPubKey;
+    std::string lastModifierPubKey;
 
     /**
-     * status code of retrieval and decryption of the file
+     * Set when retrieval or decryption of the file failed, empty otherwise.
      */
-    int64_t statusCode;
+    std::optional<core::Error> error;
 
     /**
      * Version of the file data structure and how it is encoded/encrypted
@@ -176,9 +186,9 @@ struct Store {
     int64_t filesCount;
 
     /**
-     * status code of retrieval and decryption of the Store
+     * Set when retrieval or decryption of the Store failed, empty otherwise.
      */
-    int64_t statusCode;
+    std::optional<core::Error> error;
 
     /**
      * Version of the Store data structure and how it is encoded/encrypted

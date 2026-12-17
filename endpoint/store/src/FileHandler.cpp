@@ -46,13 +46,18 @@ void FileHandler::write(uint64_t offset, const core::Buffer& data, bool truncate
         uint64_t startChunk = offset / _plainChunkSize;
         uint64_t endChunk = (writeEnd - 1) / _plainChunkSize;
         for (uint64_t ci = startChunk; ci <= endChunk; ci++) {
-            if (_dirtyChunks.find(ci) == _dirtyChunks.end()) {
-                loadChunkIntoDirty(ci);
-            }
-            auto& chunk = _dirtyChunks[ci];
             uint64_t chunkBase = ci * _plainChunkSize;
             uint64_t writeFrom = std::max(offset, chunkBase);
             uint64_t writeTo = std::min(writeEnd, chunkBase + _plainChunkSize);
+            if (_dirtyChunks.find(ci) == _dirtyChunks.end()) {
+                if (writeFrom == chunkBase && writeTo == chunkBase + _plainChunkSize) {
+                    // Overwritten whole: no need to fetch it.
+                    _dirtyChunks[ci] = std::string();
+                } else {
+                    loadChunkIntoDirty(ci);
+                }
+            }
+            auto& chunk = _dirtyChunks[ci];
             uint64_t posInChunk = writeFrom - chunkBase;
             uint64_t writeLen = writeTo - writeFrom;
             if (chunk.size() < posInChunk + writeLen) {
@@ -66,7 +71,7 @@ void FileHandler::write(uint64_t offset, const core::Buffer& data, bool truncate
         this->truncate(writeEnd);
     }
 
-    if (_dirtyChunks.size() >= FLUSH_DIRTY_CHUNK_THRESHOLD) {
+    if (!_atomicWrite && _dirtyChunks.size() >= FLUSH_DIRTY_CHUNK_THRESHOLD) {
         flush();
     }
 }
@@ -103,7 +108,6 @@ core::Buffer FileHandler::read(uint64_t offset, uint64_t size) {
                 result.replace(resultOffset, avail, plain, posInChunk, avail);
             }
         } else if (ci < numCommitted && ci < clearStart) {
-            // Committed and not in the mid-truncate cleared range — fetch from server
             std::string plain = _chunkReader->getDecryptedChunk(ci);
             if (posInChunk < plain.size()) {
                 uint64_t avail = std::min(copyLen, plain.size() - posInChunk);
@@ -137,12 +141,15 @@ uint64_t FileHandler::getFileSize() {
 }
 
 void FileHandler::flush() {
+    upload(false);
+}
+
+bool FileHandler::upload(bool atomic) {
     bool isTruncate = _pendingPlainfileSize < _plainfileSize;
     // hasMidTruncate: truncate happened mid-session but file was later extended beyond the truncate point;
     // chunks in [clearStart, numCommitted) are logically zero on the client but still have old data on the server
     bool hasMidTruncate = isMidTruncateActive();
 
-    // For pure truncate: load and trim the boundary chunk if it's not already dirty
     if (isTruncate) {
         uint64_t boundaryChunk = _pendingPlainfileSize / _plainChunkSize;
         uint64_t offsetInChunk = _pendingPlainfileSize % _plainChunkSize;
@@ -150,8 +157,11 @@ void FileHandler::flush() {
             loadChunkIntoDirty(boundaryChunk);
             _dirtyChunks[boundaryChunk].resize(offsetInChunk);
         }
+        // The truncate rides on the last uploaded chunk, so on a cut at a chunk boundary that must be the last chunk kept.
+        if (offsetInChunk == 0 && boundaryChunk > 0 && _dirtyChunks.find(boundaryChunk - 1) == _dirtyChunks.end()) {
+            loadChunkIntoDirty(boundaryChunk - 1);
+        }
     }
-    // For mid-truncate: load and trim the boundary chunk of the truncate point if not already dirty
     if (hasMidTruncate) {
         uint64_t boundaryChunk = _pendingTruncateBoundary / _plainChunkSize;
         uint64_t offsetInChunk = _pendingTruncateBoundary % _plainChunkSize;
@@ -162,7 +172,7 @@ void FileHandler::flush() {
     }
 
     if (_dirtyChunks.empty() && _pendingPlainfileSize == _plainfileSize && !hasMidTruncate)
-        return;
+        return true;
 
     uint64_t numCommitted = committedChunkCount();
     uint64_t numPending = _pendingPlainfileSize == 0 ? 0 :
@@ -199,9 +209,8 @@ void FileHandler::flush() {
         toUpload[0] = std::string();
     }
 
-    // Collect chunks to process without allocating plaintext for gap chunks yet;
-    // large zero fills (e.g. sparse writes) are deferred to batch time to avoid
-    // a memory spike of N * _plainChunkSize for all gap chunks at once.
+    // Collect chunks without allocating plaintext for gap chunks yet: large zero fills are deferred to batch time
+    // to avoid a memory spike of N * _plainChunkSize at once.
     std::vector<PendingChunk> pendingChunks;
     pendingChunks.reserve(toUpload.size());
     for (auto& [ci, plain] : toUpload) {
@@ -214,8 +223,11 @@ void FileHandler::flush() {
 
     // Batch boundaries are determined up front: encrypted chunk size is fixed, so
     // chunksPerBatch is computable without actually encrypting anything.
-    const size_t chunkBatchBytes = _encryptedChunkSize + _hashList->getHashSize();
-    const size_t chunksPerBatch = std::max<size_t>(1, MAX_UPDATE_SERVER_BYTES / chunkBatchBytes);
+    const size_t chunksPerBatch = chunksPerRequest();
+    // Checked on the exact upload set, so an atomic batch is never split.
+    if (atomic && pendingChunks.size() > chunksPerBatch) {
+        return false;
+    }
 
     size_t batchStart = 0;
     while (batchStart < pendingChunks.size()) {
@@ -274,6 +286,7 @@ void FileHandler::flush() {
         " | _encryptedFileSize: " +
         std::to_string(_encryptedFileSize)
     );
+    return true;
 }
 
 void FileHandler::close() {
@@ -301,7 +314,15 @@ void FileHandler::sync(
             std::to_string(newParms.cipherType)
         );
     }
-    _hashList->sync(newParms.key, newParms.hmac, _chunkDataProvider->getCurrentChecksumsFromBridge());
+    // Same version and top hash: the checksums held are current.
+    if (newParms.version != _version || newParms.hmac != _hashList->getTopHash()) {
+        _hashList->sync(
+            newParms.key, newParms.hmac,
+            _chunkDataProvider->getChecksums(
+                newParms.key, newParms.hmac, FileCipher::forType(newParms.cipherType)
+            )
+        );
+    }
     _chunkDataProvider->sync(_version, _encryptedFileSize);
     _chunkReader->sync(newParms);
     _fileMeta = fileMeta;
@@ -324,20 +345,41 @@ void FileHandler::discardPending() {
     _pendingTruncateBoundary = UINT64_MAX;
 }
 
+void FileHandler::beginAtomicWrite() {
+    flush(); // anything pending was written outside the batch, and goes out on its own
+    _atomicWrite = true;
+}
+
+bool FileHandler::commitAtomicWrite() {
+    _atomicWrite = false;
+    if (!upload(true)) {
+        discardPending();
+        return false;
+    }
+    return true;
+}
+
+void FileHandler::rollbackAtomicWrite() {
+    _atomicWrite = false;
+    discardPending();
+}
+
+size_t FileHandler::chunksPerRequest() {
+    return std::max<size_t>(1, MAX_UPDATE_SERVER_BYTES / (_encryptedChunkSize + _hashList->getHashSize()));
+}
+
+// hasMidTruncate: truncate happened during the session but the file was later extended beyond it
 void FileHandler::loadChunkIntoDirty(uint64_t chunkIndex) {
     uint64_t numCommitted = committedChunkCount();
-    // hasMidTruncate: truncate happened during the session but the file was later extended beyond it
     bool hasMidTruncate = isMidTruncateActive();
     uint64_t clearStart = hasMidTruncate ? midTruncateClearStart() : numCommitted;
 
     if (chunkIndex >= numCommitted || chunkIndex >= clearStart) {
-        // Gap or cleared chunk — start with zeros
         _dirtyChunks[chunkIndex] = std::string(_plainChunkSize, '\0');
     } else {
         std::string hash = _hashList->getHash(chunkIndex);
         std::string enc = _chunkDataProvider->getChunk(chunkIndex, _version, hash);
         std::string plain = _chunkEncryptor->decrypt(chunkIndex, {.data = enc, .hmac = hash});
-        // If this is the mid-truncate boundary chunk, zero out data beyond the truncate point
         if (hasMidTruncate) {
             uint64_t boundaryChunk = _pendingTruncateBoundary / _plainChunkSize;
             uint64_t offsetInChunk = _pendingTruncateBoundary % _plainChunkSize;

@@ -36,7 +36,7 @@ Poco::Dynamic::Var VarSerializer::serialize<kvdb::Kvdb>(const kvdb::Kvdb& val) {
     obj->set("publicMeta", serialize(val.publicMeta));
     obj->set("policy", serialize(val.policy));
     obj->set("entries", serialize(val.entries));
-    obj->set("statusCode", serialize(val.statusCode));
+    obj->set("error", serialize(val.error));
     obj->set("schemaVersion", serialize(val.schemaVersion));
     obj->set("groups", serialize(val.groups));
     obj->set("staleGroups", serialize(val.staleGroups));
@@ -64,6 +64,8 @@ Poco::Dynamic::Var VarSerializer::serialize<kvdb::ServerKvdbEntryInfo>(const kvd
     obj->set("key", serialize(val.key));
     obj->set("createDate", serialize(val.createDate));
     obj->set("author", serialize(val.author));
+    obj->set("lastModificationDate", serialize(val.lastModificationDate));
+    obj->set("lastModifier", serialize(val.lastModifier));
     return obj;
 }
 
@@ -77,8 +79,9 @@ Poco::Dynamic::Var VarSerializer::serialize<kvdb::KvdbEntry>(const kvdb::KvdbEnt
     obj->set("publicMeta", serialize(val.publicMeta));
     obj->set("privateMeta", serialize(val.privateMeta));
     obj->set("data", serialize(val.data));
+    obj->set("lastModifierPubKey", serialize(val.lastModifierPubKey));
     obj->set("version", serialize(val.version));
-    obj->set("statusCode", serialize(val.statusCode));
+    obj->set("error", serialize(val.error));
     obj->set("schemaVersion", serialize(val.schemaVersion));
     return obj;
 }

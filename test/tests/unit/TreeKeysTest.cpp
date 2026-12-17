@@ -808,6 +808,29 @@ TEST_F(TreeKeysRemoval, RefreshesTheRemoversPathAndBlanksTheLeaversRest) {
     expectEveryoneSeatedClimbs(group);
 }
 
+TEST_F(TreeKeysRemoval, SECURITY_AReseatKeepsTheSeatAndWrapsToTheKeyTheMemberHasNow) {
+    // Member 5 lost its identity key and has a new one in the Context. Member 35 reseats it: a removal's blanks and
+    // epoch, the seat kept, the remover's path wrapped through the blank to the key member 5 holds now.
+    Group group = create(40, 0);
+    const TestMember before = group.members[5];
+    group.members[5].priv = privmx::crypto::PrivateKey::generateRandom();
+    const std::vector<std::string> ids{group.members[5].userId};
+    const CommitPlan plan = planBy(group, 35, [&](TreeKeys& keys, const TestMember& who) {
+        return keys.planRemoval(group.state, ids, who.userId, who.priv, true);
+    });
+    group.state = applied(group.state, plan);
+    EXPECT_EQ(plan.epoch, 2u);
+    EXPECT_EQ(plan.shape.subjectSeats, Nodes({5}));
+    EXPECT_EQ(plan.shape.blanked, (std::set<std::uint32_t>{31})) << "what the old key could open is gone";
+    EXPECT_TRUE(isSeated(group.state, before.userId)) << "the member keeps its seat";
+    // Everybody seated reaches the new epoch, the reseated member with its new key.
+    expectEveryoneSeatedClimbs(group);
+    // And the old key reaches nothing of it.
+    const ClimbResult stale = climb(group.state, before);
+    EXPECT_NE(stale.failure, ClimbFailure::None);
+    EXPECT_FALSE(stale.grantKey.has_value());
+}
+
 TEST_F(TreeKeysRemoval, SECURITY_RefusesARemoverAmongTheLeaving) {
     // The remover mints the next grant key; removing yourself would hand you the key meant to lock you out.
     const Group group = create(8);
@@ -1338,23 +1361,23 @@ TEST_F(GroupSessionsTest, SECURITY_GivesEachGroupItsOwnStore) {
     const PrivateKey keyB = PrivateKey::generateRandom();
 
     GroupSessions sessions;
-    sessions.of("groupA")->treeKeys()->putGrantKey(1, keyA);
-    sessions.of("groupB")->treeKeys()->putGrantKey(1, keyB);
+    sessions.getOrCreate("groupA")->treeKeys()->putGrantKey(1, keyA);
+    sessions.getOrCreate("groupB")->treeKeys()->putGrantKey(1, keyB);
 
-    EXPECT_EQ(sessions.of("groupA")->treeKeys()->getGrantKey(1)->toBase58(), keyA.toBase58());
-    EXPECT_EQ(sessions.of("groupB")->treeKeys()->getGrantKey(1)->toBase58(), keyB.toBase58());
-    EXPECT_NE(sessions.of("groupA")->treeKeys()->getGrantKey(1)->toBase58(), keyB.toBase58());
+    EXPECT_EQ(sessions.getOrCreate("groupA")->treeKeys()->getGrantKey(1)->toBase58(), keyA.toBase58());
+    EXPECT_EQ(sessions.getOrCreate("groupB")->treeKeys()->getGrantKey(1)->toBase58(), keyB.toBase58());
+    EXPECT_NE(sessions.getOrCreate("groupA")->treeKeys()->getGrantKey(1)->toBase58(), keyB.toBase58());
 }
 
 TEST_F(GroupSessionsTest, ReturnsTheSameStoreForTheSameGroup) {
     GroupSessions sessions;
-    EXPECT_EQ(sessions.of("g").get(), sessions.of("g").get());
-    EXPECT_EQ(sessions.of("g")->treeKeys().get(), sessions.of("g")->treeKeys().get());
+    EXPECT_EQ(sessions.getOrCreate("g").get(), sessions.getOrCreate("g").get());
+    EXPECT_EQ(sessions.getOrCreate("g")->treeKeys().get(), sessions.getOrCreate("g")->treeKeys().get());
 }
 
 TEST_F(GroupSessionsTest, ForgetDetachesWithoutInvalidatingAHeldHandle) {
     GroupSessions sessions;
-    const auto held = sessions.of("g")->treeKeys();
+    const auto held = sessions.getOrCreate("g")->treeKeys();
     held->putGrantKey(1, PrivateKey::generateRandom());
 
     sessions.forget("g");
@@ -1362,32 +1385,32 @@ TEST_F(GroupSessionsTest, ForgetDetachesWithoutInvalidatingAHeldHandle) {
     EXPECT_NO_THROW(held->putGrantKey(2, PrivateKey::generateRandom()));
     EXPECT_TRUE(held->getGrantKey(1).has_value());
 
-    const auto fresh = sessions.of("g")->treeKeys();
+    const auto fresh = sessions.getOrCreate("g")->treeKeys();
     EXPECT_NE(fresh.get(), held.get()) << "the group starts over with an empty store";
     EXPECT_FALSE(fresh->getGrantKey(1).has_value());
 }
 
 TEST_F(GroupSessionsTest, ForgetIsScopedToOneGroup) {
     GroupSessions sessions;
-    const auto storeB = sessions.of("groupB")->treeKeys();
+    const auto storeB = sessions.getOrCreate("groupB")->treeKeys();
     storeB->putGrantKey(1, PrivateKey::generateRandom());
-    sessions.of("groupA")->treeKeys()->putGrantKey(1, PrivateKey::generateRandom());
+    sessions.getOrCreate("groupA")->treeKeys()->putGrantKey(1, PrivateKey::generateRandom());
 
     sessions.forget("groupA");
-    EXPECT_EQ(sessions.of("groupB")->treeKeys().get(), storeB.get()) << "same store, untouched";
-    EXPECT_TRUE(sessions.of("groupB")->treeKeys()->getGrantKey(1).has_value());
+    EXPECT_EQ(sessions.getOrCreate("groupB")->treeKeys().get(), storeB.get()) << "same store, untouched";
+    EXPECT_TRUE(sessions.getOrCreate("groupB")->treeKeys()->getGrantKey(1).has_value());
 }
 
 TEST_F(GroupSessionsTest, DropKeysClearsEveryGroup) {
     GroupSessions sessions;
-    sessions.of("a")->treeKeys()->putGrantKey(1, PrivateKey::generateRandom());
-    sessions.of("b")->treeKeys()->putGrantKey(1, PrivateKey::generateRandom());
+    sessions.getOrCreate("a")->treeKeys()->putGrantKey(1, PrivateKey::generateRandom());
+    sessions.getOrCreate("b")->treeKeys()->putGrantKey(1, PrivateKey::generateRandom());
     ASSERT_EQ(countOf(sessions), 2u);
 
     sessions.dropKeys();
     EXPECT_EQ(countOf(sessions), 0u) << "nothing left in them, so the sessions go with their keys";
-    EXPECT_FALSE(sessions.of("a")->treeKeys()->getGrantKey(1).has_value());
-    EXPECT_FALSE(sessions.of("b")->treeKeys()->getGrantKey(1).has_value());
+    EXPECT_FALSE(sessions.getOrCreate("a")->treeKeys()->getGrantKey(1).has_value());
+    EXPECT_FALSE(sessions.getOrCreate("b")->treeKeys()->getGrantKey(1).has_value());
 }
 
 TEST_F(GroupSessionsTest, ConcurrentGetOfTheSameGroupYieldsOneStore) {
@@ -1397,7 +1420,7 @@ TEST_F(GroupSessionsTest, ConcurrentGetOfTheSameGroupYieldsOneStore) {
     std::vector<std::thread> threads;
     std::vector<TreeKeyCache*> seen(8, nullptr);
     for (std::size_t t = 0; t < seen.size(); ++t) {
-        threads.emplace_back([&sessions, &seen, t]() { seen[t] = sessions.of("g")->treeKeys().get(); });
+        threads.emplace_back([&sessions, &seen, t]() { seen[t] = sessions.getOrCreate("g")->treeKeys().get(); });
     }
     for (std::thread& thread : threads) {
         thread.join();
@@ -1411,7 +1434,7 @@ TEST_F(GroupSessionsTest, ForgetAndDropKeysKeepTheCommitStateAndEpochKeysStayOnC
     // Lifetimes: keys go on connect (the epoch keys excepted), on disconnect and with a deleted group; an unresolved
     // commit and a pending carry survive all three.
     GroupSessions sessions;
-    const auto session = sessions.of("g");
+    const auto session = sessions.getOrCreate("g");
     const PrivateKey key = PrivateKey::generateRandom();
     session->epochKeys.set(1, key);
     session->envelopeGrantEpochs.set("pub", 1);
@@ -1428,7 +1451,7 @@ TEST_F(GroupSessionsTest, ForgetAndDropKeysKeepTheCommitStateAndEpochKeysStayOnC
     session->epochKeys.set(1, key);
     sessions.forget("g");
     EXPECT_FALSE(session->epochKeys.get(1).has_value());
-    EXPECT_EQ(sessions.of("g").get(), session.get());
+    EXPECT_EQ(sessions.getOrCreate("g").get(), session.get());
     EXPECT_TRUE(session->unresolved.has_value());
     EXPECT_TRUE(session->pendingCarry.has_value());
 }

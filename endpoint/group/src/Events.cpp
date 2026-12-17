@@ -95,3 +95,69 @@ GroupDeletedEvent Events::extractGroupDeletedEvent(const core::EventHolder& even
     }
     return *event;
 }
+
+std::string SpaceCreatedEvent::toJSON() const {
+    return core::JsonSerializer<SpaceCreatedEvent>::serialize(*this);
+}
+
+std::shared_ptr<core::SerializedEvent> SpaceCreatedEvent::serialize() const {
+    return std::make_shared<core::SerializedEvent>(
+        core::SerializedEvent{core::EventVarSerializer::getInstance()->serialize(*this)}
+    );
+}
+
+bool Events::isSpaceCreatedEvent(const core::EventHolder& eventHolder) {
+    return eventHolder.type() == "spaceCreated";
+}
+
+SpaceCreatedEvent Events::extractSpaceCreatedEvent(const core::EventHolder& eventHolder) {
+    auto event = std::dynamic_pointer_cast<SpaceCreatedEvent>(eventHolder.get());
+    if (!event) {
+        throw CannotExtractSpaceCreatedEventException();
+    }
+    return *event;
+}
+
+std::string SpaceUpdatedEvent::toJSON() const {
+    return core::JsonSerializer<SpaceUpdatedEvent>::serialize(*this);
+}
+
+std::shared_ptr<core::SerializedEvent> SpaceUpdatedEvent::serialize() const {
+    return std::make_shared<core::SerializedEvent>(
+        core::SerializedEvent{core::EventVarSerializer::getInstance()->serialize(*this)}
+    );
+}
+
+bool Events::isSpaceUpdatedEvent(const core::EventHolder& eventHolder) {
+    return eventHolder.type() == "spaceUpdated";
+}
+
+SpaceUpdatedEvent Events::extractSpaceUpdatedEvent(const core::EventHolder& eventHolder) {
+    auto event = std::dynamic_pointer_cast<SpaceUpdatedEvent>(eventHolder.get());
+    if (!event) {
+        throw CannotExtractSpaceUpdatedEventException();
+    }
+    return *event;
+}
+
+std::string SpaceDeletedEvent::toJSON() const {
+    return core::JsonSerializer<SpaceDeletedEvent>::serialize(*this);
+}
+
+std::shared_ptr<core::SerializedEvent> SpaceDeletedEvent::serialize() const {
+    return std::make_shared<core::SerializedEvent>(
+        core::SerializedEvent{core::EventVarSerializer::getInstance()->serialize(*this)}
+    );
+}
+
+bool Events::isSpaceDeletedEvent(const core::EventHolder& eventHolder) {
+    return eventHolder.type() == "spaceDeleted";
+}
+
+SpaceDeletedEvent Events::extractSpaceDeletedEvent(const core::EventHolder& eventHolder) {
+    auto event = std::dynamic_pointer_cast<SpaceDeletedEvent>(eventHolder.get());
+    if (!event) {
+        throw CannotExtractSpaceDeletedEventException();
+    }
+    return *event;
+}

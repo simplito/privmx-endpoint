@@ -25,8 +25,7 @@ namespace keytree {
 class TreeMath {
 public:
     // The tree layout and statement format this client reads and writes. A group carrying any other version is
-    // refused, never migrated. 3: rung blobs bound to their span, the genesis roster served beside the chain, custom
-    // events bound to their channel, no confirmation tag.
+    // refused, never migrated.
     static constexpr std::uint32_t TREE_VERSION = 3;
 
     // Internal nodes at or below this level carry no key: a bucket of `2^BUCKET_LEVEL` seats is wrapped to leaf by

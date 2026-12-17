@@ -32,6 +32,16 @@ struct ServerMessageInfo {
      * ID of the user who created the message
      */
     std::string author;
+
+    /**
+     * message's last modification timestamp
+     */
+    int64_t lastModificationDate;
+
+    /**
+     * ID of the user who last modified the message
+     */
+    std::string lastModifier;
 };
 
 /**
@@ -59,14 +69,14 @@ struct Message {
     core::Buffer data;
 
     /**
-     * public key of an author of the message
+     * public key of the user who last modified the message
      */
-    std::string authorPubKey;
+    std::string lastModifierPubKey;
 
     /**
-     * status code of retrieval and decryption of the message
+     * Set when retrieval or decryption of the message failed, empty otherwise.
      */
-    int64_t statusCode;
+    std::optional<core::Error> error;
 
     /**
      * Version of the Message data structure and how it is encoded/encrypted
@@ -156,9 +166,9 @@ struct Thread {
     int64_t messagesCount;
 
     /**
-     * status code of retrieval and decryption of the Thread
+     * Set when retrieval or decryption of the Thread failed, empty otherwise.
      */
-    int64_t statusCode;
+    std::optional<core::Error> error;
 
     /**
      * Version of the Thread data structure and how it is encoded/encrypted

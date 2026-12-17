@@ -50,8 +50,7 @@ public:
     static std::int64_t backgroundWindowMs(const server::GroupInfo& group);
 
     // Records one when `group` (a seated, verified read) shows the caller's path needs it, due not before a random
-    // point within a window that grows with the group for the seat that heals first, one window later for any other
-    // (`healsFirst`), so a group's members do not all commit at once. At most one recorded per group.
+    // point within a window that grows with the group (`healsFirst`). At most one recorded per group.
     void scheduleSelfUpdateIfNeeded(const std::string& groupId, const VerifiedGroup& group);
     void scheduleSelfUpdate(const std::string& groupId, std::int64_t windowMs, bool healsFirst, int attempts = 0);
 
@@ -72,10 +71,9 @@ public:
     // The epoch's rungs are known good (this client just checked and committed them).
     void markLadderChecked(const std::string& groupId, std::uint32_t epoch);
 
-    // Runs the group's due ladder checks, then its due self-update (`selfUpdate`); one lost to a concurrent commit
-    // (`isRetryableCommitRejection`) is recorded again, up to MAX_SELF_UPDATE_ATTEMPTS in all. Best-effort: failures
-    // are logged, never thrown.
-    void run(const std::string& groupId, const std::function<void()>& selfUpdate);
+    // The ladder checks first, then the self-update; one lost to a concurrent commit is recorded again, up to
+    // MAX_SELF_UPDATE_ATTEMPTS in all. Best-effort: failures are logged, never thrown.
+    void runDue(const std::string& groupId, const std::function<void()>& selfUpdate);
 
     // On connect: which epochs were checked follows the key cache, which is session state.
     void forgetChecked();

@@ -29,6 +29,12 @@ search::IndexMode VarDeserializer::deserialize<search::IndexMode>(
 );
 
 template<>
+search::IndexDetail VarDeserializer::deserialize<search::IndexDetail>(
+    const Poco::Dynamic::Var& val,
+    const std::string& name
+);
+
+template<>
 search::Document VarDeserializer::deserialize<search::Document>(const Poco::Dynamic::Var& val, const std::string& name);
 
 } // namespace core

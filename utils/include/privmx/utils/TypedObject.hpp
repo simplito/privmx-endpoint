@@ -522,7 +522,6 @@ public:
             get(it->first).initialize();
         }
     }*/
-    // działatyko na obiekty
 protected:
     Poco::Dynamic::Var getInit(const std::string &key) const {
         if (!_map->has(key)) {

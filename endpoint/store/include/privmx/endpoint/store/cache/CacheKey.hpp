@@ -19,15 +19,8 @@ namespace privmx {
 namespace endpoint {
 namespace store {
 
-/**
- * Factory for cache keys used with CacheInterface.
- *
- * Keys follow the pattern: type + SEP + entity_id + SEP + sub_key
- * where SEP is ';', which never appears in UUIDs, Base58, or Base64.
- *
- * Extend this class with new static methods as the cache grows
- * to cover additional entity types (files, messages, keys, etc.).
- */
+// Factory for cache keys used with CacheInterface. Keys follow the pattern: type + SEP + entity_id + SEP + sub_key
+// where SEP is ';', which never appears in UUIDs, Base58, or Base64.
 class CacheKey {
 public:
     CacheKey() = delete;
@@ -35,6 +28,8 @@ public:
     static std::string chunk(const std::string& fileId, uint32_t chunkNumber) {
         return "chunk;" + fileId + ";" + std::to_string(chunkNumber);
     }
+
+    static std::string checksums(const std::string& fileId) { return "checksums;" + fileId; }
 };
 
 } // namespace store

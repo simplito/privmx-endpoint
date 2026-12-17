@@ -60,14 +60,11 @@ public:
     static bool isRetryableCommitRejection(const privmx::endpoint::core::Exception& e);
 
     // Right after a read that verified, before planning on it: completes this client's unresolved commit to the
-    // group, if any (resend, or noticing it landed: the pin is exactly it). Past its window, behind the pin, or
-    // failing again for another op, it is dropped and the caller plans afresh. `mayCompleteOther`: whether a different
-    // op may resend it (every app op; not the deferred self-update).
+    // group, if any. `mayCompleteOther`: whether a different op may resend it.
     Settled settle(const std::string& groupId, const std::string& op, bool mayCompleteOther) const;
 
     // A read to plan a commit for `op` on: verified, with this client's unresolved commit to the group settled first.
-    // nullopt: `op` itself landed (Settled::Done). An unseated read is returned to be refused by the plan, unless
-    // `refuseUnverified` (which throws) is given.
+    // nullopt: `op` itself landed (Settled::Done). `refuseUnverified` throws on an unseated read.
     std::optional<GroupRead> readForCommit(
         const server::GroupGetModel& model,
         keytree::TreeVerifier::Scope scope,

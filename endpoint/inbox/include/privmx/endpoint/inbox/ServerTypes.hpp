@@ -75,8 +75,6 @@ JSON_STRUCT_EXT(PrivateDataV5, core::dynamic::VersionedData, PRIVATE_DATA_V5_FIE
     F(fileCipherType, std::optional<int64_t>)
 JSON_STRUCT_EXT(PublicDataV5, core::dynamic::VersionedData, PUBLIC_DATA_V5_FIELDS);
 
-/////////////// MODELS AND RESULTS ////////////////////////////
-
 #define INBOX_CREATE_MODEL_FIELDS(F)                                                                                   \
     F(resourceId, std::string)                                                                                         \
     F(contextId, std::string)                                                                                          \

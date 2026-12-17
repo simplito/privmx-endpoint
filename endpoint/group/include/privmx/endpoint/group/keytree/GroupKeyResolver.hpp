@@ -65,9 +65,8 @@ class GroupKeyResolver {
 public:
     GroupKeyResolver(TreeKeyCache& cache);
 
-    // `epoch` 0 means current; one past the current fails as `FutureEpoch`. `archive` is the ladder, fetched
-    // separately because it grows with the whole history and is only needed for an older epoch. The caller's
-    // identity comes from `group.ownLeafPosition`.
+    // `epoch` 0 means current; one past the current fails as `FutureEpoch`. `archive` is the ladder, needed only for
+    // an older epoch. The caller's identity comes from `group.ownLeafPosition`.
     ResolveResult resolve(
         const server::GroupInfo& group,
         std::int64_t epoch,
@@ -78,18 +77,12 @@ public:
     static std::optional<std::string> ownUserId(const server::GroupInfo& group);
 
     // An epoch from the bridge, narrowed only when it fits: a wrapped value would name some other, real epoch.
-    // Throws GroupDataIntegrityException. A floor (`eraFloor`, `archivePrunedBelow`) of 0 or below means none and is
-    // clamped to 1, as `ladderFloor` does.
+    // Throws GroupDataIntegrityException. A floor of 0 or below means none and is clamped to 1.
     static std::uint32_t epochOf(std::int64_t value, bool floor = false);
 
-    // The floor nothing below may be reached or repaired: the higher of the era floor and the prune watermark. Never
-    // above `currentEpoch`, the verified epoch: a rotation would then build no rung at all, not even the unit rung,
-    // and cut every earlier epoch off.
-    static std::uint32_t ladderFloor(
-        std::int64_t eraFloor,
-        const std::optional<std::int64_t>& prunedBelow,
-        std::int64_t currentEpoch
-    );
+    // The floor nothing below may be reached or repaired: the era floor, at least 1. Never above `currentEpoch`, or
+    // a rotation would build no rung at all and cut every earlier epoch off.
+    static std::uint32_t ladderFloor(std::int64_t eraFloor, std::int64_t currentEpoch);
 
     // The newest epoch an archive answer may speak of: the verified group's, or a later one the archive was read at
     // (a rotation since the group was read). A floor above both is a lie; one above the group's only is a race.
@@ -98,9 +91,8 @@ public:
     // The lowest node of the caller's keyed path it should self-update over, if any: one blank in the served state
     // (left so by a removal), or set by somebody not seated under it (the creator or an adder), who keeps that key.
     static std::optional<std::uint32_t> nodeNeedingSelfUpdate(const server::GroupInfo& group);
-    // Whether the caller holds the lowest occupied seat under `node` (a node of its own keyed path). That seat heals
-    // the node first; every other seat under it only stands in when it did not, so a node draws one commit, not one
-    // per member under it.
+    // Whether the caller holds the lowest occupied seat under `node`. That seat heals the node first; every other
+    // seat under it only stands in when it did not, so a node draws one commit, not one per member under it.
     static bool healsFirst(const server::GroupInfo& group, std::uint32_t node);
 
     static bool hasTree(const server::GroupInfo& group);
@@ -152,9 +144,8 @@ private:
     // The statements served with the group: the ones its filled nodes cite, and the latest.
     static std::vector<server::GroupTreeCommit> statements(const server::GroupInfo& group);
 
-    // A served rung, or nullopt for one that does not point downwards. The bridge drops those too, but taking its
-    // word for it would trust the one party the threat model assumes may be hostile — an upward rung hands a
-    // removed member a later key.
+    // A served rung, or nullopt for one that does not point downwards. The bridge drops those too, but an upward
+    // rung hands a removed member a later key, so its word is not taken for it.
     static std::optional<ArchiveRung> convertRung(const server::GroupArchiveRung& rung);
 
     ResolveResult resolveWith(
@@ -163,8 +154,7 @@ private:
         const core::PrivateKey& ownUserKey,
         const std::vector<ArchiveRung>& rungs,
         const std::vector<EpochRegistryEntry>& registry,
-        std::uint32_t eraFloor,
-        const std::optional<std::uint32_t>& prunedBelow
+        std::uint32_t eraFloor
     );
 
     TreeKeyCache& _cache;

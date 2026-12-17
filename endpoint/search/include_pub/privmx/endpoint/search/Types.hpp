@@ -22,12 +22,12 @@ namespace endpoint {
 namespace search {
 
 /**
- * Defines the mode in which the Search Index operates, specifically regarding 
+ * Defines the mode in which the Search Index operates, specifically regarding
  * the storage and retrieval of document content.
  */
 enum IndexMode : int64_t {
     /**
-     * IndexMode is UKNOWN or data is unreadable (check statusCode)
+     * IndexMode is UKNOWN or data is unreadable (check error)
      */
     UNKNOWN = 0,
     /**
@@ -44,6 +44,22 @@ enum IndexMode : int64_t {
      * using the Document ID and name.
      */
     WITHOUT_CONTENT = 2,
+};
+
+/**
+ * How much the Index records about where a term occurs in a document, chosen when the Index is created.
+ */
+enum class IndexDetail : int64_t {
+    /**
+     * Term positions too: phrase ("a b") and NEAR queries, and ranking matches by relevance. The default.
+     */
+    FULL = 0,
+    /**
+     * Only which documents hold a term: an Index about 60% smaller that reads fewer pages per search. Phrase, NEAR
+     * and column queries fail, among them a quoted term the tokenizer splits in two ("e-mail"), and every match ranks
+     * the same.
+     */
+    NONE = 1,
 };
 
 /**
@@ -116,9 +132,9 @@ struct SearchIndex {
     IndexMode mode;
 
     /**
-     * status code of retrieval and decryption of the Search Index
+     * Set when retrieval or decryption of the Search Index failed, empty otherwise.
      */
-    int64_t statusCode;
+    std::optional<core::Error> error;
 
     /**
      * Version of the Search Index data structure and how it is encoded/encrypted
@@ -136,6 +152,11 @@ struct SearchIndex {
      * backing it. Members of a stale group cannot read documents written under the current key until then.
      */
     std::vector<std::string> staleGroups;
+
+    /**
+     * What the Index records about term positions, see IndexDetail. FULL for an Index created before it was chosable.
+     */
+    IndexDetail detail;
 };
 
 /**

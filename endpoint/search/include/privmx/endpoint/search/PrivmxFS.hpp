@@ -67,12 +67,21 @@ public:
     bool lock(LockLevel level);
     bool unlock(LockLevel level);
     bool checkReservedLock();
+    void beginAtomicWrite();
+    bool commitAtomicWrite();
+    void rollbackAtomicWrite();
+    bool isJournal() const;
 
     std::shared_ptr<PrivmxSession> session;
     std::string fileId = "";
     std::string path;
     int64_t fh = -1;
     std::string _uuid;
+
+private:
+    void flushJournalFirst();
+
+    bool _unsynced = false;
 };
 
 class PrivmxFS {

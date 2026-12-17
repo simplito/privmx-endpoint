@@ -19,7 +19,7 @@ ContextProvider::ContextProvider(std::function<server::ContextInfo(std::string)>
           return 0;
       }) {}
 
+// Currently there is no way to check whether context data were changed or not.
 bool ContextProvider::isNewerOrSameAsInStorage([[maybe_unused]] const server::ContextInfo& container) {
     return true;
-    // Currently there is no way to check whether context data were changed or not. This issue is adressed already with: PB-45 and the actual method will be updated as soon as the mentioned issue is resolved.
 }

@@ -1,7 +1,9 @@
 #include "privmx/endpoint/search/PrivmxFS.hpp"
 #include "privmx/endpoint/core/ConvertedExceptions.hpp"
+#include "privmx/endpoint/kvdb/KvdbApiImpl.hpp"
 #include "privmx/endpoint/search/DynamicTypes.hpp"
 #include "privmx/endpoint/search/SearchException.hpp"
+#include "privmx/endpoint/store/StoreApiImpl.hpp"
 #include <Poco/UUIDGenerator.h>
 #include <privmx/utils/Logger.hpp>
 #include <string_view>
@@ -52,7 +54,7 @@ PrivmxFile::PrivmxFile(std::shared_ptr<PrivmxSession> session, const std::string
 
 void PrivmxFile::open() {
     LOG_TRACE("PrivmxFile::open - ", fileId)
-    fh = session->storeApi.openFile(fileId);
+    fh = session->storeApi.getImpl()->openFile(fileId, INDEX_READ_SEGMENT_SIZE);
 }
 
 void PrivmxFile::close() {
@@ -69,38 +71,78 @@ privmx::endpoint::core::Buffer PrivmxFile::read(int64_t size, int64_t offset) {
 }
 
 void PrivmxFile::write(const privmx::endpoint::core::Buffer& data, int64_t offset) {
+    flushJournalFirst();
+    _unsynced = true;
     session->storeApi.seekInFile(fh, offset);
     session->storeApi.writeToFile(fh, data);
 }
 
 void PrivmxFile::truncate(int64_t size) {
+    flushJournalFirst();
+    _unsynced = true;
     session->storeApi.seekInFile(fh, size);
     session->storeApi.writeToFile(fh, privmx::endpoint::core::Buffer::from("", 0), true);
 }
 
 void PrivmxFile::sync() {
     session->storeApi.flushFile(fh);
+    _unsynced = false;
+}
+
+bool PrivmxFile::isJournal() const {
+    return path.size() >= 8 && path.compare(path.size() - 8, 8, "-journal") == 0;
+}
+
+// Sends the journal before any later database write, so a crash in between leaves a journal that undoes it.
+// sqlite skips this sync when a too-large batch atomic commit falls back to a journal file.
+void PrivmxFile::flushJournalFirst() {
+    if (isJournal()) {
+        return;
+    }
+    std::shared_ptr<PrivmxFile> journal = session->journal.lock();
+    if (journal && journal->_unsynced) {
+        journal->sync();
+    }
 }
 
 int64_t PrivmxFile::getFileSize() {
     return session->storeApi.getFileSize(fh);
 }
 
+// Syncs on a SHARED lock, the only level at which the file can have changed: while one is held nobody else writes.
+// Both halves of an Index are granted to the same groups, so a Store re-key here means the KVDB half needs one too.
 bool PrivmxFile::lock(LockLevel level) {
     auto result = session->lockApi.lock(fileId, _uuid, static_cast<lock::LockLevel>(level));
-    if (result.success) {
+    if (result.success && level == LockLevel::SHARED) {
         session->storeApi.syncFile(fh);
+        session->kvdbApi.getImpl()->autoRotateKvdbKeys(session->kvdbId);
     }
     return result.success;
 }
 
 bool PrivmxFile::unlock(LockLevel level) {
+    // Keeps the server lock until NONE, which sqlite requests right after: one request instead of two.
+    if (level == LockLevel::SHARED) {
+        return true;
+    }
     auto result = session->lockApi.unlock(fileId, _uuid, static_cast<lock::LockLevel>(level));
     return result.success;
 }
 
 bool PrivmxFile::checkReservedLock() {
     return session->lockApi.checkReservedLock(fileId, _uuid);
+}
+
+void PrivmxFile::beginAtomicWrite() {
+    session->storeApi.getImpl()->beginAtomicWrite(fh);
+}
+
+bool PrivmxFile::commitAtomicWrite() {
+    return session->storeApi.getImpl()->commitAtomicWrite(fh);
+}
+
+void PrivmxFile::rollbackAtomicWrite() {
+    session->storeApi.getImpl()->rollbackAtomicWrite(fh);
 }
 
 std::shared_ptr<PrivmxFS> PrivmxFS::create(std::shared_ptr<PrivmxSession> session) {
@@ -112,6 +154,9 @@ std::shared_ptr<PrivmxFile> PrivmxFS::openFile(const std::string& path) {
     std::string fileId = getFileId(path);
     std::shared_ptr<PrivmxFile> result = std::make_shared<PrivmxFile>(_session, fileId, path);
     result->open();
+    if (result->isJournal()) {
+        _session->journal = result;
+    }
     return result;
 }
 
@@ -124,7 +169,7 @@ void PrivmxFS::deleteFile(const std::string& path) {
     LOG_TRACE("PrivmxFS::deleteFile - ", path, " | kvdbId: ", _session->kvdbId)
     privmx::endpoint::kvdb::KvdbEntry kvdbEntry = _session->kvdbApi.getEntry(_session->kvdbId, path);
     std::string fileId = "";
-    if (kvdbEntry.statusCode == 0) {
+    if (!kvdbEntry.error.has_value()) {
         fileId = kvdbEntry.data.stdString();
     }
     _session->kvdbApi.deleteEntry(_session->kvdbId, path);
@@ -136,12 +181,12 @@ std::string PrivmxFS::getFileId(const std::string& name) {
     LOG_TRACE("PrivmxFS::getFileId - ", name, " | kvdbId: ", _session->kvdbId)
     auto entry = _session->kvdbApi.findEntry(_session->kvdbId, name);
     if (entry.has_value()) {
-        if (entry->statusCode != 0) {
+        if (entry->error.has_value()) {
             throw MalformedInternalFileIdException();
         }
         return entry->data.stdString();
     }
-    int64_t fh = _session->storeApi.createFile(_session->storeId, META, META, 0, true);
+    int64_t fh = _session->storeApi.getImpl()->createFile(_session->storeId, META, META, 0, true, INDEX_PAGE_SIZE);
     std::string fileId = _session->storeApi.closeFile(fh);
     _session->kvdbApi.setEntry(_session->kvdbId, name, META, META, privmx::endpoint::core::Buffer::from(fileId));
     return fileId;

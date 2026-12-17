@@ -101,7 +101,6 @@ bool EventApiImpl::isInternalContextEvent(
     Poco::JSON::Object::Ptr eventData,
     const std::optional<std::string>& internalContextEventType
 ) {
-    //check if type == "custom" and channel == "context/<contextId>/internal"
     LOG_TRACE("EventApiImpl", "isInternalContextEvent", "eventType: " + type)
     if (type == "custom") {
         auto channel = _subscriber.getSubscriptionQuery(subscriptions);
@@ -143,7 +142,6 @@ void EventApiImpl::processNotificationEvent(const std::string& type, const core:
     _guardedExecutor->exec([&, type, notification, channel]() {
         Poco::JSON::Object::Ptr data = notification.data.extract<Poco::JSON::Object::Ptr>();
         auto rawEvent = server::ContextCustomEventData::fromJSON(data);
-        // fix if not internal check
         if (channel == "context/custom/" INTERNAL_EVENT_CHANNEL_NAME "|contextId=" + rawEvent.id) {
             return;
         }
@@ -154,7 +152,7 @@ void EventApiImpl::processNotificationEvent(const std::string& type, const core:
                 .contextId = rawEvent.id,
                 .userId = rawEvent.author.id,
                 .payload = {},
-                .statusCode = core::UserVerificationFailureException().getCode(),
+                .error = core::toPublicError(core::UserVerificationFailureException()),
                 .schemaVersion = EventDataSchema::Version::UNKNOWN
             };
         auto customChannelName = privmx::utils::Utils::split(privmx::utils::Utils::split(channel, "/")[2], "|")[0];
@@ -171,6 +169,7 @@ void EventApiImpl::processDisconnectedEvent() {
     LOG_TRACE("EventApiImpl recived DisconnectedEvent");
 }
 
+// The event key is wrapped to each of `users`, so the application vouches for each pair first.
 void EventApiImpl::emitEventEx(
     const std::string& contextId,
     const std::vector<core::UserWithPubKey>& users,
@@ -178,7 +177,6 @@ void EventApiImpl::emitEventEx(
     Poco::Dynamic::Var encryptedEventData,
     const std::string& encryptionKey
 ) {
-    // The event key is wrapped to each of these, so the application vouches for each pair first.
     _connection.getImpl()->getUserVerifier()->assertKeysVerified(contextId, users);
     server::ContextEmitCustomEventModel model;
     model.contextId = contextId;

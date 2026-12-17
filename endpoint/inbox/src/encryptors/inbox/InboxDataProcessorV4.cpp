@@ -76,7 +76,6 @@ InboxPublicDataV4AsResult InboxDataProcessorV4::unpackPublicOnly(const Poco::Dyn
     return unpackPublic(publicData);
 }
 
-/// PRIVATE METHODS
 InboxPublicDataV4AsResult InboxDataProcessorV4::unpackPublic(const Poco::Dynamic::Var& publicData) {
     InboxPublicDataV4AsResult result;
     result.dataStructureVersion = InboxDataSchema::Version::VERSION_4;

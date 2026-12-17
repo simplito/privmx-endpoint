@@ -41,10 +41,7 @@ namespace keytree {
 class TreeCommits {
 public:
     // Clock skew a statement's `date` may show against the checker's clock, both ways: the bridge's
-    // `CommitStatement.DATE_TOLERANCE_MS`. A reader allows a latest statement twice that ahead of its own clock, its
-    // own skew on top. That bounds how far a member and a misbehaving bridge can push the chain's dates ahead of real
-    // time, which matters because the UserVerifier is asked at each statement's date. It does not bound a freeze:
-    // the bridge takes a commit dated exactly as the statement it extends, however far ahead that one is.
+    // `CommitStatement.DATE_TOLERANCE_MS`. It bounds date creep, not a freeze.
     static constexpr std::uint64_t DATE_TOLERANCE_MS = 10 * 60 * 1000;
 
     // The domain tag of every preimage and sealed label in the key tree; the fields after it use core/BigEndian.hpp.
@@ -75,10 +72,8 @@ public:
         std::map<std::uint32_t, std::string>* subtreeHashes = nullptr
     );
 
-    // The same hash from one seat's view: its leaf, the records on its direct path (the others are absent from
-    // `state.nodes` or ignored) and the hash of each copath node, aligned with `TreeMath::copath`. Throws
-    // std::invalid_argument when the copath hashes do not fit the tree. The `CH` of each direct-path node goes into
-    // `subtreeHashes` when given.
+    // The same hash from one seat's view: its leaf, the records on its direct path and the hash of each copath node,
+    // aligned with `TreeMath::copath`. Throws std::invalid_argument when the copath hashes do not fit the tree.
     static std::string treeHashAlongPath(
         const TreeGroupState& state,
         std::uint32_t position,
@@ -86,13 +81,15 @@ public:
         std::map<std::uint32_t, std::string>* subtreeHashes = nullptr
     );
 
-    // Each list deduplicated and sorted bytewise first.
-    static std::string rosterHash(std::vector<std::string> users, std::vector<std::string> managers);
+    // `H("pmx-tree-roster-v2\0" || u32(n) || lp(userId)*)` over the members, whatever their role, deduplicated and
+    // sorted bytewise first.
+    static std::string rosterHash(std::vector<std::string> members);
 
-    // A group's id, as the bridge derives it at creation: lowercase hex of
-    // `H("pmx-group-id\0" || lp(contextId) || lp(resourceId))`. It ties the id to the resourceId the creator signs
-    // at seq 1, so that statement cannot be served as another group's.
-    static std::string groupId(const std::string& contextId, const std::string& resourceId);
+    // Lowercase hex of `H("pmx-group-id\0" || lp(contextId) || lp(resourceId))`, as the bridge derives it at
+    // creation. It ties the id to the resourceId the creator signs at seq 1.
+    static std::string deriveGroupId(const std::string& contextId, const std::string& resourceId);
+    // `hex(H("pmx-space-id\0" || lp(contextId) || lp(resourceId)))`, as the Bridge derives it.
+    static std::string deriveSpaceId(const std::string& contextId, const std::string& resourceId);
 
     static std::string signedBytes(const CommitStatement& statement);
 
@@ -103,13 +100,12 @@ public:
 
     // Identity of a statement as signed, for caching and for comparing two copies.
     static std::string digest(const CommitStatement& statement);
-    // Injective key of an operation a caller asked for (what a resend after an unknown outcome is matched by):
-    // lp(kind) || lp(part)*, lp = u32 big-endian length || bytes, so no separator a user id could hold makes two
-    // different operations equal.
+    // Injective key of an operation a caller asked for: lp(kind) || lp(part)*, lp = u32 big-endian length || bytes,
+    // so no separator a user id could hold makes two different operations equal.
     static std::string opKey(const std::string& kind, const std::vector<std::string>& parts = {});
 
-    // A statement over the post state a plan describes. The roster lists are the post-commit roster; the deltas
-    // are sorted and deduplicated here (at seq 1 empty: `rosterHash` binds the genesis roster). Unsigned.
+    // A statement over the post state a plan describes. `members` are the members after the commit; the deltas
+    // are sorted and deduplicated here (at seq 1 empty: `rosterHash` binds the genesis members). Unsigned.
     static CommitStatement statementFor(
         const CommitPlan& plan,
         CommitOp op,
@@ -118,28 +114,31 @@ public:
         std::uint64_t keyVersion,
         const std::string& groupPubKey,
         std::uint64_t rosterVersion,
-        const std::vector<std::string>& users,
-        const std::vector<std::string>& managers,
+        const std::vector<std::string>& members,
         const std::string& committer,
-        std::vector<std::string> addedUsers,
-        std::vector<std::string> addedManagers,
-        std::vector<std::string> removed,
-        const std::string& policyHash
+        std::vector<std::string> added,
+        std::vector<std::string> removed
     );
 
-    // `GroupRules` of a policy object (empty = `{}`) and its creator, with `hash` =
-    // `H("pmx-group-policy\0" || lp(creator) || lp(update) || lp(rotateKeys) || lp(updatePolicy)
-    // || lp(ownerCanBeRemovedFromManagers))`, each resolved against the frozen v3 defaults (manager, manager, manager,
-    // yes) and hashed verbatim. Throws std::invalid_argument on a non-object policy, a non-string rule, or a rule outside
-    // the bridge's group grammar (`none`, `all`, or unique alternatives of unique user/manager/owner atoms, no part
-    // empty; `ownerCanBeRemovedFromManagers` yes/no): such a policy is never signed and, served, is an integrity error.
-    static GroupRules rules(const Poco::Dynamic::Var& policy, const std::string& creator);
+    // The fields of a rules object.
+    static const std::vector<std::string>& ruleFields();
 
-    // A policy rule for a member, exactly as the bridge's `PolicyService.userMeetsPolicy`: `,` separates
-    // alternatives, `&` joins atoms that must all hold; `none` is false, `all` true, `user` a roster member, `manager`
-    // a manager, `owner` the creator; `itemOwner` and any unknown atom false. Fails closed: an empty alternative or atom
-    // admits nobody (the bridge sees atom "" and denies too).
-    static bool allows(const std::string& rule, bool member, bool manager, bool owner);
+    // The rules as the bridge serves them. Strict: an object with exactly the eight fields of `ruleFields`, each
+    // "managers", "members" or "nobody"; else std::invalid_argument.
+    static GroupRules parseRules(const Poco::Dynamic::Var& policy);
+
+    // The member of `rules` a field of `ruleFields` names. Throws std::invalid_argument on another name.
+    static std::string& ruleOf(GroupRules& rules, const std::string& field);
+    static const std::string& ruleOf(const GroupRules& rules, const std::string& field);
+
+    // A rule for a member: "managers" a manager, "members" anybody on the roster, "nobody" nobody.
+    static bool allows(const std::string& rule, bool member, bool manager);
+
+    // Every member, whatever the role: both lists of a served roster as one.
+    static std::vector<std::string> memberIds(
+        const std::vector<std::string>& users,
+        const std::vector<std::string>& managers
+    );
 
     // Whether `userId` is on either list of a served roster.
     static bool onRoster(
@@ -148,25 +147,11 @@ public:
         const std::string& userId
     );
 
-    // The role column of the op-effect table, on the rules and roster before `statement`: create none (the
-    // committer is the creator), add `update`, remove `update` (and, removing the creator from the managers,
-    // `ownerCanBeRemovedFromManagers` "yes"), rotate `rotateKeys`, selfUpdate a seat, policy `updatePolicy`. False for
-    // an op without a row.
-    static bool permits(
-        const GroupRules& rules,
-        const CommitStatement& statement,
-        const std::set<std::string>& users,
-        const std::set<std::string>& managers
-    );
-
-    // The roster-delta column of the op-effect table on the roster before `statement`: nullopt when the deltas fit the
-    // op, else what is wrong. Only add and remove carry deltas; an addition names newcomers only (an existing member
-    // cannot be promoted), once each; a removal names members, never its committer. Shared by `TreeVerifier`'s replay
-    // and the check before this client signs.
+    // The member-delta column of the op-effect table on the members before `statement`: nullopt when the deltas fit
+    // the op, else what is wrong. Shared by `TreeVerifier`'s replay and the check before this client signs.
     static std::optional<std::string> deltasProblem(
         const CommitStatement& statement,
-        const std::set<std::string>& users,
-        const std::set<std::string>& managers
+        const std::set<std::string>& members
     );
 
     static server::GroupTreeCommit toWire(const CommitStatement& statement);
@@ -175,10 +160,10 @@ public:
     // of range.
     static CommitStatement fromWire(const server::GroupTreeCommit& wire);
 
-private:
-    // u32 count, then each value length-prefixed.
+    // u32 count, then each value length-prefixed. Spaces' statements encode their id lists the same way.
     static void putList(std::string& out, const std::vector<std::string>& values);
 
+private:
     static std::vector<std::string> sortedUnique(std::vector<std::string> values);
 
     // Throws std::invalid_argument on anything but 64 lowercase hex digits.
@@ -198,14 +183,6 @@ private:
 
     // The wire spelling of an op, "" for one outside the enum.
     static const char* opName(CommitOp op);
-
-    // The v3 rule a statement signs for an absent, "inherit" or "default" value: frozen with the format, NOT the
-    // bridge's context defaults (the context only vetoes). Throws std::invalid_argument on a non-string rule.
-    static std::string resolved(const Poco::JSON::Object::Ptr& policy, const std::string& field, const char* fallback);
-
-    // `rule` checked against the bridge's group-rule grammar (`PolicyService.isValidPolicyEntry` with the values
-    // `validateGroupPolicy` allows), after `resolved`. Throws std::invalid_argument on anything outside it.
-    static std::string grammatical(const std::string& field, std::string rule);
 
     // Throws std::invalid_argument when a wire number does not fit `T`, naming `field`.
     template<typename T>

@@ -34,7 +34,7 @@ namespace privmx {
 namespace endpoint {
 namespace group {
 
-// The verified read a committer made before its own commit: the signed rules, the roster and both
+// The verified read a committer made before its own commit: the served rules, the roster and both
 // metadata planes as they stood then. A carry-forward judges an entry identical to the one it read by these, so a
 // plane honestly written before a narrowing or by a member just removed is carried, and nothing else.
 struct PriorRole {
@@ -49,8 +49,8 @@ class GroupDataSchemaMapper : public core::BaseModuleDataSchemaMapper {
 public:
     GroupDataSchemaMapper(const core::PrivateKey& userPrivKey, const core::Connection& connection);
 
-    // Takes no key: every field of the public plane is signed and none is encrypted. The content key is still
-    // what binds the entry to its epoch and version, through the `publicMetaTag` the caller puts in `data.meta`.
+    // Takes no key: no field of the public plane is encrypted, each is covered by the DIO's checksum. The content
+    // key still binds the entry to its epoch and version, through the `publicMetaTag` the caller puts in `data.meta`.
     Poco::Dynamic::Var encryptPublicMeta(const GroupPublicMetaToEncryptV5& data);
 
     Poco::Dynamic::Var encryptPrivateMeta(const GroupPrivateMetaToEncryptV5& data, const core::EncKey& key);
@@ -66,18 +66,17 @@ public:
     void storeVersionPins(const server::GroupInfo& groupInfo);
 
     // The version pins per group (rosterVersion, publicMetaVersion, privateMetaVersion) for the pin blob, and
-    // stored ones merged back per counter by max. `onPinsMoved` runs (outside the lock) when a counter rose: major
-    // unless the group had no version pin yet.
+    // stored ones merged back per counter by max. `onPinsMoved` runs when a counter rose.
     std::map<std::string, std::array<std::int64_t, 3>> exportVersionPins();
     void importVersionPins(const std::map<std::string, std::array<std::int64_t, 3>>& stored);
     void onPinsMoved(std::function<void(bool major)> callback) { _onPinsMoved = std::move(callback); }
 
+    // Reads the roster head's `membership` block, which carries no signature of its own: call only after
+    // `assertDataIntegrity` on the same `groupInfo`, whose DIO checksum is what makes the block authentic.
     void assertRosterIsAttested(const server::GroupInfo& groupInfo, const core::DecryptedEncKeyV2& rosterKey);
 
-    // A plane's author and whoever wrapped its key must be on the attested roster, and the author must hold `update`
-    // under the group's signed rules. With `prior` (a carry-forward only), an entry identical to the one the
-    // committer read before its own commit is judged by that read's rules and roster instead; any other by the
-    // current ones.
+    // A plane's author and whoever wrapped its key must be on the attested roster, and the author must hold the
+    // plane's rule under the group's served rules. With `prior`, an entry identical to that read is judged by it.
     void assertPublicMetaIsAttested(
         const server::GroupInfo& groupInfo,
         const core::DecryptedEncKeyV2& publicMetaKey,
@@ -93,8 +92,9 @@ public:
     // The same entry as one read before: version, author, key and data. The guard of every carry-forward.
     static bool sameEntry(const server::GroupMetaEntry& now, const server::GroupMetaEntry& then);
 
-    // `HMAC(subkey, epoch | rosterVersion | roster)`. Lists are sorted and length-prefixed so one roster's tag
-    // cannot match another's under a different split; `rosterVersion` binds the counter the monotone pin checks.
+    // `HMAC(subkey, epoch | rosterVersion | members)`: users and managers as one sorted, deduplicated, counted list.
+    // Not their roles, which are the bridge's and change without a new roster entry; `rosterVersion` binds the
+    // counter the monotone pin checks.
     //
     // The suite comes first because it decides what the tag *is*, and it is the container's, never this
     // build's: both ends read it off the key entry they already hold (`EncKey::suite`), so a writer and a
@@ -119,8 +119,12 @@ public:
         const std::vector<core::UserWithPubKey>& managers
     );
 
-    // The served group's rules: signed only on a verified read, which bound them to its latest statement
-    // (`describes`). A plan parses them off the read before it refuses an unseated one, as it always has.
+    // The plane's rule (`editPublicMeta` or `editPrivateMeta`).
+    static const std::string& editRule(const keytree::GroupRules& rules, bool publicPlane) {
+        return publicPlane ? rules.editPublicMeta : rules.editPrivateMeta;
+    }
+
+    // The served group's rules. Throws GroupDataIntegrityException on rules that do not parse.
     static keytree::GroupRules rulesOf(const server::GroupInfo& group);
 
     // The read's rules, roster and planes (a verified read's, but in a plan's prologue, see `rulesOf`).
@@ -135,8 +139,8 @@ public:
         int64_t metaVersion
     );
 
-    // `HMAC(subkey, "privateMeta" | epoch | privateMetaVersion)`. This plane also sign-and-encrypts under the
-    // content key, with every field verified against the one `authorPubKey` the DIO pins.
+    // `HMAC(subkey, "privateMeta" | epoch | privateMetaVersion)`. This plane also encrypts `privateMeta` under the
+    // content key.
     static std::string privateMetaTag(
         core::CryptoSuite suite,
         const std::string& key,
@@ -149,11 +153,12 @@ public:
     static std::string tagSubkey(core::CryptoSuite suite, const std::string& contentKey, const std::string& purpose);
 
     // The status code, plus the roster head's DIO when that code is 0.
-    std::pair<uint32_t, core::DataIntegrityObject> validateDataIntegrity(const server::GroupInfo& groupInfo);
+    std::pair<std::optional<core::Error>, core::DataIntegrityObject> validateDataIntegrity(
+        const server::GroupInfo& groupInfo
+    );
 
     // The routes to the head, publicMeta and privateMeta keys only: every other epoch's key would cost a grant-key
-    // resolution (a read and a ladder descent) for nothing, so a read stays O(1) in the group's epochs. `g` has
-    // passed `validateDataIntegrity`, so it has a head.
+    // resolution for nothing, so a read stays O(1) in the group's epochs.
     static void addReadKeys(
         core::KeyDecryptionAndVerificationRequest& request,
         const server::GroupInfo& g,
@@ -190,13 +195,17 @@ public:
         const server::GroupInfo& info,
         const core::Buffer& publicMeta,
         const core::Buffer& privateMeta,
-        int64_t statusCode,
+        const std::optional<core::Error>& error,
         int64_t schemaVersion
     );
 
     // Straight across: a summary carries no encrypted data, no key entries and no history, so there is nothing
     // to decrypt, verify or checkpoint here.
     static GroupSummary toLibGroupSummary(const server::GroupSummary& info);
+
+    // The public view of a served rules object; empty strings when it does not parse (the caller's status code, or
+    // for a listing its being unverified, says what it is worth).
+    static GroupRules toLibRules(const Poco::Dynamic::Var& policy);
 
     // Overrides base to parse the group's roster envelope instead of EncryptedModuleDataV5.
     core::ModuleInternalMetaV5 decryptInternalMeta(
@@ -206,11 +215,9 @@ public:
 
 private:
     // A plane's key opened, the plane and its key written by somebody on the roster, and the plane's author holding
-    // `update` under the signed rules. Anybody in the context can wrap a key to the group's public grant key and
-    // tag a plane under it; the roster says who belongs to the group and its signed policy who writes its metadata. The
-    // key's wrapper needs no role: a rotator with `rotateKeys` alone legitimately authors the epoch's key entry. With
-    // `prior` (carry-forward only), an entry identical to `readBefore` is judged by that read.
+    // the plane's rule under the served rules. With `prior`, an entry identical to `readBefore` is judged by it.
     static void assertWrittenByMember(
+        bool publicPlane,
         const server::GroupInfo& groupInfo,
         const server::GroupMetaEntry& entry,
         const server::GroupMetaEntry* readBefore,
@@ -228,19 +235,27 @@ private:
         int64_t metaVersion
     );
 
-    // Both metadata planes at once. Only the private plane needs a key; the public plane's key is what attests
-    // it, and that already ran. Returns the lib object plus each plane's DIO, for the duplicate-randomId sweep.
-    std::tuple<Group, core::DataIntegrityObject, core::DataIntegrityObject> decryptMetaPlanes(
+    // Both metadata planes at once, each DIO verified once. Only the private plane needs a key; the public plane's
+    // key is what attests it. Returns the lib object plus both planes, for the attestation and the randomId sweep.
+    std::tuple<Group, DecryptedGroupPublicMetaV5, DecryptedGroupPrivateMetaV5> decryptMetaPlanes(
         const server::GroupInfo& groupInfo,
         const core::DecryptedEncKey& privateMetaKey
+    );
+    DecryptedGroupPublicMetaV5 openPublicPlane(const server::GroupInfo& groupInfo);
+    DecryptedGroupPrivateMetaV5 openPrivatePlane(const server::GroupInfo& groupInfo, const std::string& key);
+
+    // Both planes' attestation, on the meta block the plane's verified DIO covered (absent when it did not verify).
+    void assertMetaIsAttested(
+        bool publicPlane,
+        const server::GroupInfo& groupInfo,
+        const core::DecryptedEncKeyV2& key,
+        const std::optional<PriorRole>& prior,
+        const std::optional<dynamic::MetaBlock>& meta
     );
 
     // Throws GroupHistoryForkException when a counter is below its pin. Call with `_pinMutex` held.
     void assertNotBelowPins(const server::GroupInfo& groupInfo);
 
-    core::DataEncryptorV4 _dataEncryptor;
-    // Own DIO encryptor, for the one envelope `GroupDataEncryptorV5` has no method for: the internal-meta view.
-    core::DIOEncryptorV1 _DIOEncryptor;
     GroupDataEncryptorV5 _groupEncryptor;
     // Monotone pins per group: roster, publicMeta and privateMeta version. A tag stays valid forever, so only a pin
     // refuses a genuinely tagged rollback. The counters move independently, so each is compared on its own.

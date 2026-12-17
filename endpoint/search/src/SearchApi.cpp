@@ -8,13 +8,14 @@ This software is Licensed under the PrivMX Free License.
 See the License for the specific language governing permissions and
 limitations under the License.
 */
+#include <privmx/endpoint/core/CoreException.hpp>
 #include <privmx/endpoint/core/Exception.hpp>
 #include <privmx/endpoint/core/JsonSerializer.hpp>
 
 #include "privmx/endpoint/core/Validator.hpp"
 #include "privmx/endpoint/search/SearchApi.hpp"
 #include "privmx/endpoint/search/SearchApiImpl.hpp"
-#include "privmx/endpoint/search/SearchException.hpp"
+#include "privmx/endpoint/search/Validator.hpp"
 
 using namespace privmx::endpoint;
 using namespace privmx::endpoint::search;
@@ -48,7 +49,8 @@ std::string SearchApi::createSearchIndex(
     const core::Buffer& privateMeta,
     const IndexMode mode,
     const std::optional<core::ContainerPolicy>& policies,
-    const std::vector<core::GroupGrantWithKey>& groups
+    const std::vector<core::GroupGrantWithKey>& groups,
+    const IndexDetail detail
 ) {
     auto impl = getImpl();
     core::Validator::validateId(contextId, "field:contextId ");
@@ -56,7 +58,12 @@ std::string SearchApi::createSearchIndex(
     core::Validator::validateClass<std::vector<core::UserWithPubKey>>(managers, "field:managers ");
     core::Validator::validateEnum<IndexMode>(mode, {IndexMode::WITH_CONTENT, IndexMode::WITHOUT_CONTENT}, "field:mode");
     core::Validator::validateClass<std::vector<core::GroupGrantWithKey>>(groups, "field:groups ");
-    return impl->createSearchIndex(contextId, users, managers, publicMeta, privateMeta, mode, policies, groups);
+    if (detail != IndexDetail::FULL && detail != IndexDetail::NONE) {
+        throw core::InvalidParamsException(
+            "field:detail | Invalid " + std::to_string(static_cast<int64_t>(detail)) + ", allowed values are: 0 1"
+        );
+    }
+    return impl->createSearchIndex(contextId, users, managers, publicMeta, privateMeta, mode, policies, groups, detail);
 }
 
 void SearchApi::updateSearchIndex(
@@ -115,7 +122,7 @@ core::PagingList<SearchIndex> SearchApi::listSearchIndexes(
 ) {
     auto impl = getImpl();
     core::Validator::validateId(contextId, "field:contextId ");
-    core::Validator::validatePagingQuery(pagingQuery, {}, "field:pagingQuery ");
+    Validator::validateSearchIndexPagingQuery(pagingQuery);
     return impl->listSearchIndexes(contextId, pagingQuery);
 }
 
@@ -165,18 +172,28 @@ Document SearchApi::getDocument(const int64_t indexHandle, const int64_t documen
     return impl->getDocument(indexHandle, documentId);
 }
 
-core::PagingList<Document> SearchApi::listDocuments(const int64_t indexHandle, const core::PagingQuery& pagingQuery) {
+core::PagingList<Document> SearchApi::listDocuments(
+    const int64_t indexHandle,
+    const core::PagingQuery& pagingQuery,
+    const bool withTotal
+) {
     auto impl = getImpl();
-    core::Validator::validatePagingQuery(pagingQuery, {}, "field:pagingQuery ");
-    return impl->listDocuments(indexHandle, pagingQuery);
+    Validator::validateListDocumentsPagingQuery(pagingQuery);
+    return impl->listDocuments(indexHandle, pagingQuery, withTotal);
 }
 
 core::PagingList<Document> SearchApi::searchDocuments(
     const int64_t indexHandle,
     const std::string& searchQuery,
-    const core::PagingQuery& pagingQuery
+    const core::PagingQuery& pagingQuery,
+    const bool withTotal
 ) {
     auto impl = getImpl();
-    core::Validator::validatePagingQuery(pagingQuery, {}, "field:pagingQuery ");
-    return impl->searchDocuments(indexHandle, searchQuery, pagingQuery);
+    Validator::validateSearchDocumentsPagingQuery(pagingQuery);
+    return impl->searchDocuments(indexHandle, searchQuery, pagingQuery, withTotal);
+}
+
+void SearchApi::optimizeSearchIndex(const int64_t indexHandle) {
+    auto impl = getImpl();
+    impl->optimizeSearchIndex(indexHandle);
 }

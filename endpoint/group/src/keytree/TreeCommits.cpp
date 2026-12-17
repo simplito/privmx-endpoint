@@ -66,7 +66,7 @@ std::string TreeCommits::childHash(
         return seatHash(state, TreeMath::leafPosition(nodeIndex));
     }
     std::string hash = nodeHash(
-        nodeIndex, state.numLeaves, state.record(nodeIndex),
+        nodeIndex, state.numLeaves, state.findRecord(nodeIndex),
         childHash(state, TreeMath::left(nodeIndex, state.numLeaves), memo),
         childHash(state, TreeMath::right(nodeIndex, state.numLeaves), memo)
     );
@@ -95,50 +95,19 @@ const char* TreeCommits::opName(CommitOp op) {
         return "selfUpdate";
     case CommitOp::Rotate:
         return "rotate";
-    case CommitOp::Policy:
-        return "policy";
+    case CommitOp::Reseat:
+        return "reseat";
     }
     return "";
 }
 
-std::string TreeCommits::resolved(
-    const Poco::JSON::Object::Ptr& policy,
-    const std::string& field,
-    const char* fallback
+std::vector<std::string> TreeCommits::memberIds(
+    const std::vector<std::string>& users,
+    const std::vector<std::string>& managers
 ) {
-    const Poco::Dynamic::Var value = policy.isNull() ? Poco::Dynamic::Var() : policy->get(field);
-    if (value.isEmpty()) {
-        return fallback;
-    }
-    if (!value.isString()) {
-        throw std::invalid_argument("policy rule " + field + " is not a string");
-    }
-    const std::string rule = value.convert<std::string>();
-    return rule == "inherit" || rule == "default" ? fallback : rule;
-}
-
-std::string TreeCommits::grammatical(const std::string& field, std::string rule) {
-    if (rule == "none" || rule == "all") {
-        return rule;
-    }
-    std::set<std::string> alternatives;
-    for (const std::string& alternative : privmx::utils::Utils::split(rule, ",")) {
-        std::vector<std::string> atoms = privmx::utils::Utils::split(alternative, "&");
-        std::sort(atoms.begin(), atoms.end());
-        const bool known = !atoms.empty() && std::all_of(atoms.begin(), atoms.end(), [](const std::string& atom) {
-            return atom == "user" || atom == "manager" || atom == "owner";
-        });
-        std::string canonical;
-        for (const std::string& atom : atoms) {
-            canonical += atom + "&";
-        }
-        if (!known ||
-            std::adjacent_find(atoms.begin(), atoms.end()) != atoms.end() ||
-            !alternatives.insert(canonical).second) {
-            throw std::invalid_argument("policy rule " + field + " is not a group rule: '" + rule + "'");
-        }
-    }
-    return rule;
+    std::vector<std::string> members = users;
+    members.insert(members.end(), managers.begin(), managers.end());
+    return members;
 }
 
 bool TreeCommits::onRoster(
@@ -216,7 +185,7 @@ std::string TreeCommits::treeHashAlongPath(
         const std::string sibling = fromHex32(copathHashes[i]);
         const bool currentIsLeft = current < path[i];
         hash = nodeHash(
-            path[i], state.numLeaves, state.record(path[i]), currentIsLeft ? hash : sibling,
+            path[i], state.numLeaves, state.findRecord(path[i]), currentIsLeft ? hash : sibling,
             currentIsLeft ? sibling : hash
         );
         if (subtreeHashes != nullptr) {
@@ -227,15 +196,21 @@ std::string TreeCommits::treeHashAlongPath(
     return treeHashOver(state.numLeaves, hash);
 }
 
-std::string TreeCommits::rosterHash(std::vector<std::string> users, std::vector<std::string> managers) {
-    std::string preimage = tag("pmx-tree-roster");
-    putList(preimage, sortedUnique(std::move(users)));
-    putList(preimage, sortedUnique(std::move(managers)));
+std::string TreeCommits::rosterHash(std::vector<std::string> members) {
+    std::string preimage = tag("pmx-tree-roster-v2");
+    putList(preimage, sortedUnique(std::move(members)));
     return core::FormatHash::sha256(preimage);
 }
 
-std::string TreeCommits::groupId(const std::string& contextId, const std::string& resourceId) {
+std::string TreeCommits::deriveGroupId(const std::string& contextId, const std::string& resourceId) {
     std::string preimage = tag("pmx-group-id");
+    be::putLp(preimage, contextId);
+    be::putLp(preimage, resourceId);
+    return privmx::utils::Hex::from(core::FormatHash::sha256(preimage));
+}
+
+std::string TreeCommits::deriveSpaceId(const std::string& contextId, const std::string& resourceId) {
+    std::string preimage = tag("pmx-space-id");
     be::putLp(preimage, contextId);
     be::putLp(preimage, resourceId);
     return privmx::utils::Hex::from(core::FormatHash::sha256(preimage));
@@ -244,11 +219,11 @@ std::string TreeCommits::groupId(const std::string& contextId, const std::string
 std::string TreeCommits::signedBytes(const CommitStatement& statement) {
     if (statement.rosterHash.size() != 32 ||
         statement.treeHash.size() != 32 ||
-        statement.policyHash.size() != 32 ||
         statement.prevDigest.size() != (statement.seq == 1 ? 0 : 32)) {
         throw std::invalid_argument("commit statement hashes must be 32 bytes");
     }
-    std::string bytes = tag("pmx-tree-commit");
+    // `-v2`: roles and rules left the statement, so no v1 statement verifies as a v2 one.
+    std::string bytes = tag("pmx-tree-commit-v2");
     be::putLp(bytes, statement.groupId);
     be::putU32(bytes, statement.treeVersion);
     be::putU64(bytes, statement.seq);
@@ -260,7 +235,6 @@ std::string TreeCommits::signedBytes(const CommitStatement& statement) {
     be::putU64(bytes, statement.rosterVersion);
     bytes += statement.rosterHash;
     bytes += statement.treeHash;
-    bytes += statement.policyHash;
     be::putLp(bytes, statement.committer);
     be::putLp(bytes, statement.committerPubKey);
     be::putU32(bytes, statement.committerSeat);
@@ -274,8 +248,7 @@ std::string TreeCommits::signedBytes(const CommitStatement& statement) {
         }
         bytes += node.subtreeHash;
     }
-    putList(bytes, statement.addedUsers);
-    putList(bytes, statement.addedManagers);
+    putList(bytes, statement.added);
     putList(bytes, statement.removed);
     return bytes;
 }
@@ -312,13 +285,10 @@ CommitStatement TreeCommits::statementFor(
     std::uint64_t keyVersion,
     const std::string& groupPubKey,
     std::uint64_t rosterVersion,
-    const std::vector<std::string>& users,
-    const std::vector<std::string>& managers,
+    const std::vector<std::string>& members,
     const std::string& committer,
-    std::vector<std::string> addedUsers,
-    std::vector<std::string> addedManagers,
-    std::vector<std::string> removed,
-    const std::string& policyHash
+    std::vector<std::string> added,
+    std::vector<std::string> removed
 ) {
     CommitStatement statement;
     statement.seq = plan.seq;
@@ -329,9 +299,8 @@ CommitStatement TreeCommits::statementFor(
     statement.keyVersion = keyVersion;
     statement.groupPubKey = groupPubKey;
     statement.rosterVersion = rosterVersion;
-    statement.rosterHash = rosterHash(users, managers);
+    statement.rosterHash = rosterHash(members);
     statement.treeHash = plan.treeHash;
-    statement.policyHash = policyHash;
     statement.committer = committer;
     statement.committerSeat = plan.shape.committerSeat;
     for (const RefreshedNode& refreshed : plan.refreshed) {
@@ -342,8 +311,7 @@ CommitStatement TreeCommits::statementFor(
             }
         );
     }
-    statement.addedUsers = sortedUnique(std::move(addedUsers));
-    statement.addedManagers = sortedUnique(std::move(addedManagers));
+    statement.added = sortedUnique(std::move(added));
     statement.removed = sortedUnique(std::move(removed));
     return statement;
 }
@@ -361,7 +329,6 @@ server::GroupTreeCommit TreeCommits::toWire(const CommitStatement& statement) {
     wire.rosterVersion = static_cast<std::int64_t>(statement.rosterVersion);
     wire.rosterHash = privmx::utils::Hex::from(statement.rosterHash);
     wire.treeHash = privmx::utils::Hex::from(statement.treeHash);
-    wire.policyHash = privmx::utils::Hex::from(statement.policyHash);
     wire.committer = statement.committer;
     wire.committerPubKey = statement.committerPubKey;
     wire.committerSeat = statement.committerSeat;
@@ -372,11 +339,9 @@ server::GroupTreeCommit TreeCommits::toWire(const CommitStatement& statement) {
             }
         );
     }
-    wire.addedUsers = statement.addedUsers;
-    wire.addedManagers = statement.addedManagers;
+    wire.added = statement.added;
     wire.removed = statement.removed;
     wire.signature = privmx::utils::Base64::from(statement.signature);
-    wire.policy = statement.policy;
     return wire;
 }
 
@@ -390,7 +355,7 @@ CommitStatement TreeCommits::fromWire(const server::GroupTreeCommit& wire) {
     bool knownOp = false;
     for (const CommitOp op :
          {CommitOp::Create, CommitOp::Add, CommitOp::Remove, CommitOp::SelfUpdate, CommitOp::Rotate,
-          CommitOp::Policy}) {
+          CommitOp::Reseat}) {
         if (wire.op == opName(op)) {
             statement.op = op;
             knownOp = true;
@@ -412,7 +377,6 @@ CommitStatement TreeCommits::fromWire(const server::GroupTreeCommit& wire) {
     statement.rosterVersion = inRange<std::uint64_t>(wire.rosterVersion, "rosterVersion");
     statement.rosterHash = fromHex32(wire.rosterHash);
     statement.treeHash = fromHex32(wire.treeHash);
-    statement.policyHash = fromHex32(wire.policyHash);
     statement.committer = wire.committer;
     statement.committerPubKey = wire.committerPubKey;
     statement.committerSeat = inRange<std::uint32_t>(wire.committerSeat, "committerSeat");
@@ -424,8 +388,7 @@ CommitStatement TreeCommits::fromWire(const server::GroupTreeCommit& wire) {
             }
         );
     }
-    statement.addedUsers = wire.addedUsers;
-    statement.addedManagers = wire.addedManagers;
+    statement.added = wire.added;
     statement.removed = wire.removed;
     try {
         statement.signature = privmx::utils::Base64::toString(wire.signature);
@@ -440,118 +403,81 @@ CommitStatement TreeCommits::fromWire(const server::GroupTreeCommit& wire) {
             " bytes, expected 64 or 65"
         );
     }
-    statement.policy = wire.policy;
     return statement;
 }
 
-GroupRules TreeCommits::rules(const Poco::Dynamic::Var& policy, const std::string& creator) {
-    Poco::JSON::Object::Ptr object;
-    if (!policy.isEmpty()) {
-        if (policy.type() != typeid(Poco::JSON::Object::Ptr)) {
-            throw std::invalid_argument("a policy is not an object");
+const std::vector<std::string>& TreeCommits::ruleFields() {
+    static const std::vector<std::string> fields{"addMembers",     "removeMembers",  "replaceMemberKeys",
+                                                 "changeRoles",    "changeRules",    "changeVisibility",
+                                                 "editPublicMeta", "editPrivateMeta"};
+    return fields;
+}
+
+GroupRules TreeCommits::parseRules(const Poco::Dynamic::Var& policy) {
+    if (policy.isEmpty() || policy.type() != typeid(Poco::JSON::Object::Ptr)) {
+        throw std::invalid_argument("group rules are not an object");
+    }
+    const Poco::JSON::Object::Ptr object = policy.extract<Poco::JSON::Object::Ptr>();
+    if (object.isNull() || object->size() != ruleFields().size()) {
+        throw std::invalid_argument("group rules hold other fields than the eight rules");
+    }
+    GroupRules result;
+    for (const std::string& field : ruleFields()) {
+        const Poco::Dynamic::Var var = object->get(field);
+        const std::string rule = var.isString() ? var.convert<std::string>() : std::string();
+        if (rule != "managers" && rule != "members" && rule != "nobody") {
+            throw std::invalid_argument("group rule " + field + " is missing or not managers, members or nobody");
         }
-        object = policy.extract<Poco::JSON::Object::Ptr>();
+        ruleOf(result, field) = rule;
     }
-    GroupRules result{
-        .creator = creator,
-        .update = grammatical("update", resolved(object, "update", "manager")),
-        .rotateKeys = grammatical("rotateKeys", resolved(object, "rotateKeys", "manager")),
-        .updatePolicy = grammatical("updatePolicy", resolved(object, "updatePolicy", "manager")),
-        .ownerCanBeRemovedFromManagers = resolved(object, "ownerCanBeRemovedFromManagers", "yes"),
-        .hash = {}
-    };
-    if (result.ownerCanBeRemovedFromManagers != "yes" && result.ownerCanBeRemovedFromManagers != "no") {
-        throw std::invalid_argument("policy rule ownerCanBeRemovedFromManagers is neither yes nor no");
-    }
-    std::string preimage = tag("pmx-group-policy");
-    for (const std::string* value :
-         {&result.creator, &result.update, &result.rotateKeys, &result.updatePolicy,
-          &result.ownerCanBeRemovedFromManagers}) {
-        be::putLp(preimage, *value);
-    }
-    result.hash = core::FormatHash::sha256(preimage);
     return result;
 }
 
-bool TreeCommits::allows(const std::string& rule, bool member, bool manager, bool owner) {
-    for (const std::string& alternative : privmx::utils::Utils::split(rule, ",")) {
-        const std::vector<std::string> atoms = privmx::utils::Utils::split(alternative, "&");
-        bool all = !atoms.empty(); // fails closed: an empty alternative admits nobody
-        for (const std::string& atom : atoms) {
-            all = all &&
-                (atom == "all" ||
-                 (atom == "user" && member) ||
-                 (atom == "manager" && manager) ||
-                 (atom == "owner" && owner));
-        }
-        if (all) {
-            return true;
-        }
+std::string& TreeCommits::ruleOf(GroupRules& rules, const std::string& field) {
+    std::string* const fields[] = {&rules.addMembers,     &rules.removeMembers,  &rules.replaceMemberKeys,
+                                   &rules.changeRoles,    &rules.changeRules,    &rules.changeVisibility,
+                                   &rules.editPublicMeta, &rules.editPrivateMeta};
+    const auto& names = ruleFields();
+    const auto at = std::find(names.begin(), names.end(), field);
+    if (at == names.end()) {
+        throw std::invalid_argument("no group rule " + field);
     }
-    return false;
+    return *fields[at - names.begin()];
 }
 
-bool TreeCommits::permits(
-    const GroupRules& rules,
-    const CommitStatement& statement,
-    const std::set<std::string>& users,
-    const std::set<std::string>& managers
-) {
-    const std::string& committer = statement.committer;
-    const bool manager = managers.count(committer) != 0;
-    const bool member = manager || users.count(committer) != 0;
-    const bool owner = committer == rules.creator;
-    switch (statement.op) {
-    case CommitOp::Create:
-        return true;
-    case CommitOp::Add:
-        return allows(rules.update, member, manager, owner);
-    case CommitOp::Remove: {
-        const bool ownerLeavesManagers = managers.count(rules.creator) != 0 &&
-            std::find(statement.removed.begin(), statement.removed.end(), rules.creator) != statement.removed.end();
-        return allows(rules.update, member, manager, owner) &&
-            (!ownerLeavesManagers || rules.ownerCanBeRemovedFromManagers == "yes");
-    }
-    case CommitOp::Rotate:
-        return allows(rules.rotateKeys, member, manager, owner);
-    case CommitOp::SelfUpdate:
-        return member;
-    case CommitOp::Policy:
-        return allows(rules.updatePolicy, member, manager, owner);
-    }
-    return false;
+const std::string& TreeCommits::ruleOf(const GroupRules& rules, const std::string& field) {
+    return ruleOf(const_cast<GroupRules&>(rules), field);
+}
+
+bool TreeCommits::allows(const std::string& rule, bool member, bool manager) {
+    return (rule == "managers" && manager) || (rule == "members" && member);
 }
 
 std::optional<std::string> TreeCommits::deltasProblem(
     const CommitStatement& statement,
-    const std::set<std::string>& users,
-    const std::set<std::string>& managers
+    const std::set<std::string>& members
 ) {
-    const auto onRoster = [&](const std::string& userId) {
-        return users.count(userId) != 0 || managers.count(userId) != 0;
-    };
-    const bool added = !statement.addedUsers.empty() || !statement.addedManagers.empty();
+    const auto onRoster = [&](const std::string& userId) { return members.count(userId) != 0; };
     switch (statement.op) {
     case CommitOp::Add: {
-        if (!added || !statement.removed.empty()) {
+        if (statement.added.empty() || !statement.removed.empty()) {
             return "an addition adds members and removes none";
         }
         std::set<std::string> newcomers;
-        for (const auto* list : {&statement.addedUsers, &statement.addedManagers}) {
-            for (const std::string& userId : *list) {
-                if (onRoster(userId)) {
-                    return "user '" + userId + "' is already a member";
-                }
-                if (!newcomers.insert(userId).second) {
-                    return "user '" + userId + "' is added twice";
-                }
+        for (const std::string& userId : statement.added) {
+            if (onRoster(userId)) {
+                return "user '" + userId + "' is already a member";
+            }
+            if (!newcomers.insert(userId).second) {
+                return "user '" + userId + "' is added twice";
             }
         }
         return std::nullopt;
     }
-    case CommitOp::Remove: {
-        if (statement.removed.empty() || added) {
-            return "a removal removes members and adds none";
+    case CommitOp::Remove:
+    case CommitOp::Reseat: {
+        if (statement.removed.empty() || !statement.added.empty()) {
+            return "a removal or reseat names members and adds none";
         }
         std::set<std::string> leaving;
         for (const std::string& userId : statement.removed) {
@@ -570,8 +496,7 @@ std::optional<std::string> TreeCommits::deltasProblem(
     case CommitOp::Create:
     case CommitOp::Rotate:
     case CommitOp::SelfUpdate:
-    case CommitOp::Policy:
-        if (added || !statement.removed.empty()) {
+        if (!statement.added.empty() || !statement.removed.empty()) {
             return std::string("a ") + opName(statement.op) + " statement moves no member";
         }
         return std::nullopt;

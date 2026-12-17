@@ -1,0 +1,157 @@
+/*
+PrivMX Endpoint.
+Copyright © 2024 Simplito sp. z o.o.
+
+This file is part of the PrivMX Platform (https://privmx.dev).
+This software is Licensed under the PrivMX Free License.
+
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+#ifndef _PRIVMXLIB_ENDPOINT_GROUP_KEYTREE_SPACELOG_HPP_
+#define _PRIVMXLIB_ENDPOINT_GROUP_KEYTREE_SPACELOG_HPP_
+
+#include <cstdint>
+#include <map>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include <privmx/endpoint/core/crypto/PrivateKey.hpp>
+
+#include "privmx/endpoint/group/ServerTypes.hpp"
+
+namespace privmx {
+namespace endpoint {
+namespace group {
+namespace keytree {
+
+// A Space's history: signed statements chained by digest, each carrying its deltas and a hash of the recipients after
+// it. Which recipients there are, which key is current and who made the Space is what replaying them gives; their
+// roles are not in it (statement version 3). Format: proposals/space-log-format.md.
+
+enum class SpaceOp : std::uint8_t {
+    Create = 1,
+    Add = 2,
+    Remove = 3,
+    Rotate = 4,
+};
+
+struct SpaceLogGroup {
+    std::string groupId;
+    std::uint64_t groupKeyVersion = 0;
+    std::string groupPubKey; // base58-DER
+};
+
+struct SpaceLogUser {
+    std::string userId;
+    std::string pubKey; // base58-DER
+};
+
+// What a statement changes, and a hash of the whole roster after it (`rosterHash`): a statement carries only its
+// deltas, so its size does not grow with the number of recipients.
+struct SpaceStatement {
+    std::string spaceId;
+    std::string contextId;
+    std::uint64_t seq = 0;
+    std::string prevDigest; // raw: empty at seq 1, 32 bytes after
+    SpaceOp op = SpaceOp::Create;
+    std::uint64_t date = 0;
+    std::uint64_t keyVersion = 0;
+    std::string keyCommit;  // raw, 32 bytes
+    std::string rosterHash; // raw, 32 bytes: SpaceLog::rosterHash of the recipients after it
+    std::vector<SpaceLogGroup> addedGroups;
+    std::vector<SpaceLogUser> addedUsers;
+    std::vector<std::string> removedGroups;
+    std::vector<std::string> removedUsers;
+    std::vector<SpaceLogGroup> refreshedGroups; // a recipient group's later epoch and key
+    std::string signer;
+    std::string signerPubKey; // base58-DER
+    std::string via;          // empty: the signer is a recipient themselves; else the recipient group they act through
+    std::string signature;    // raw
+    std::string viaSignature; // raw; empty when `via` is
+};
+
+// What the statements up to `seq` add up to.
+struct SpaceLogState {
+    std::string spaceId;
+    std::string contextId;
+    std::string creator; // the signer of statement 1
+    std::uint64_t seq = 0;
+    std::string digest; // of statement `seq`, raw
+    std::uint64_t keyVersion = 0;
+    std::vector<SpaceLogGroup> groups;
+    std::vector<SpaceLogUser> users;
+    std::map<std::uint64_t, std::string> keyCommits; // by key version
+
+    const SpaceLogUser* user(const std::string& userId) const;
+    const SpaceLogGroup* group(const std::string& groupId) const;
+};
+
+class SpaceLog {
+public:
+    // H("pmx-space-roster-v2\0" || u32(#groups) || (lp(groupId) || u64(groupKeyVersion) || lp(groupPubKey))* by id
+    //   || u32(#users) || (lp(userId) || lp(pubKey))* by id): the recipients, not their roles.
+    static std::string rosterHash(std::vector<SpaceLogGroup> groups, std::vector<SpaceLogUser> users);
+    // Sets the deltas and the rosterHash that take `prior`'s recipients (none for a creation) to `groups` and
+    // `users`: a group whose epoch and key moved is refreshed.
+    static void setRoster(
+        SpaceStatement& statement,
+        const std::optional<SpaceLogState>& prior,
+        const std::vector<SpaceLogGroup>& groups,
+        const std::vector<SpaceLogUser>& users
+    );
+    static std::string keyCommit(const std::string& spaceId, std::uint64_t keyVersion, const std::string& key);
+    // Throws std::invalid_argument for a statement no writer makes (a hash of the wrong size).
+    static std::string signedBytes(const SpaceStatement& statement);
+    static std::string viaBytes(const SpaceStatement& statement);
+    static std::string digest(const SpaceStatement& statement);
+
+    // Sets `signer`'s key and signature; with `viaKey`, the signature of the group the signer acts through.
+    static void sign(
+        SpaceStatement& statement,
+        const core::PrivateKey& signerKey,
+        const std::optional<core::PrivateKey>& viaKey
+    );
+
+    // The state after `statement`, which must be the one that may follow `prior` (std::nullopt: it is the first).
+    // Its signer must be a recipient before it, directly or through a recipient group (whose key co-signs); which
+    // role that recipient has is the Bridge's to check. Throws GroupDataIntegrityException, or
+    // GroupUnauthorizedSignerException for a signature that is not the signer's or a signer with no such standing.
+    static SpaceLogState apply(const std::optional<SpaceLogState>& prior, const SpaceStatement& statement);
+
+    // A rung of the Space's key ladder: the key of version `target` sealed under the key of version `at`, AES-256-GCM
+    // with aad "pmx-space-rung\0" || lp(spaceId) || u64(at) || u64(target), as raw `iv || ciphertext || tag`.
+    static std::string sealRung(
+        const std::string& spaceId,
+        std::uint64_t at,
+        std::uint64_t target,
+        const std::string& atKey,
+        const std::string& targetKey
+    );
+    // The key a rung carries. Throws GroupDataIntegrityException when it does not open under `atKey` and its own span.
+    static std::string openRung(
+        const std::string& spaceId,
+        std::uint64_t at,
+        std::uint64_t target,
+        const std::string& atKey,
+        const std::string& sealed
+    );
+
+    // Verified states as the device keeps them (the Space pin store), by Space id: u32-lp ids, u64 numbers, its
+    // recipients, and one 32-byte commit per key version. Decode is strict: nullopt on anything else.
+    static std::string encodeStates(const std::map<std::string, SpaceLogState>& states);
+    static std::optional<std::map<std::string, SpaceLogState>> decodeStates(const std::string& body);
+
+    static server::SpaceStatement toWire(const SpaceStatement& statement);
+    static SpaceStatement fromWire(const server::SpaceStatement& wire);
+    static std::string opName(SpaceOp op);
+};
+
+} // namespace keytree
+} // namespace group
+} // namespace endpoint
+} // namespace privmx
+
+#endif // _PRIVMXLIB_ENDPOINT_GROUP_KEYTREE_SPACELOG_HPP_

@@ -202,6 +202,19 @@ public:
      *
      * @return subscription query string
      */
+    /**
+     * Builds the subscription query for the state of a Stream Room's media connections.
+     *
+     * Pass the result to `subscribeFor` to start receiving `StreamConnectionStateChangedEvent` for that
+     * Stream Room. Without the subscription the state is tracked and acted on, but no event is delivered.
+     * Unlike the other queries this one is handled locally, because the state never reaches the Bridge.
+     *
+     * @param streamRoomId ID of the Stream Room to listen for the state of
+     *
+     * @return subscription query string
+     */
+    std::string buildConnectionStateSubscriptionQuery(const std::string& streamRoomId);
+
     std::string buildSubscriptionQuery(
         EventType eventType,
         EventSelectorType selectorType,
@@ -384,9 +397,28 @@ public:
      * The resulting set of subscriptions is the current one without `subscriptionsToRemove` plus
      * `subscriptionsToAdd`.
      *
+     * ### Streams which were published again
+     *
+     * A Stream keeps its ID when its publisher unpublishes it and publishes it again, and the media
+     * server stops feeding the subscriptions which were made against the earlier publication. Nothing
+     * in `listStreams` tells the two apart, so this method refuses to work on such a Stream rather than
+     * leave you with a subscription which looks alive and delivers nothing. It throws
+     * `StreamRequiresResubscriptionException`.
+     *
+     * You get there after a `StreamUnpublishedEvent` followed by a `StreamPublishedEvent` for the same
+     * Stream ID, so a reaction to those events is what keeps you out of this exception.
+     *
+     * To subscribe to such a Stream again, pass it in **both** lists in one call. Passing the same
+     * subscription as removed and added is how you say "make this subscription anew", and it is the
+     * only way to do it - removing the Subscriber Stream and creating it again does not bring the media
+     * back. Dropping the Stream by passing it in `subscriptionsToRemove` alone is allowed too.
+     *
      * @param subscriptionHandle handle returned by createSubscriberStream
      * @param subscriptionsToAdd list of subscriptions to add
      * @param subscriptionsToRemove list of subscriptions to remove
+     *
+     * @throw StreamRequiresResubscriptionException when `subscriptionsToAdd` holds a Stream which was
+     * published again and `subscriptionsToRemove` does not hold it as well
      */
     void updateSubscriberStream(
         const SubscriberStreamHandle& subscriptionHandle,
@@ -410,6 +442,21 @@ public:
      * @param enable true drops the frames which fail to decrypt
      */
     void dropBrokenFrames(const std::string& streamRoomId, bool enable);
+
+    /**
+     * Fetches the Stream Room's encryption keys again and hands them to the WebRTC layer.
+     *
+     * Keys are normally kept current by the Stream Room update notification, and a key which went missing
+     * in spite of that is already fetched again by this API on its own, so calling this is not needed in
+     * the ordinary course of things. It is here for an application which knows it has been out of touch
+     * and would rather not wait for the first frame to fail.
+     *
+     * The key the Stream Room encrypts with is left as it was; only the set of keys available for
+     * decryption is refreshed.
+     *
+     * @param streamRoomId ID of the Stream Room whose keys are refreshed
+     */
+    void refreshStreamRoomKeys(const std::string& streamRoomId);
 
     /**
      * Registers a listener for the remote tracks in the Stream Room.

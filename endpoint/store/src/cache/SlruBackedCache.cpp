@@ -49,8 +49,6 @@ void SlruBackedCache::del(const std::string& key) {
     _backend.del(metaKey(key));
 }
 
-// --- private ---
-
 std::string SlruBackedCache::dataKey(const std::string& key) {
     return std::string(DATA_PREFIX) + key;
 }

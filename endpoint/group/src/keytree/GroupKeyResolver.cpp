@@ -57,12 +57,8 @@ std::uint32_t GroupKeyResolver::epochOf(std::int64_t value, bool floor) {
     return static_cast<std::uint32_t>(value);
 }
 
-std::uint32_t GroupKeyResolver::ladderFloor(
-    std::int64_t eraFloor,
-    const std::optional<std::int64_t>& prunedBelow,
-    std::int64_t currentEpoch
-) {
-    const std::int64_t floor = std::max<std::int64_t>({1, eraFloor, prunedBelow.value_or(1)});
+std::uint32_t GroupKeyResolver::ladderFloor(std::int64_t eraFloor, std::int64_t currentEpoch) {
+    const std::int64_t floor = std::max<std::int64_t>(1, eraFloor);
     if (floor > currentEpoch || floor > static_cast<std::int64_t>(std::numeric_limits<std::uint32_t>::max())) {
         throw privmx::endpoint::group::GroupDataIntegrityException("a ladder floor past the last epoch");
     }
@@ -202,8 +198,8 @@ std::optional<std::string> GroupKeyResolver::ownUserId(const server::GroupInfo& 
     return userId;
 }
 
+// A node's left subtree is complete, so its lowest leaf is `2^level - 1` indices to the left of it.
 bool GroupKeyResolver::healsFirst(const server::GroupInfo& group, std::uint32_t node) {
-    // A node's left subtree is complete, so its lowest leaf is `2^level - 1` indices to the left of it.
     const std::uint32_t lowest = TreeMath::leafPosition(node - ((1u << TreeMath::level(node)) - 1));
     const auto& seats = group.leafAssignment.value();
     const auto own = static_cast<std::size_t>(group.ownLeafPosition.value());
@@ -267,7 +263,7 @@ std::optional<std::string> GroupKeyResolver::tamperedBy(
     return std::nullopt;
 }
 
-// `rungs`, `registry`, `eraFloor` and `prunedBelow` are passed in rather than read off the group, which no longer
+// `rungs`, `registry` and `eraFloor` are passed in rather than read off the group, which no longer
 // carries them: the bridge serves the ladder separately, and the walk stays ignorant of where they came from.
 ResolveResult GroupKeyResolver::resolveWith(
     const server::GroupInfo& group,
@@ -275,8 +271,7 @@ ResolveResult GroupKeyResolver::resolveWith(
     const core::PrivateKey& ownUserKey,
     const std::vector<ArchiveRung>& rungs,
     const std::vector<EpochRegistryEntry>& registry,
-    std::uint32_t eraFloor,
-    const std::optional<std::uint32_t>& prunedBelow
+    std::uint32_t eraFloor
 ) {
     ResolveResult result;
     if (!hasTree(group)) {
@@ -297,8 +292,7 @@ ResolveResult GroupKeyResolver::resolveWith(
     }
 
     // 0 asks for the current epoch. Anything else is checked before it is narrowed: a negative or oversized value
-    // must not wrap round into some real epoch, and an epoch past the current one has no key yet — answering it
-    // with the current key would hand out a key under a name it does not have.
+    // must not wrap round into some real epoch, and an epoch past the current one has no key yet.
     if (epoch < 0 || epoch > static_cast<std::int64_t>(std::numeric_limits<std::uint32_t>::max())) {
         result.failure = ResolveFailure::InvalidEpoch;
         return result;
@@ -332,7 +326,7 @@ ResolveResult GroupKeyResolver::resolveWith(
 
     // Step 2: descend the ladder. Verification against the epoch registry happens at every hop.
     LadderKeys ladder(_cache);
-    const DescentResult descent = ladder.descend(currentEpoch, wanted, rungs, registry, eraFloor, prunedBelow);
+    const DescentResult descent = ladder.descend(currentEpoch, wanted, rungs, registry, eraFloor);
     result.brokenSpans = descent.brokenSpans;
     result.reachedEpoch = descent.reachedEpoch;
     if (descent.failure != DescentFailure::None || !descent.key.has_value()) {
@@ -351,11 +345,8 @@ ResolveResult GroupKeyResolver::resolve(
     const core::PrivateKey& ownUserKey,
     const server::GroupGetKeyArchiveResult& archive
 ) {
-    const std::optional<std::uint32_t> prunedBelow = archive.archivePrunedBelow.has_value() ?
-        std::optional<std::uint32_t>(epochOf(archive.archivePrunedBelow.value(), true)) :
-        std::nullopt;
     return resolveWith(
         group, epoch, ownUserKey, toDownwardRungs(archive), registryFromArchive(group, archive),
-        epochOf(archive.eraFloor, true), prunedBelow
+        epochOf(archive.eraFloor, true)
     );
 }

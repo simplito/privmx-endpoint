@@ -11,6 +11,7 @@ limitations under the License.
 
 #include <privmx/crypto/Crypto.hpp>
 #include <privmx/crypto/ecc/Networks.hpp>
+#include <privmx/crypto/ecc/PrivateKey.hpp>
 #include <privmx/crypto/ecc/PublicKey.hpp>
 #include <privmx/utils/Base58.hpp>
 
@@ -50,5 +51,8 @@ string PublicKey::toBase58DER() const {
 /// The verifying half of `PrivateKey::signToCompactSignatureWithHash` — see there for why the message
 /// goes in whole: `ECC::verify` digests it, and hashing first as well would check the wrong digest.
 bool PublicKey::verifyCompactSignatureWithHash(const string& message, const string& signature) const {
+#ifdef PRIVMX_SIGNATURE_COUNTERS
+    SignatureCounters::verifies.fetch_add(1, std::memory_order_relaxed);
+#endif
     return _key.verify(message, signature);
 }

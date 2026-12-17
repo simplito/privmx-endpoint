@@ -23,9 +23,6 @@ limitations under the License.
 
 using namespace privmx::endpoint::core;
 
-/**
- * using acccess token
- */
 std::string BackendRequester::backendRequest(
     const std::string& serverUrl,
     const std::string& accessToken,
@@ -38,7 +35,6 @@ std::string BackendRequester::backendRequest(
     return _backendRequest(serverUrl, headers, method, paramsAsJson);
 }
 
-/** public */
 std::string BackendRequester::backendRequest(
     const std::string& serverUrl,
     const std::string& method,
@@ -76,14 +72,11 @@ std::string BackendRequester::backendRequest(
         request_json->set("method", method);
         request_json->set("params", paramsObject);
 
-        // preparing data to be signed
         std::string requestPayload{utils::Utils::stringify(request_json)};
-        std::string requestData{
-            "POST\n/api\n" + requestPayload + "\n"
-        }; // UPPERCASE(HTTP_METHOD()) + "\n" + URI() + "\n" + RequestBody + "\n";
+        std::string requestData{"POST\n/api\n" + requestPayload + "\n"};
         auto timestamp = utils::Utils::getNowTimestampStr();
         std::string nonce{utils::Base64::from(crypto::Crypto::randomBytes(16))};
-        std::string dataToSign{timestamp + ";" + nonce + ";" + requestData}; //= `${timestamp};${nonce};${requestData}`;
+        std::string dataToSign{timestamp + ";" + nonce + ";" + requestData};
 
         // Do NOT move this onto CryptoSuite: this is the signature authenticating a request to the
         // bridge — a protocol contract with the server, not a container data format. Changing the

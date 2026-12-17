@@ -15,10 +15,13 @@ from e2e_bridge import (
     check_backend_ready,
     create_bridge_docker,
     destroy_bridge_docker,
+    discard_dataset,
+    MongoUnavailable,
     load_runtime_dependencies,
-    prepare_bridge_context,
+    prepare_dataset,
 )
 from e2e_tests import (
+    BridgePool,
     build_list_passthrough_args,
     discover_test_files,
     list_tests,
@@ -182,6 +185,9 @@ def parse_cli_args(argv: Sequence[str]) -> tuple[argparse.Namespace, str | None,
     parser = argparse.ArgumentParser(
         description="Run privmx endpoint e2e GTest binaries with managed Docker fixtures.",
         epilog=(
+            "Every setting above is also readable from a PRIVMX_E2E_<SETTING> variable\n"
+            "(--max-workers from PRIVMX_E2E_MAX_WORKERS, and so on); the flag wins over it.\n"
+            "\n"
             "Examples:\n"
             "  python3 test/runner/e2e_runner.py --setup-python\n"
             "  python3 test/runner/e2e_runner.py\n"
@@ -199,16 +205,32 @@ def parse_cli_args(argv: Sequence[str]) -> tuple[argparse.Namespace, str | None,
     parser.add_argument(
         "--max-workers",
         type=int,
-        default=e2e_common.MAX_WORKERS,
+        default=e2e_common.env_default("PRIVMX_E2E_MAX_WORKERS", e2e_common.DEFAULT_MAX_WORKERS),
         metavar="N",
-        help=f"Maximum number of tests to run in parallel (default: {e2e_common.MAX_WORKERS}).",
+        help=f"Maximum number of tests to run in parallel (default: {e2e_common.DEFAULT_MAX_WORKERS}).",
+    )
+    parser.add_argument(
+        "--timeout-per-test",
+        type=int,
+        default=e2e_common.env_default("PRIVMX_E2E_TIMEOUT_PER_TEST", e2e_common.DEFAULT_TIMEOUT_PER_TEST),
+        metavar="SECONDS",
+        help=f"Timeout for a single test (default: {e2e_common.DEFAULT_TIMEOUT_PER_TEST}).",
+    )
+    parser.add_argument(
+        "--retry-count",
+        type=int,
+        default=e2e_common.env_default("PRIVMX_E2E_RETRY_COUNT", e2e_common.DEFAULT_RETRY_COUNT),
+        metavar="N",
+        help=f"Retries of a failed test, each on a fresh bridge (default: {e2e_common.DEFAULT_RETRY_COUNT}).",
     )
     parser.add_argument(
         "--tests-dir",
+        default=e2e_common.env_default("PRIVMX_E2E_TESTS_DIR", None),
         help=f"Directory containing the e2e test binaries (default: {DEFAULT_TESTS_DIR}).",
     )
     parser.add_argument(
         "--dataset-dir",
+        default=e2e_common.env_default("PRIVMX_E2E_DATASET_DIR", None),
         help=f"Dataset directory used to seed the bridge (default: {DEFAULT_DATASET_DIR}).",
     )
     parser.add_argument(
@@ -225,12 +247,49 @@ def parse_cli_args(argv: Sequence[str]) -> tuple[argparse.Namespace, str | None,
         type=int,
         default=0,
         metavar="N",
-        help="Worker index for --start-bridge; controls container name and host port (3001 + N). Default: 0.",
+        help="Worker index for --start-bridge; controls container name and host port (--bridge-port + N). Default: 0.",
     )
     parser.add_argument(
         "--docker-image",
-        default=e2e_common.DEFAULT_BRIDGE_DOCKER_IMAGE,
-        help=f"Bridge docker image for the test run and for --start-bridge (default: {e2e_common.DEFAULT_BRIDGE_DOCKER_IMAGE}).",
+        default=e2e_common.env_default("PRIVMX_E2E_DOCKER_IMAGE", e2e_common.DEFAULT_BRIDGE_DOCKER_IMAGE),
+        help=f"Bridge docker image for the workers and --start-bridge (default: {e2e_common.DEFAULT_BRIDGE_DOCKER_IMAGE}).",
+    )
+
+    docker_host = parser.add_argument_group(
+        "docker host",
+        "Where the fixtures live, so a run can sit beside other stacks on the same docker host.",
+    )
+    docker_host.add_argument(
+        "--mongo-port",
+        type=int,
+        default=e2e_common.env_default("PRIVMX_E2E_MONGO_PORT", e2e_common.DEFAULT_MONGO_PORT),
+        metavar="PORT",
+        help=f"Host port of MongoDB (default: {e2e_common.DEFAULT_MONGO_PORT}).",
+    )
+    docker_host.add_argument(
+        "--mongo-host",
+        default=e2e_common.env_default("PRIVMX_E2E_MONGO_HOST", e2e_common.DEFAULT_MONGO_HOST_IN_NETWORK),
+        metavar="NAME",
+        help=f"MongoDB's name inside the docker network (default: {e2e_common.DEFAULT_MONGO_HOST_IN_NETWORK}).",
+    )
+    docker_host.add_argument(
+        "--network",
+        default=e2e_common.env_default("PRIVMX_E2E_NETWORK", e2e_common.DEFAULT_DOCKER_NETWORK),
+        metavar="NAME",
+        help=f"Docker network the bridges join (default: {e2e_common.DEFAULT_DOCKER_NETWORK}).",
+    )
+    docker_host.add_argument(
+        "--bridge-port",
+        type=int,
+        default=e2e_common.env_default("PRIVMX_E2E_BRIDGE_PORT", e2e_common.DEFAULT_BRIDGE_BASE_PORT),
+        metavar="PORT",
+        help=f"Host port of the first bridge, worker N takes PORT + N (default: {e2e_common.DEFAULT_BRIDGE_BASE_PORT}).",
+    )
+    docker_host.add_argument(
+        "--name-prefix",
+        default=e2e_common.env_default("PRIVMX_E2E_NAME_PREFIX", e2e_common.DEFAULT_NAME_PREFIX),
+        metavar="PREFIX",
+        help=f"Prefix of the container and database names (default: {e2e_common.DEFAULT_NAME_PREFIX}).",
     )
 
     args, passthrough_args = parser.parse_known_args(argv)
@@ -243,6 +302,20 @@ def parse_cli_args(argv: Sequence[str]) -> tuple[argparse.Namespace, str | None,
         parser.error(str(exc))
 
     return args, gtest_filter, forwarded_args
+
+
+def build_config(args: argparse.Namespace) -> e2e_common.Config:
+    return e2e_common.Config(
+        max_workers=args.max_workers,
+        timeout_per_test=args.timeout_per_test,
+        retry_count=args.retry_count,
+        bridge_docker_image=args.docker_image,
+        mongo_port=args.mongo_port,
+        mongo_host_in_network=args.mongo_host,
+        docker_network=args.network,
+        bridge_base_port=args.bridge_port,
+        name_prefix=args.name_prefix,
+    )
 
 
 def validate_input_paths(test_dir_path: str, init_file_path: str, dataset_dir_path: str) -> None:
@@ -277,12 +350,11 @@ def run_standalone_bridge(index: int, docker_image: str, dataset_dir_path: str) 
     ini_file_path = resolve_dataset_ini_path(dataset_dir_path)
 
     print(f"Starting bridge (index={index}, image={docker_image}) with dataset {dataset_dir_path} ...")
-    bridge_info = create_bridge_docker(index, docker_image, dataset_dir_path)
+    dataset = prepare_dataset(index, docker_image, dataset_dir_path)
     try:
-        prepare_bridge_context(bridge_info, dataset_dir_path)
-    except Exception:
-        destroy_bridge_docker(bridge_info)
-        raise
+        bridge_info = create_bridge_docker(index, docker_image, dataset)
+    finally:
+        discard_dataset(dataset)
 
     print("\n=========================")
     print(f"Bridge URL  : http://localhost:{bridge_info.host_port}")
@@ -309,9 +381,9 @@ def main(
     dataset_dir_path: str,
     run_passthrough_args: Sequence[str],
     selected_filter: str | None,
-    docker_image: str,
-    max_workers: int = e2e_common.MAX_WORKERS,
 ) -> int:
+    max_workers = e2e_common.CONFIG.max_workers
+    docker_image = e2e_common.CONFIG.bridge_docker_image
     validate_input_paths(test_dir_path, init_file_path, dataset_dir_path)
 
     try:
@@ -348,26 +420,30 @@ def main(
     started_clock = e2e_common.clock_now()
     e2e_common.log(f"[RUN-START] {len(scheduled)} tests on {max_workers} workers at {started_clock}")
 
-    with ThreadPoolExecutor(max_workers=max_workers) as executor:
-        futures = [
-            executor.submit(
-                run_single_test,
-                idx,
-                str(test_file),
-                test_name,
-                init_file_path,
-                dataset_dir_path,
-                run_passthrough_args,
-                docker_image,
-            )
-            for idx, (test_file, test_name) in enumerate(scheduled)
-        ]
+    dataset = prepare_dataset(max_workers, docker_image, dataset_dir_path)
+    e2e_common.log(f"[DATASET] migrated and snapshotted in {time.time() - run_started_at:.2f}s")
+    pool = BridgePool(max_workers, dataset, docker_image)
 
-        for future in as_completed(futures):
-            test_name, success, rc, out, err = future.result()
-            print_result(test_name, success, rc, out, err)
-            if not success:
-                failed.append(test_name)
+    try:
+        with ThreadPoolExecutor(max_workers=max_workers) as executor:
+            futures = [
+                executor.submit(run_single_test, pool, str(test_file), test_name, init_file_path, run_passthrough_args)
+                for test_file, test_name in scheduled
+            ]
+
+            for future in as_completed(futures):
+                try:
+                    test_name, success, rc, out, err = future.result()
+                except MongoUnavailable as exc:
+                    print(f"Aborting the run, MongoDB is unavailable: {exc}")
+                    executor.shutdown(wait=False, cancel_futures=True)
+                    return 1
+                print_result(test_name, success, rc, out, err)
+                if not success:
+                    failed.append(test_name)
+    finally:
+        pool.close()
+        discard_dataset(dataset)
 
     total_elapsed = e2e_common.format_elapsed(time.time() - run_started_at)
     e2e_common.log(
@@ -392,6 +468,7 @@ def main(
 
 if __name__ == "__main__":
     args, selected_filter, run_passthrough_args = parse_cli_args(sys.argv[1:])
+    e2e_common.set_config(build_config(args))
     has_explicit_targets = (
         any(value is not None for value in (args.tests_dir, args.dataset_dir)) or args.start_bridge
     )
@@ -406,8 +483,6 @@ if __name__ == "__main__":
     test_dir_path = resolve_tests_dir_path(args.tests_dir or DEFAULT_TESTS_DIR)
     dataset_dir_path = resolve_input_path(args.dataset_dir or DEFAULT_DATASET_DIR)
     init_file_path = resolve_dataset_ini_path(dataset_dir_path)
-    # pre_test reads the image from here; without this --docker-image only reached --start-bridge.
-    e2e_common.DEFAULT_BRIDGE_DOCKER_IMAGE = args.docker_image
 
     result = main(
         test_dir_path,
@@ -415,7 +490,5 @@ if __name__ == "__main__":
         dataset_dir_path,
         run_passthrough_args,
         selected_filter,
-        args.docker_image,
-        args.max_workers,
     )
     raise SystemExit(0 if result == 0 else 1)

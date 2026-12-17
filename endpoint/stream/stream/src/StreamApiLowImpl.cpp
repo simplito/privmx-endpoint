@@ -61,25 +61,15 @@ StreamApiLowImpl::StreamApiLowImpl(
     );
 }
 
+// First no new notification, and the running ones finished (the executor waits for them): only then is the room
+// state torn down, under each room's lock.
 StreamApiLowImpl::~StreamApiLowImpl() {
     LOG_TRACE("~StreamApiLowImpl() Start");
-    // First no new notification, and the running ones finished (the executor waits for them): only then is the room
-    // state torn down, under each room's lock.
     _eventMiddleware->removeNotificationEventListener(_notificationListenerId);
     _eventMiddleware->removeConnectedEventListener(_connectedListenerId);
     _eventMiddleware->removeDisconnectedEventListener(_disconnectedListenerId);
     _guardedExecutor.reset();
-    _streamRoomMap.forAll([&]([[maybe_unused]] std::string key,
-                              std::shared_ptr<privmx::endpoint::stream::StreamApiLowImpl::StreamRoomData> roomValue) {
-        {
-            std::lock_guard<std::recursive_mutex> lock(roomValue->mutex);
-            roomValue->left = true;
-            roomValue->publisherStream.reset();
-            roomValue->subscriberStream.reset();
-        }
-        roomValue->webRtc->closeAll(roomValue->streamRoomId);
-    });
-    _streamRoomMap.clear();
+    closeAllStreamRoomConnections();
     LOG_TRACE("~StreamApiLowImpl Done");
 }
 
@@ -140,9 +130,8 @@ void StreamApiLowImpl::processNotificationEvent(const core::NotificationEvent& n
                 raw, _keyProvider, _groupPrivKeyResolver
             );
         } catch (...) {
-            // E.g. the application's UserVerifier throwing. An update this client could not read may be the re-key
-            // of a removal: a live publication does not go on under the key it replaced. Rethrown, so it is logged
-            // as any failed notification.
+            // An update this client could not read may be the re-key of a removal, so a live publication does not
+            // go on under the key it replaced. Rethrown, so it is logged as any failed notification.
             if (streamRoomData.has_value()) {
                 stopPublication(*streamRoomData.value());
             }
@@ -252,6 +241,32 @@ void StreamApiLowImpl::processConnectedEvent() {
 
 void StreamApiLowImpl::processDisconnectedEvent() {
     LOG_TRACE("StreamApiLowImpl recived DisconnectedEvent");
+    closeAllStreamRoomConnections();
+}
+
+void StreamApiLowImpl::closeAllStreamRoomConnections() {
+    // closes the PeerConnections locally only - the server is not notified, so this is safe on a lost connection
+    _streamRoomMap.forAllLockSave([&]([[maybe_unused]] const std::string& streamRoomId,
+                                      const std::shared_ptr<StreamRoomData>& room) {
+        {
+            std::lock_guard<std::recursive_mutex> lock(room->mutex);
+            room->left = true;
+            if (room->publisherStream) {
+                if (room->publisherStream->streamHandle.has_value()) {
+                    _handleToRoomId.erase(room->publisherStream->streamHandle.value());
+                }
+                room->publisherStream.reset();
+            }
+            if (room->subscriberStream) {
+                if (room->subscriberStream->streamHandle.has_value()) {
+                    _handleToRoomId.erase(room->subscriberStream->streamHandle.value());
+                }
+                room->subscriberStream.reset();
+            }
+        }
+        room->webRtc->closeAll(room->streamRoomId);
+    });
+    _streamRoomMap.clear();
 }
 
 std::shared_ptr<privmx::endpoint::stream::StreamApiLowImpl::StreamRoomData> StreamApiLowImpl::createEmptyStreamRoomData(
@@ -264,9 +279,8 @@ std::shared_ptr<privmx::endpoint::stream::StreamApiLowImpl::StreamRoomData> Stre
     }
     auto streamRoom = getRawStreamRoom(streamRoomId);
     if (isRekeyNeeded(streamRoom)) {
-        // The data channel and the media send under the LOCAL key from the join on: never one a removed member
-        // holds. A member the room does not let re-key (or a re-key that did nothing) joins to receive only: no
-        // LOCAL key, so sending fails closed, and `publishStream` re-keys or is refused.
+        // The data channel and the media send under the LOCAL key from the join on, never one a removed member
+        // holds. A member the room does not let re-key joins to receive only: sending then fails closed.
         try {
             autoRotateStreamRoomKeys(streamRoomId);
             invalidateModuleKeysInCache(streamRoomId);
@@ -282,7 +296,6 @@ std::shared_ptr<privmx::endpoint::stream::StreamApiLowImpl::StreamRoomData> Stre
     std::vector<stream::Key> keys = generateWebRTCKeysFromStreamRoomInfo(streamRoom, sending);
     dataChannelMessageEncryptorV1 = std::make_shared<DataChannelMessageEncryptorV1>(keys);
     webRtc->updateKeys(streamRoomId, keys);
-    // setup event listener
     auto internalSubscriptionQuery{_subscriber.getInternalEventsSubscriptionQuery(streamRoomId)};
     auto updatedStreamRoom{
         _subscriber.buildQuery(EventType::STREAMROOM_UPDATE, EventSelectorType::STREAMROOM_ID, streamRoomId)
@@ -374,7 +387,6 @@ StreamHandle StreamApiLowImpl::createStream(const std::string& streamRoomId) {
     return streamHandle;
 }
 
-// Publishing stream
 StreamPublishResult StreamApiLowImpl::publishStream(const StreamHandle& streamHandle) {
     auto room = getStreamRoomData(streamHandle);
     // Held to the end: a room update arriving meanwhile waits, then sees the live publication. One handled before
@@ -383,11 +395,8 @@ StreamPublishResult StreamApiLowImpl::publishStream(const StreamHandle& streamHa
     if (!room->publisherStream || room->publisherStream->streamHandle != streamHandle) {
         throw StreamHandleNotInitialized();
     }
-    // Where this client starts encrypting outgoing media under the room key — the stream module's equivalent of
-    // the item write the other modules guard. Receiving stays unguarded: decrypting what others publish is a read.
-    //
-    // No `withKeyRefresh` here: the Bridge does not epoch-check stream writes, so the client's own view of
-    // `staleGroups` is the whole trigger, and the re-key has to happen before the room key is used.
+    // Where this client starts encrypting outgoing media — the stream module's equivalent of the item write the
+    // other modules guard. No `withKeyRefresh`: the Bridge does not epoch-check stream writes.
     ensureRoomKeyIsFresh(*room);
     auto streamData = room->publisherStream;
     std::string sdp = room->webRtc->createOfferAndSetLocalDescription(room->streamRoomId, "publisher");
@@ -399,9 +408,8 @@ StreamPublishResult StreamApiLowImpl::publishStream(const StreamHandle& streamHa
     model.offer = sessionDescription;
     auto result = _serverApi->streamPublish(model);
     streamData->sessionId = result.sessionId;
-    // update/set sessionId in webrtc (for Janus - trickle)
+    // For Janus: trickle ICE needs the sessionId.
     room->webRtc->updateSessionId(room->streamRoomId, result.sessionId, std::string("publisher"));
-    // Set remote description
     if (result.answer.has_value()) {
         room->webRtc->setAnswerAndSetRemoteDescription(
             room->streamRoomId, result.answer.value().sdp, result.answer.value().type, "publisher"
@@ -435,9 +443,8 @@ StreamPublishResult StreamApiLowImpl::updateStream(const StreamHandle& streamHan
     model.offer = sessionDescription;
     auto result = _serverApi->streamUpdate(model);
     streamData->sessionId = result.sessionId;
-    // update/set sessionId in webrtc (for Janus - trickle)
+    // For Janus: trickle ICE needs the sessionId.
     room->webRtc->updateSessionId(room->streamRoomId, result.sessionId, std::string("publisher"));
-    // Set remote description
     if (result.answer.has_value()) {
         room->webRtc->setAnswerAndSetRemoteDescription(
             room->streamRoomId, result.answer.value().sdp, result.answer.value().type, "publisher"
@@ -526,7 +533,7 @@ SubscriberStreamHandle StreamApiLowImpl::createSubscriberStream(
     model.subscriptionsToAdd = mapSubscriptions(subscriptions);
     auto subscribeResult = _serverApi->streamsUpdateRemoteSubscriptions(model);
 
-    // update/set sessionId in webrtc (for Janus - trickle)
+    // For Janus: trickle ICE needs the sessionId.
     room->webRtc->updateSessionId(streamRoomId, subscribeResult.sessionId, std::string("subscriber"));
 
     room->subscriberStream = std::make_shared<SubscriptionData>(SubscriptionData{
@@ -555,7 +562,6 @@ void StreamApiLowImpl::updateSubscriberStream(
     if (!room->subscriberStream) {
         throw SubscriberStreamHandleNotInitialized();
     }
-    // Sending Request to Bridge
     server::StreamUpdateRemoteSubscriptionsModel model;
     model.streamRoomId = room->streamRoomId;
     model.subscriptionsToAdd = mapSubscriptions(subscriptionsToAdd);
@@ -563,7 +569,7 @@ void StreamApiLowImpl::updateSubscriberStream(
 
     auto result = _serverApi->streamsUpdateRemoteSubscriptions(model);
 
-    // update/set sessionId in webrtc (for Janus - trickle)
+    // For Janus: trickle ICE needs the sessionId.
     room->webRtc->updateSessionId(room->streamRoomId, result.sessionId, std::string("subscriber"));
 
     // recompute the effective subscription set: (current \ toRemove) + toAdd
@@ -708,19 +714,15 @@ void StreamApiLowImpl::rotateStreamRoomKeys(
     );
 }
 
+// Read, never cached: the cache has no expiry, so a lost re-key would strand the sender on the replaced key. A
+// re-key the policy refuses has thrown by now, and the sender moves here, since streamRoomUpdated may be lost.
 void StreamApiLowImpl::ensureRoomKeyIsFresh(StreamRoomData& room) {
-    // Read, never cached: the module key cache has no expiry, so a lost re-key (or one missed while disconnected)
-    // would leave the sender on the key it replaced for as long as the cache lives.
     auto keys = getNewModuleKeysAndUpdateCache(room.streamRoomId);
     if (isRekeyNeeded(keys)) {
         autoRotateStreamRoomKeys(room.streamRoomId);
         keys = getNewModuleKeysAndUpdateCache(room.streamRoomId);
     }
-    // Backstop: a re-key that did not happen — a caller the room's `rotateKeys` policy refuses — has already
-    // thrown by now, so reaching here still stale would mean the rotation silently did nothing.
     assertRekeyNotNeeded(keys);
-    // The sender moves now: a streamRoomUpdated (ours, or another member's re-key) moves it only when it arrives, or
-    // never if it is lost.
     if (room.localKeyId != keys.currentKeyId) {
         applyRoomKeys(room, getRawStreamRoom(room.streamRoomId));
     }
@@ -811,7 +813,6 @@ std::string StreamApiLowImpl::buildSubscriptionQuery(
 
 std::pair<core::ModuleKeys, int64_t> StreamApiLowImpl::getModuleKeysAndVersionFromServer(std::string moduleId) {
     auto stream = getRawStreamRoom(moduleId);
-    // validate stream Data before returning data
     _streamRoomDataSchemaMapper->assertDataIntegrity(stream);
     return std::make_pair(containerToModuleKeys(stream), stream.version);
 }
@@ -845,6 +846,27 @@ void StreamApiLowImpl::acceptOfferOnReconfigure(const int64_t sessionId, const S
     _serverApi->streamAcceptOffer(model);
 }
 
+void StreamApiLowImpl::restartSubscriberIce(const std::string& streamRoomId) {
+    auto room = getStreamRoomData(streamRoomId);
+    if (!room->subscriberStream) {
+        throw SubscriberStreamHandleNotInitialized();
+    }
+    // the media server owns the subscriber's offer, so the restart is asked for rather than offered
+    server::StreamRestartSubscriberIceModel model;
+    model.streamRoomId = streamRoomId;
+    auto result = _serverApi->streamRestartSubscriberIce(model);
+    room->subscriberStream->sessionId = result.sessionId;
+    room->webRtc->updateSessionId(streamRoomId, result.sessionId, "subscriber");
+    if (!result.offer.has_value()) {
+        // the offer did not come with the answer, so it arrives as a reoffer event and is handled there
+        return;
+    }
+    std::string sdp = room->webRtc->createAnswerAndSetDescriptions(
+        streamRoomId, result.offer.value().sdp, result.offer.value().type, "subscriber"
+    );
+    acceptOfferOnReconfigure(result.sessionId, SdpWithTypeModel{.sdp = sdp, .type = "answer"});
+}
+
 void StreamApiLowImpl::setNewOfferOnReconfigure(const int64_t sessionId, const SdpWithTypeModel& sdp) {
     server::SessionDescription sessionDescription;
     sessionDescription.sdp = sdp.sdp;
@@ -852,7 +874,36 @@ void StreamApiLowImpl::setNewOfferOnReconfigure(const int64_t sessionId, const S
     server::StreamSetNewOfferModel model;
     model.sessionId = sessionId;
     model.offer = sessionDescription;
-    _serverApi->streamSetNewOffer(model);
+    auto result = _serverApi->streamSetNewOffer(model);
+    if (!result.answer.has_value()) {
+        return;
+    }
+    auto connection = findConnectionBySessionId(sessionId);
+    if (!connection.has_value()) {
+        LOG_ERROR("StreamApiLowImpl::setNewOfferOnReconfigure", "no connection holds session ", sessionId)
+        return;
+    }
+    auto room = getStreamRoomData(connection.value().first);
+    room->webRtc->setAnswerAndSetRemoteDescription(
+        room->streamRoomId, result.answer.value().sdp, result.answer.value().type, connection.value().second
+    );
+}
+
+std::optional<std::pair<std::string, std::string>> StreamApiLowImpl::findConnectionBySessionId(
+    const int64_t sessionId
+) {
+    std::optional<std::pair<std::string, std::string>> found;
+    _streamRoomMap.forAll([&](const std::string& streamRoomId, const std::shared_ptr<StreamRoomData>& room) {
+        if (found.has_value()) {
+            return;
+        }
+        if (room->publisherStream && room->publisherStream->sessionId == sessionId) {
+            found = std::make_pair(streamRoomId, std::string("publisher"));
+        } else if (room->subscriberStream && room->subscriberStream->sessionId == sessionId) {
+            found = std::make_pair(streamRoomId, std::string("subscriber"));
+        }
+    });
+    return found;
 }
 
 void StreamApiLowImpl::applyRoomUpdate(StreamRoomData& room, const server::StreamRoomInfo& raw) {
@@ -873,9 +924,8 @@ void StreamApiLowImpl::applyRoomUpdate(StreamRoomData& room, const server::Strea
         }
         applyRoomKeys(room, getRawStreamRoom(room.streamRoomId));
     } catch (const std::exception& e) {
-        // Fail closed: no usable current key (V1 or unopenable), a failed re-key, or a state of another room. Left
-        // running, the publication would keep sending media and data channel frames under the old key. Not
-        // rethrown, so the app still gets its StreamRoomUpdatedEvent; the Bridge's streamUnpublished tells it.
+        // Fail closed: no usable current key, a failed re-key, or a state of another room. Left running, the
+        // publication would keep sending under the old key. Not rethrown: the app still gets its event.
         LOG_ERROR(
             "streamRoomUpdated: no usable fresh key to send under",
             room.publisherStream ? ", stopping the publication: " : ", receiving only: ", e.what()
@@ -940,6 +990,10 @@ std::vector<stream::Key> StreamApiLowImpl::generateWebRTCKeysFromStreamRoomInfo(
         }
     );
     return webRTCKeys;
+}
+
+void StreamApiLowImpl::refreshStreamRoomKeys(const std::string& streamRoomId) {
+    applyRoomKeys(*getStreamRoomData(streamRoomId), getRawStreamRoom(streamRoomId));
 }
 
 std::unordered_map<std::string, privmx::endpoint::core::DecryptedEncKeyV2> StreamApiLowImpl::extractStreamRoomKeys(

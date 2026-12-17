@@ -37,7 +37,7 @@ std::uint32_t GroupOperations::rotationFloorOf(
     const server::GroupGetKeyArchiveResult& archive
 ) {
     const std::uint32_t floor = keytree::GroupKeyResolver::ladderFloor(
-        archive.eraFloor, archive.archivePrunedBelow, keytree::GroupKeyResolver::newestEpoch(group, archive)
+        archive.eraFloor, keytree::GroupKeyResolver::newestEpoch(group, archive)
     );
     if (floor > group.keyVersion) {
         throw privmx::endpoint::group::StalePlan{};
@@ -45,13 +45,92 @@ std::uint32_t GroupOperations::rotationFloorOf(
     return floor;
 }
 
-keytree::GroupRules GroupOperations::requestedRules(const Poco::Dynamic::Var& policy, const std::string& creator) {
+keytree::GroupRules GroupOperations::requestedRules(const Poco::Dynamic::Var& policy) {
     try {
-        return keytree::TreeCommits::rules(policy, creator);
+        return keytree::TreeCommits::parseRules(policy);
     } catch (const std::invalid_argument& e) { throw core::InvalidParamsException(e.what()); }
 }
 
-const VerifiedGroup& GroupOperations::planOn(const GroupRead& read) {
+// The update's fields in `TreeCommits::ruleFields` order.
+std::vector<const std::optional<std::string>*> GroupOperations::fieldsOf(const GroupRulesUpdate& update) {
+    return {&update.addMembers,  &update.removeMembers,    &update.replaceMemberKeys, &update.changeRoles,
+            &update.changeRules, &update.changeVisibility, &update.editPublicMeta,    &update.editPrivateMeta};
+}
+
+Poco::Dynamic::Var GroupOperations::rulesObject(const GroupRulesUpdate& update, const keytree::GroupRules* base) {
+    Poco::JSON::Object::Ptr object = new Poco::JSON::Object();
+    const auto fields = fieldsOf(update);
+    for (std::size_t i = 0; i < fields.size(); ++i) {
+        const std::string& name = keytree::TreeCommits::ruleFields().at(i);
+        object->set(
+            name,
+            fields[i]->has_value() ? fields[i]->value() :
+                base               ? keytree::TreeCommits::ruleOf(*base, name) :
+                                     std::string("managers")
+        );
+    }
+    return object;
+}
+
+void GroupOperations::assertRule(
+    const server::GroupInfo& group,
+    std::string keytree::GroupRules::* rule,
+    const char* ruleName,
+    const std::string& what
+) {
+    const std::optional<std::string> self = keytree::GroupKeyResolver::ownUserId(group);
+    const bool manager = self.has_value() &&
+        std::find(group.managers.begin(), group.managers.end(), self.value()) != group.managers.end();
+    if (!self.has_value() ||
+        !keytree::TreeCommits::allows(GroupDataSchemaMapper::rulesOf(group).*rule, true, manager)) {
+        throw GroupUnauthorizedSignerException(what + " needs the " + ruleName + " rule");
+    }
+}
+
+void GroupOperations::assertMayChangeVisibility(const std::string& groupId) const {
+    GroupRead read = deps.facade.read(VerifiedGroup::pathRead(groupId), keytree::TreeVerifier::Scope::Path, false);
+    if (!read.verified.has_value()) {
+        throw core::InvalidParamsException("only a member of a group can change its visibility");
+    }
+    assertRule(
+        read.verified.value(), &keytree::GroupRules::changeVisibility, "changeVisibility", "a visibility change"
+    );
+}
+
+std::optional<PendingCarry> GroupOperations::narrowing(
+    const server::GroupInfo& group,
+    const Group& mapped,
+    const keytree::GroupRules& rules,
+    const std::vector<std::string>& managers,
+    const PriorRole& prior,
+    const std::string& self
+) {
+    if (mapped.error.has_value()) {
+        return std::nullopt; // nothing attested to carry
+    }
+    const auto keeps = [&](const std::string& userId, bool publicPlane) {
+        const bool manager = std::find(managers.begin(), managers.end(), userId) != managers.end();
+        return keytree::TreeCommits::allows(GroupDataSchemaMapper::editRule(rules, publicPlane), true, manager);
+    };
+    PendingCarry carry{
+        .publicPlane = !keeps(group.publicMeta.author, true),
+        .privatePlane = !keeps(group.privateMeta.author, false),
+        .prior = prior
+    };
+    if (!carry.publicPlane && !carry.privatePlane) {
+        return std::nullopt;
+    }
+    if ((carry.publicPlane && !keeps(self, true)) || (carry.privatePlane && !keeps(self, false))) {
+        throw GroupChangeNeedsAnotherManagerException(
+            "this change would strand metadata whose author loses the rule to write it, and the caller loses that, "
+            "so nobody would carry the metadata forward: a member that keeps the rule, a manager under "
+            "the default rules, has to make the change"
+        );
+    }
+    return carry;
+}
+
+const VerifiedGroup& GroupOperations::requireVerified(const GroupRead& read) {
     if (read.verified.has_value()) {
         return read.verified.value();
     }
@@ -156,14 +235,7 @@ keytree::TreeGroupState GroupOperations::climbForPlanning(
             );
         }
         // Garbled wraps must not let whoever garbled them block their own removal: the state is verified, and a
-        // removal wraps only fresh keys to public ones, so it plans without the climb whatever the blame says. The one
-        // exception uses no server data: a leaf that does not open with the session's key but climbs with a previous
-        // identity key this client was given (adoptPreviousIdentity) is our own key change, and renewLeaf restores
-        // it; planning on would abandon every member's history for nothing, unless the grant key is cached and
-        // history stays reachable anyway (a landed renewal caches it, so a member re-wrapping the leaf edge to the
-        // previous public key cannot bring the refusal back within the epoch). A garbled edge above the leaf opens with neither key, so renewLeaf cannot
-        // fix it and the removal goes on; so does one after a key changed without adoptPreviousIdentity (base
-        // behaviour: the removal abandons history).
+        // removal wraps only fresh keys to public ones, so it plans without the climb. One exception: renewLeaf.
         if (removing != nullptr && climb.failure != keytree::ClimbFailure::NotAMember) {
             const auto cachedGrantKey = cache->getGrantKey(keytree::GroupKeyResolver::epochOf(group->keyVersion));
             const bool historyStillReachable = cachedGrantKey.has_value() &&
@@ -192,7 +264,9 @@ std::string GroupOperations::create(
     const std::vector<core::UserWithPubKey>& managers,
     const core::Buffer& publicMeta,
     const core::Buffer& privateMeta,
-    const std::optional<core::ContainerPolicy>& policies
+    const GroupRulesUpdate& rulesUpdate,
+    const std::optional<std::string>& resourceId,
+    const std::optional<std::string>& visibleTo
 ) const {
     // The creator commits from a seat of its own, like any committer. Checked by
     // key first, which needs no request; the id the seat is planned under is checked again once it is known.
@@ -210,11 +284,15 @@ std::string GroupOperations::create(
     }
 
     // Empty rosters: the metadata key is wrapped once to the group's own grant key, and members open it by climbing.
-    // The policy settles the suite the metadata key is minted under; a group carries one from creation.
-    auto ctx = deps.facade.prepareCreate(
-        contextId,
-        policies.has_value() ? std::make_optional<core::ContainerPolicyWithoutItem>(policies.value()) : std::nullopt
-    );
+    // A group's `policy` field holds its rules, not a container policy, so there is nothing here that could
+    // name a crypto suite: the metadata key is minted under this build's default. Every later read takes the
+    // suite from the key's own frame, so the group keeps the format it was created with.
+    auto ctx = deps.facade.prepareCreate(contextId, std::nullopt);
+    if (resourceId.has_value()) {
+        // Before anything is signed: the first statement, the DIOs and the roster entry all name the group by it.
+        ctx.resourceId = resourceId.value();
+        ctx.dio.resourceId = resourceId.value();
+    }
     const std::string creatorId = ctx.dio.creatorUserId;
     if (std::none_of(members.begin(), members.end(), [&](const keytree::TreeMember& m) {
             return m.userId == creatorId && m.publicKey == ownKey;
@@ -276,6 +354,7 @@ std::string GroupOperations::create(
     model.users = core::EndpointUtils::usersWithPubKeyToIds(users);
     model.managers = core::EndpointUtils::usersWithPubKeyToIds(managers);
     model.groupPubKey = groupPubKeyStr;
+    model.visibleTo = visibleTo;
     model.type = GROUP_TYPE_FILTER_FLAG;
     const auto selfAddressed = deps.facade.buildGroupKeyEntries(
         {core::GroupGrantWithKey{
@@ -290,53 +369,40 @@ std::string GroupOperations::create(
         .keyId = selfAddressed.at(0).keyId, .groupEpoch = 1, .data = selfAddressed.at(0).data
     };
     model.tree = keytree::TreeWire::toCreateTree(plan);
-    // The policy is signed into the chain: the statement carries it, and every later one its hash.
-    //
-    // The suite settled above is written into it even when the caller named none. A group is the one
-    // container that can lose the ability to open its own key — a removal whose climb is broken
-    // abandons history (`GroupOperations::removeUsers`), and from there `suiteOf` has nothing left to
-    // read the suite from. Recorded here it is readable from the served policy forever, so a
-    // history-abandoning re-key keeps the group's format instead of taking the removing client's
-    // build default.
-    //
-    // Only groups do this. For a container with files, "the policy names no suite" and "the policy
-    // names the default suite" pick different file formats (`FileCipher::forContainerSuite`), so
-    // stamping would quietly move new files off the build's default; groups have no files.
-    core::ContainerPolicy policyWithSuite = policies.value_or(core::ContainerPolicy{});
-    policyWithSuite.cryptoSuite = ctx.key.suite.policyValue();
-    const Poco::Dynamic::Var policy = core::Factory::createPolicyServerObject(policyWithSuite);
-    const keytree::GroupRules rules = requestedRules(policy, creatorId);
+    // The rules are the bridge's, sent beside the statement and not signed.
+    const Poco::Dynamic::Var policy = rulesObject(rulesUpdate, nullptr);
+    const keytree::GroupRules rules = requestedRules(policy);
+    model.policy = policy;
     // Commit B: a creator who could not write its own metadata would leave every member's read of the new group
     // refused. Refused before anything is signed.
     const std::vector<std::string> managerIds = core::EndpointUtils::usersWithPubKeyToIds(managers);
     const bool creatorManages = std::find(managerIds.begin(), managerIds.end(), creatorId) != managerIds.end();
-    if (!keytree::TreeCommits::allows(rules.update, true, creatorManages, true)) {
+    if (!keytree::TreeCommits::allows(rules.editPublicMeta, true, creatorManages) ||
+        !keytree::TreeCommits::allows(rules.editPrivateMeta, true, creatorManages)) {
         throw core::InvalidParamsException(
-            "the creator must hold update under the group's policy to write its metadata"
+            "the creator must hold editPublicMeta and editPrivateMeta under the group's rules to write its metadata"
         );
     }
     // The group has no id until the bridge stores it, so the first statement names the resourceId instead.
+    std::vector<std::string> memberIds;
+    for (const keytree::TreeMember& member : members) {
+        memberIds.push_back(member.userId);
+    }
     keytree::CommitStatement statement = keytree::TreeCommits::statementFor(
-        plan, keytree::CommitOp::Create, ctx.resourceId, CommitEngine::commitDate(), 1, groupPubKeyStr, 1,
-        core::EndpointUtils::usersWithPubKeyToIds(users), core::EndpointUtils::usersWithPubKeyToIds(managers),
-        creatorId, {}, {}, {}, // the genesis roster is bound by rosterHash; the bridge serves it beside the chain
-        rules.hash
+        plan, keytree::CommitOp::Create, ctx.resourceId, CommitEngine::commitDate(), 1, groupPubKeyStr, 1, memberIds,
+        creatorId, {}, {} // the genesis members are bound by rosterHash; the bridge serves them beside the chain
     );
-    statement.policy = policy;
     keytree::TreeCommits::sign(statement, deps.userPrivKey);
     model.commit = keytree::TreeCommits::toWire(statement);
 
     auto result = deps.serverApi.groupCreate(model);
     // The bridge derives the id from the signed resourceId; any other id is not the group this statement created.
-    if (result.groupId != keytree::TreeCommits::groupId(contextId, ctx.resourceId)) {
+    if (result.groupId != keytree::TreeCommits::deriveGroupId(contextId, ctx.resourceId)) {
         throw GroupDataIntegrityException("the new group's id does not follow from its resourceId");
     }
-    deps.treeVerifier.pinCommitted(
-        result.groupId, contextId, statement, core::EndpointUtils::usersWithPubKeyToIds(users),
-        core::EndpointUtils::usersWithPubKeyToIds(managers), rules
-    );
+    deps.treeVerifier.pinCommitted(result.groupId, contextId, statement, memberIds);
     deps.facade.savePins(); // an own commit is in the store before the call returns
-    const auto cache = deps.sessions.of(result.groupId)->treeKeys();
+    const auto cache = deps.sessions.getOrCreate(result.groupId)->treeKeys();
     cache->putGrantKey(1, plan.grantKey);
     return result.groupId;
 }
@@ -392,9 +458,8 @@ void GroupOperations::add(const std::string& groupId, const std::vector<GroupMem
         throw core::Exception("bridge did not allocate a seat for every newcomer");
     }
 
-    // Handle for the whole operation
-    const auto cache = deps.sessions.of(groupId)->treeKeys();
-    const VerifiedGroup& verified = planOn(read);
+    const auto cache = deps.sessions.getOrCreate(groupId)->treeKeys();
+    const VerifiedGroup& verified = requireVerified(read);
     const keytree::TreeGroupState state = climbForPlanning(verified, cache);
     // The bridge's seat numbers index the plan's arrays: each must be a free seat of the tree the newcomers grow (H2).
     const auto seatLimit = static_cast<std::int64_t>(state.numLeaves) + static_cast<std::int64_t>(newMembers.size());
@@ -416,8 +481,6 @@ void GroupOperations::add(const std::string& groupId, const std::vector<GroupMem
     std::vector<core::UserWithPubKey> newcomerKeys;
     std::vector<keytree::TreeMember> treeNewcomers;
     std::vector<std::string> newcomerIds;
-    std::vector<std::string> addedUsers;
-    std::vector<std::string> addedManagers;
     for (const GroupMemberToAdd& newMember : newMembers) {
         const std::string& id = newMember.user.userId;
         const bool manager = newMember.role == "manager";
@@ -431,7 +494,6 @@ void GroupOperations::add(const std::string& groupId, const std::vector<GroupMem
         newcomerIds.push_back(id);
         (manager ? roster.managers : roster.users)
             .push_back(core::UserWithPubKey{.userId = id, .pubKey = std::string()});
-        (manager ? addedManagers : addedUsers).push_back(id);
         model.members.push_back(server::GroupAddMemberEntry{.userId = id, .role = newMember.role});
     }
     // The newcomers' paths are filled to these keys, as the caller's word for them; existing members' keys go through
@@ -470,13 +532,11 @@ void GroupOperations::add(const std::string& groupId, const std::vector<GroupMem
     model.transition = keytree::TreeWire::toAdditionTransition(plan, currentEpoch);
     model.expectedKeyVersion = currentEpoch;
     model.expectedRosterVersion = currentGroup.rosterVersion;
-    const keytree::GroupRules rules = GroupDataSchemaMapper::rulesOf(verified);
-    const std::vector<std::string> users = core::EndpointUtils::usersWithPubKeyToIds(roster.users);
-    const std::vector<std::string> managers = core::EndpointUtils::usersWithPubKeyToIds(roster.managers);
+    // Who joins is signed; in which role is the bridge's, taken from `model.members`.
+    const std::vector<std::string> members = roster.memberIds();
     keytree::CommitStatement statement = keytree::TreeCommits::statementFor(
         plan, keytree::CommitOp::Add, groupId, CommitEngine::commitDate(), static_cast<std::uint64_t>(currentEpoch),
-        currentGroup.groupPubKey, static_cast<std::uint64_t>(newRosterVersion), users, managers, adderId, addedUsers,
-        addedManagers, {}, rules.hash
+        currentGroup.groupPubKey, static_cast<std::uint64_t>(newRosterVersion), members, adderId, newcomerIds, {}
     );
     engine.chainTo(statement, verified);
     keytree::TreeCommits::sign(statement, deps.userPrivKey);
@@ -493,8 +553,8 @@ void GroupOperations::add(const std::string& groupId, const std::vector<GroupMem
             .send = [&serverApi = deps.serverApi, sent] { serverApi.groupAddMembers(*sent); },
             .landed =
                 [&treeVerifier = deps.treeVerifier, invalidate = deps.facade.invalidateModuleKeys, groupId,
-                 contextId = currentGroup.contextId, statement, users, managers, rules] {
-                    treeVerifier.pinCommitted(groupId, contextId, statement, users, managers, rules);
+                 contextId = currentGroup.contextId, statement, members] {
+                    treeVerifier.pinCommitted(groupId, contextId, statement, members);
                     invalidate(groupId);
                 }
         }
@@ -512,9 +572,7 @@ std::vector<keytree::ArchiveRung> GroupOperations::buildRotationRungs(
     keytree::LadderKeys ladder(cache);
     // Never a floor lower than one this session has seen: a bridge under-reporting it gets no rung below it.
     std::uint32_t floor = cache.raiseFloor(
-        keytree::GroupKeyResolver::ladderFloor(
-            group->eraFloor.value_or(1), group->archivePrunedBelow, group->keyVersion
-        )
+        keytree::GroupKeyResolver::ladderFloor(group->eraFloor.value_or(1), group->keyVersion)
     );
     // What the rungs are checked against before submitting: the chain, never the cache. Without skip targets that is
     // the verified group's own key (the unit rung's target); with them, the openers' keys (`fetchKeyArchive`).
@@ -589,14 +647,15 @@ std::vector<keytree::ArchiveRung> GroupOperations::buildRotationRungs(
 std::optional<bool> GroupOperations::remove(
     const std::string& groupId,
     const std::vector<std::string>& userIds,
-    PriorRole& prior
+    PriorRole& prior,
+    bool reseat
 ) const {
     // Every departing member's path, because one commit covers their union — and one epoch covers the batch, where
     // removing them one at a time would stale every container the group can read once per member.
     std::vector<std::string> leavingIds = userIds;
     std::sort(leavingIds.begin(), leavingIds.end());
     leavingIds.erase(std::unique(leavingIds.begin(), leavingIds.end()), leavingIds.end());
-    const std::string op = keytree::TreeCommits::opKey("remove", leavingIds);
+    const std::string op = keytree::TreeCommits::opKey(reseat ? "reseat" : "remove", leavingIds);
     const std::optional<GroupRead> settled = engine.readForCommit(
         VerifiedGroup::planRead(groupId, userIds), keytree::TreeVerifier::Scope::Plan, op
     );
@@ -617,12 +676,11 @@ std::optional<bool> GroupOperations::remove(
     const int64_t newEpoch = currentEpoch + 1;
     const int64_t newRosterVersion = currentGroup.rosterVersion + 1;
 
-    const auto cache = deps.sessions.of(groupId)->treeKeys();
-    const VerifiedGroup& verified = planOn(read);
+    const auto cache = deps.sessions.getOrCreate(groupId)->treeKeys();
+    const VerifiedGroup& verified = requireVerified(read);
     const keytree::TreeGroupState state = climbForPlanning(verified, cache, &userIds);
     // Without the current grant key (a broken climb and nothing cached) the removal still goes through, and the
-    // epochs before it become unreachable. A malicious bridge can force this by garbling edges (edges are not in
-    // the tree hash) — it could destroy history anyway.
+    // epochs before it become unreachable. A malicious bridge could destroy history anyway.
     auto currentGrantKey = cache->getGrantKey(keytree::GroupKeyResolver::epochOf(currentEpoch));
     if (currentGrantKey.has_value() &&
         currentGrantKey->getPublicKey().toBase58DER() !=
@@ -630,26 +688,43 @@ std::optional<bool> GroupOperations::remove(
         currentGrantKey.reset(); // not the epoch's key: wrapped into the unit rung it would cut history off anyway
     }
     const bool abandonHistory = !currentGrantKey.has_value();
+    // Abandoning history needs changeRules and both edit rules beside the removal's own: refused here before
+    // signing, or anyone holding removeMembers could wipe history by claiming a lost key.
+    if (abandonHistory) {
+        const std::string what = "a removal without the group's current key (it abandons the group's history)";
+        try {
+            assertRule(verified, &keytree::GroupRules::changeRules, "changeRules", what);
+            assertRule(verified, &keytree::GroupRules::editPublicMeta, "editPublicMeta", what);
+            assertRule(verified, &keytree::GroupRules::editPrivateMeta, "editPrivateMeta", what);
+        } catch (const GroupUnauthorizedSignerException& e) {
+            throw GroupUnauthorizedSignerException(
+                std::string(e.what()) +
+                ": this session has lost the group's current key. Recover it with renewLeaf if your identity key "
+                "changed, or leave the removal to a member who still holds the key or has changeRules, "
+                "editPublicMeta and editPrivateMeta"
+            );
+        }
+    }
     // Roster plane only: a removal must not wait on a metadata entry that may sit at an older epoch. With history
-    // abandoned the entry cannot be opened; the served roster, bound to the signed latest statement by
-    // `verifyTree`'s roster hash, stands in for it.
+    // abandoned the entry cannot be opened; the served roster, bound to the latest statement, stands in for it.
     const auto [attestedUsers, attestedManagers] = abandonHistory ?
         std::make_pair(currentGroup.users, currentGroup.managers) :
         mapper.validateAndGetAttestedRoster(currentGroup, keyProvider, groupPrivKeyResolver);
     keytree::TreeVerifier::assertSeatsMatchRoster(currentGroup, attestedUsers, attestedManagers);
     const std::string removerId = keytree::GroupKeyResolver::ownUserId(currentGroup).value();
 
-    // Handle for the whole operation
     keytree::TreeKeys tree(*cache);
     // Only the members the remover's path wraps to — never the departing ones, whose seats resolve to nobody.
     tree.setMemberKeyStrings(commitRecipientKeys(
         currentGroup, planOrThrow<std::vector<std::string>>([&] {
-            return keytree::TreeKeys::recipients(state, keytree::TreeKeys::shapeRemoval(state, userIds, removerId));
+            return keytree::TreeKeys::recipients(
+                state, keytree::TreeKeys::shapeRemoval(state, userIds, removerId, reseat)
+            );
         }),
         removerId
     ));
     const keytree::CommitPlan plan = planOrThrow<keytree::CommitPlan>([&] {
-        return tree.planRemoval(state, userIds, removerId, deps.userPrivKey);
+        return tree.planRemoval(state, userIds, removerId, deps.userPrivKey, reseat);
     });
     const std::vector<keytree::ArchiveRung> rungs = abandonHistory ?
         std::vector<keytree::ArchiveRung>{} :
@@ -657,7 +732,9 @@ std::optional<bool> GroupOperations::remove(
             verified, keytree::GroupKeyResolver::epochOf(newEpoch), plan.grantKey, currentGrantKey, removerId, *cache
         );
     // The roster that remains, derived from the verified head rather than restated by the caller.
-    const std::set<std::string> leaving(userIds.begin(), userIds.end());
+    // A reseat's subjects stay on it.
+    const std::set<std::string> leaving = reseat ? std::set<std::string>() :
+                                                   std::set<std::string>(userIds.begin(), userIds.end());
     RosterAfterChange roster = RosterAfterChange::bare(attestedUsers, attestedManagers);
     const auto drop = [&](std::vector<core::UserWithPubKey>& list) {
         list.erase(
@@ -691,12 +768,10 @@ std::optional<bool> GroupOperations::remove(
     model.groupKeys = sealed.groupKeys;
     model.expectedKeyVersion = currentEpoch;
     model.expectedRosterVersion = currentGroup.rosterVersion;
-    const keytree::GroupRules rules = GroupDataSchemaMapper::rulesOf(verified);
     keytree::CommitStatement statement = keytree::TreeCommits::statementFor(
-        plan, keytree::CommitOp::Remove, groupId, CommitEngine::commitDate(), static_cast<std::uint64_t>(newEpoch),
-        newGroupPubKeyStr, static_cast<std::uint64_t>(newRosterVersion),
-        core::EndpointUtils::usersWithPubKeyToIds(roster.users),
-        core::EndpointUtils::usersWithPubKeyToIds(roster.managers), removerId, {}, {}, userIds, rules.hash
+        plan, reseat ? keytree::CommitOp::Reseat : keytree::CommitOp::Remove, groupId, CommitEngine::commitDate(),
+        static_cast<std::uint64_t>(newEpoch), newGroupPubKeyStr, static_cast<std::uint64_t>(newRosterVersion),
+        roster.memberIds(), removerId, {}, userIds
     );
     engine.chainTo(statement, verified);
     keytree::TreeCommits::sign(statement, deps.userPrivKey);
@@ -707,16 +782,15 @@ std::optional<bool> GroupOperations::remove(
         UnresolvedCommit{
             .op = op,
             .namesEndState = true,
-            .kind = "remove",
+            .kind = reseat ? "reseat" : "remove",
             .contextId = currentGroup.contextId,
-            .send = [&serverApi = deps.serverApi, sent] { serverApi.groupRemoveMembers(*sent); },
+            .send = [&serverApi = deps.serverApi, sent,
+                     reseat] { reseat ? serverApi.groupReseat(*sent) : serverApi.groupRemoveMembers(*sent); },
             // Pinned before anything reads the group again, or the next read could be the state with the leaver
             // still in.
-            .landed = landedEpoch(currentGroup.contextId, statement, roster, rules, plan.grantKey),
-            .after =
-                [&metadata = metadata, groupId, abandonHistory, userIds, prior] {
-                    metadata.carryMetadataForward(groupId, CarryScope::NewEpoch, abandonHistory, userIds, prior);
-                }
+            .landed = landedEpoch(currentGroup.contextId, statement, roster, plan.grantKey),
+            .after = [&metadata = metadata, groupId, abandonHistory,
+                      prior] { metadata.carryMetadataForward(groupId, CarryScope::NewEpoch, abandonHistory, prior); }
         }
     );
     return abandonHistory;
@@ -726,26 +800,25 @@ std::function<void()> GroupOperations::landedEpoch(
     const std::string& contextId,
     const keytree::CommitStatement& statement,
     const RosterAfterChange& roster,
-    const keytree::GroupRules& rules,
     const core::PrivateKey& grantKey
 ) const {
-    return [&treeVerifier = deps.treeVerifier, &sessions = deps.sessions, &deferred = deferred,
-            invalidate = deps.facade.invalidateModuleKeys, contextId, statement,
-            users = core::EndpointUtils::usersWithPubKeyToIds(roster.users),
-            managers = core::EndpointUtils::usersWithPubKeyToIds(roster.managers), rules, grantKey] {
-        const std::string& groupId = statement.groupId;
-        treeVerifier.pinCommitted(groupId, contextId, statement, users, managers, rules);
-        // Looked up now, not when planned: `settle` may run this long after, with the group's cache replaced meanwhile.
-        const auto session = sessions.of(groupId);
-        session->treeKeys()->putGrantKey(static_cast<std::uint32_t>(statement.keyVersion), grantKey);
-        // Minted here and accepted at exactly this epoch (the CAS), so it is the epoch's published key: the metadata
-        // refresh that follows opens it without a read.
-        session->epochKeys.set(static_cast<int64_t>(statement.keyVersion), grantKey);
-        // Its rungs passed the self-check against the chain (`buildRotationRungs`) before it was submitted: nothing
-        // for the observed-rotation check to look at.
-        deferred.markLadderChecked(groupId, static_cast<std::uint32_t>(statement.keyVersion));
-        invalidate(groupId);
-    };
+    return
+        [&treeVerifier = deps.treeVerifier, &sessions = deps.sessions, &deferred = deferred,
+         invalidate = deps.facade.invalidateModuleKeys, contextId, statement, members = roster.memberIds(), grantKey] {
+            const std::string& groupId = statement.groupId;
+            treeVerifier.pinCommitted(groupId, contextId, statement, members);
+            // Looked up now, not when planned: `settle` may run this long after, with the group's cache replaced
+            // meanwhile.
+            const auto session = sessions.getOrCreate(groupId);
+            session->treeKeys()->putGrantKey(static_cast<std::uint32_t>(statement.keyVersion), grantKey);
+            // Minted here and accepted at exactly this epoch (the CAS), so it is the epoch's published key: the
+            // metadata refresh that follows opens it without a read.
+            session->epochKeys.set(static_cast<int64_t>(statement.keyVersion), grantKey);
+            // Its rungs passed the self-check against the chain (`buildRotationRungs`) before it was submitted: nothing
+            // for the observed-rotation check to look at.
+            deferred.markLadderChecked(groupId, static_cast<std::uint32_t>(statement.keyVersion));
+            invalidate(groupId);
+        };
 }
 
 bool GroupOperations::rotate(const std::string& groupId, PriorRole& prior) const {
@@ -766,8 +839,8 @@ bool GroupOperations::rotate(const std::string& groupId, PriorRole& prior) const
 
     // Unlike a removal, a rotation never abandons history: the point is a new key for the same members, and the
     // climb (a verified root key and the current grant key) is what the rungs down to the old epochs are made from.
-    const auto cache = deps.sessions.of(groupId)->treeKeys();
-    const VerifiedGroup& verified = planOn(read);
+    const auto cache = deps.sessions.getOrCreate(groupId)->treeKeys();
+    const VerifiedGroup& verified = requireVerified(read);
     const keytree::TreeGroupState state = climbForPlanning(verified, cache);
     const auto currentGrantKey = cache->getGrantKey(keytree::GroupKeyResolver::epochOf(currentEpoch));
     if (!currentGrantKey.has_value() ||
@@ -804,11 +877,9 @@ bool GroupOperations::rotate(const std::string& groupId, PriorRole& prior) const
     model.groupKeys = sealed.groupKeys;
     model.expectedKeyVersion = currentEpoch;
     model.expectedRosterVersion = currentGroup.rosterVersion;
-    const keytree::GroupRules rules = GroupDataSchemaMapper::rulesOf(verified);
     keytree::CommitStatement statement = keytree::TreeCommits::statementFor(
         plan, keytree::CommitOp::Rotate, groupId, CommitEngine::commitDate(), static_cast<std::uint64_t>(newEpoch),
-        newGroupPubKeyStr, static_cast<std::uint64_t>(newRosterVersion), attestedUsers, attestedManagers, rotatorId, {},
-        {}, {}, rules.hash
+        newGroupPubKeyStr, static_cast<std::uint64_t>(newRosterVersion), roster.memberIds(), rotatorId, {}, {}
     );
     engine.chainTo(statement, verified);
     keytree::TreeCommits::sign(statement, deps.userPrivKey);
@@ -822,9 +893,9 @@ bool GroupOperations::rotate(const std::string& groupId, PriorRole& prior) const
             .contextId = currentGroup.contextId,
             .send = [&serverApi = deps.serverApi, sent] { serverApi.groupGenerateNewKey(*sent); },
             // Pinned before anything reads the group again: the state under the replaced key is refused from here on.
-            .landed = landedEpoch(currentGroup.contextId, statement, roster, rules, plan.grantKey),
+            .landed = landedEpoch(currentGroup.contextId, statement, roster, plan.grantKey),
             .after = [&metadata = metadata, groupId,
-                      prior] { metadata.carryMetadataForward(groupId, CarryScope::NewEpoch, false, {}, prior); }
+                      prior] { metadata.carryMetadataForward(groupId, CarryScope::NewEpoch, false, prior); }
         }
     );
     return true;
@@ -842,12 +913,12 @@ bool GroupOperations::selfUpdate(
     std::pair<std::vector<std::string>, std::vector<std::string>> roster;
     // What the plan climbs over: the group's shared cache, or the renewal's call-local one, so nothing derived from
     // the previous key ever reaches a reader, a deferred self-update or a failed renewal's next call.
-    std::shared_ptr<keytree::TreeKeyCache> planCache = deps.sessions.of(groupId)->treeKeys();
+    std::shared_ptr<keytree::TreeKeyCache> planCache = deps.sessions.getOrCreate(groupId)->treeKeys();
     if (previousKey == nullptr) {
         // The need first, on the small path view: by now the node's healer, or anybody's commit through it, has most
         // likely refilled it, and the plan view carries every node record of the tree.
         const GroupRead pathView = deps.facade.read(
-            VerifiedGroup::pathRead(groupId), keytree::TreeVerifier::Scope::Path
+            VerifiedGroup::pathRead(groupId), keytree::TreeVerifier::Scope::Path, false
         );
         if (!pathView.verified.has_value()) {
             return false;
@@ -865,7 +936,7 @@ bool GroupOperations::selfUpdate(
         if (!keytree::GroupKeyResolver::nodeNeedingSelfUpdate(pathView.group()).has_value()) {
             return false;
         }
-        GroupRead planView = deps.facade.read(getModel, keytree::TreeVerifier::Scope::Plan);
+        GroupRead planView = deps.facade.read(getModel, keytree::TreeVerifier::Scope::Plan, false);
         const server::GroupInfo& group = planView.group();
         // Re-checked on a fresh read: somebody's commit through the same nodes may have refilled them meanwhile.
         if (!keytree::GroupKeyResolver::hasTree(group) ||
@@ -876,7 +947,7 @@ bool GroupOperations::selfUpdate(
         // A self-update wraps to whoever is seated, so it needs the seats proven against the roster like any commit.
         roster = mapper.validateAndGetAttestedRoster(group, keyProvider, groupPrivKeyResolver);
         keytree::TreeVerifier::assertSeatsMatchRoster(group, roster.first, roster.second);
-        state = climbForPlanning(planOn(planView), planCache);
+        state = climbForPlanning(requireVerified(planView), planCache);
         read = std::move(planView.verified);
     } else {
         // Leaf renewal. No need gate: the need is the leaf not opening with the session's key, checked below.
@@ -925,12 +996,11 @@ bool GroupOperations::selfUpdate(
     model.id = groupId;
     model.expectedKeyVersion = group.keyVersion;
     model.transition = keytree::TreeWire::toSelfUpdateTransition(plan, group.keyVersion);
-    const keytree::GroupRules rules = GroupDataSchemaMapper::rulesOf(verified);
+    const std::vector<std::string> members = keytree::TreeCommits::memberIds(attestedUsers, attestedManagers);
     keytree::CommitStatement statement = keytree::TreeCommits::statementFor(
         plan, keytree::CommitOp::SelfUpdate, groupId, CommitEngine::commitDate(),
         static_cast<std::uint64_t>(group.keyVersion), group.groupPubKey,
-        static_cast<std::uint64_t>(group.rosterVersion), attestedUsers, attestedManagers, memberId, {}, {}, {},
-        rules.hash
+        static_cast<std::uint64_t>(group.rosterVersion), members, memberId, {}, {}
     );
     engine.chainTo(statement, verified);
     keytree::TreeCommits::sign(statement, deps.userPrivKey);
@@ -947,13 +1017,11 @@ bool GroupOperations::selfUpdate(
             .send = [&serverApi = deps.serverApi, sent] { serverApi.groupSelfUpdate(*sent); },
             .landed =
                 [&treeVerifier = deps.treeVerifier, &sessions = deps.sessions, groupId, contextId = group.contextId,
-                 statement, users = attestedUsers, managers = attestedManagers, rules, grantKey = plan.grantKey] {
-                    treeVerifier.pinCommitted(groupId, contextId, statement, users, managers, rules);
-                    // The epoch's own grant key (a self-update keeps the epoch; the climb checked it against the
-                    // verified state), now landed. A renewal planned on a scratch cache, so without this the next
-                    // removal would ask the leaf again, and the edges name no recipient: a member wrapping it back to
-                    // the previous public key would get the removal refused after every renewal.
-                    sessions.of(groupId)->treeKeys()->putGrantKey(
+                 statement, members, grantKey = plan.grantKey] {
+                    treeVerifier.pinCommitted(groupId, contextId, statement, members);
+                    // The epoch's own grant key, now landed. A renewal plans on a scratch cache, so without this
+                    // the next removal would ask the leaf again and could be refused after every renewal.
+                    sessions.getOrCreate(groupId)->treeKeys()->putGrantKey(
                         static_cast<std::uint32_t>(statement.keyVersion), grantKey
                     );
                 }
@@ -962,105 +1030,113 @@ bool GroupOperations::selfUpdate(
     return true;
 }
 
-void GroupOperations::updatePolicy(
+void GroupOperations::updateRules(
     const std::string& groupId,
-    const core::ContainerPolicy& policies,
+    const GroupRulesUpdate& update,
     std::optional<PendingCarry>& carry
 ) const {
-    // A signed commit like any other: the chain, the CAS and the role check. It moves no node, no epoch and
-    // no roster, so the path view is enough to sign the tree hash as it stands.
-    const server::GroupGetModel getModel = VerifiedGroup::pathRead(groupId);
-    GroupRead read = deps.facade.read(getModel, keytree::TreeVerifier::Scope::Path);
+    // Only the rules named go out; the Bridge merges them into its own.
+    Poco::JSON::Object::Ptr named = new Poco::JSON::Object();
+    const auto fields = fieldsOf(update);
+    for (std::size_t i = 0; i < fields.size(); ++i) {
+        if (fields[i]->has_value()) {
+            named->set(keytree::TreeCommits::ruleFields().at(i), fields[i]->value());
+        }
+    }
+    if (named->size() == 0) {
+        throw core::InvalidParamsException("field:rules names no rule to change");
+    }
+    // The read is for the rules in force and the planes a narrowing strands.
+    GroupRead read = deps.facade.read(VerifiedGroup::pathRead(groupId), keytree::TreeVerifier::Scope::Path, false);
     if (!read.verified.has_value()) {
-        throw core::InvalidParamsException("only a member of a group can change its policy");
+        throw core::InvalidParamsException("only a member of a group can change its rules");
     }
-    VerifiedGroup verified = std::move(read.verified.value());
-    // The group's own `cryptoSuite`, carried over rather than taken from the caller's policy. It is fixed at
-    // creation and the bridge refuses an update that names a different one *or drops it*; since an update
-    // carries the whole policy, a caller changing permissions alone would otherwise drop it and be refused.
-    const Poco::Dynamic::Var policy =
-        core::Factory::createPolicyServerObject(deps.facade.policyForUpdate(*verified, policies));
-    const keytree::GroupRules newRules = requestedRules(policy, verified->creator);
-    // The whole wire policy, not only the signed rules: two calls differing in a Bridge-held field (`get`, `item.*`)
-    // name different end states, and one must never return on the other.
-    const std::string op = keytree::TreeCommits::opKey("policy", {privmx::utils::Utils::stringifyVar(policy)});
-    switch (engine.settle(groupId, op, true)) {
-    case Settled::Done:
-        return;
-    case Settled::Reread:
-        verified = engine.rereadVerified(getModel, keytree::TreeVerifier::Scope::Path);
-        break;
-    default:
-        break;
-    }
+    const VerifiedGroup& verified = read.verified.value();
     const server::GroupInfo& group = *verified;
-    // Commit B: the planes as read, attested under the rules in force, and whose authors the new rules leave without
-    // `update`. Those planes would be refused once this lands; somebody who keeps `update` must carry them.
+    const keytree::GroupRules current = GroupDataSchemaMapper::rulesOf(verified);
+    // Merged here only to judge the narrowing (and to check each value named). A rules change landing between this
+    // read and the request can leave a plane without its carry.
+    const keytree::GroupRules newRules = requestedRules(rulesObject(update, &current));
     const PriorRole prior = GroupDataSchemaMapper::priorOf(verified);
-    std::vector<std::string> losers;
     const Group mapped = mapper.validateDecryptAndConvertGroup(group, keyProvider, keys.resolverOver(&verified), prior);
-    const auto keepsUpdate = [&](const std::string& userId) {
-        const bool manager = std::find(group.managers.begin(), group.managers.end(), userId) != group.managers.end();
-        return keytree::TreeCommits::allows(newRules.update, true, manager, userId == group.creator);
-    };
-    if (mapped.statusCode == 0) {
-        for (const server::GroupMetaEntry* entry : {&group.publicMeta, &group.privateMeta}) {
-            if (!keepsUpdate(entry->author) && std::find(losers.begin(), losers.end(), entry->author) == losers.end()) {
-                losers.push_back(entry->author);
-            }
-        }
-    }
     const std::string self = keytree::GroupKeyResolver::ownUserId(group).value();
-    if (!losers.empty() && !keepsUpdate(self)) {
-        throw core::InvalidParamsException(
-            "this policy would strand metadata whose author loses update, and the caller would lose it too"
-        );
-    }
-    const keytree::CommitStatement latest = keytree::TreeCommits::fromWire(group.treeCommit.value());
-    keytree::CommitStatement statement;
-    statement.seq = latest.seq + 1;
-    statement.op = keytree::CommitOp::Policy;
-    statement.groupId = groupId;
-    statement.treeVersion = keytree::TreeMath::TREE_VERSION;
-    statement.date = CommitEngine::commitDate();
-    statement.keyVersion = latest.keyVersion;
-    statement.groupPubKey = latest.groupPubKey;
-    statement.rosterVersion = latest.rosterVersion;
-    statement.rosterHash = latest.rosterHash;
-    statement.treeHash = latest.treeHash;
-    statement.policyHash = newRules.hash;
-    statement.committer = self;
-    statement.committerSeat = static_cast<std::uint32_t>(group.ownLeafPosition.value());
-    statement.policy = policy;
-    engine.chainTo(statement, verified);
-    keytree::TreeCommits::sign(statement, deps.userPrivKey);
-    const auto sent = std::make_shared<const server::GroupUpdatePolicyModel>(server::GroupUpdatePolicyModel{
-        .id = groupId,
-        .commit = keytree::TreeCommits::toWire(statement),
-        .expectedKeyVersion = group.keyVersion,
-        .expectedRosterVersion = group.rosterVersion
+    carry = narrowing(group, mapped, newRules, group.managers, prior, self);
+    sendWithCarry(groupId, carry, [&] {
+        deps.serverApi.groupUpdatePolicy(server::GroupUpdatePolicyModel{.id = groupId, .policy = named});
     });
-    const PendingCarry pending{losers, prior};
-    // Keys are untouched, so nothing is invalidated: the module key cache keys on `rosterVersion`, which stays.
-    engine.submit(
-        groupId, statement,
-        UnresolvedCommit{
-            .op = op,
-            .namesEndState = true,
-            .kind = "policy change",
-            .contextId = group.contextId,
-            .send = [&serverApi = deps.serverApi, sent] { serverApi.groupUpdatePolicy(*sent); },
-            .landed =
-                [&treeVerifier = deps.treeVerifier, groupId, contextId = group.contextId, statement,
-                 users = group.users, managers = group.managers,
-                 newRules] { treeVerifier.pinCommitted(groupId, contextId, statement, users, managers, newRules); },
-            // Found landed by a later call's `settle`: the carry runs there.
-            .after = losers.empty() ?
-                std::function<void()>() :
-                [&metadata = metadata, groupId, pending] { metadata.runPolicyCarry(groupId, pending); }
-        }
-    );
-    if (!losers.empty()) {
-        carry = pending;
+}
+
+// Registered before the request goes out, so a reply lost after the change landed leaves it for
+// `retryPendingCarry`. The Bridge's own refusal (a "Server" error) means nothing landed: the carry goes with it.
+void GroupOperations::sendWithCarry(
+    const std::string& groupId,
+    const std::optional<PendingCarry>& carry,
+    const std::function<void()>& send
+) const {
+    const auto session = deps.sessions.getOrCreate(groupId);
+    std::optional<PendingCarry> earlier;
+    if (carry.has_value()) {
+        std::lock_guard<std::mutex> lock(session->mutex);
+        earlier = session->pendingCarry;
+        session->pendingCarry = carry;
     }
+    try {
+        send();
+    } catch (const core::Exception& e) {
+        // An answer the Bridge coded (server::EndpointServerException, 0xF000, or EndpointServerRequestException,
+        // 0xFFFF): nothing landed. An HTTP-level or network failure may hide a change that did.
+        const unsigned int family = e.getCode() >> 16;
+        if (carry.has_value() && (family == 0xF000 || family == 0xFFFF)) {
+            std::lock_guard<std::mutex> lock(session->mutex);
+            session->pendingCarry = earlier;
+        }
+        throw;
+    }
+}
+
+void GroupOperations::setRoles(
+    const std::string& groupId,
+    const std::vector<GroupRoleChange>& changes,
+    std::optional<PendingCarry>& carry
+) const {
+    for (const GroupRoleChange& change : changes) {
+        if (change.role != "user" && change.role != "manager") {
+            throw core::InvalidParamsException("a role is \"user\" or \"manager\"");
+        }
+    }
+    // The read is for the planes a demotion strands (a demoted manager under the default rules).
+    GroupRead read = deps.facade.read(VerifiedGroup::pathRead(groupId), keytree::TreeVerifier::Scope::Path, false);
+    if (!read.verified.has_value()) {
+        throw core::InvalidParamsException("only a member of a group can change roles in it");
+    }
+    const VerifiedGroup& verified = read.verified.value();
+    const server::GroupInfo& group = *verified;
+    const std::vector<std::string> all = keytree::TreeCommits::memberIds(group.users, group.managers);
+    const std::set<std::string> members(all.begin(), all.end());
+    std::set<std::string> managers(group.managers.begin(), group.managers.end());
+    server::GroupSetRolesModel model{.id = groupId, .changes = {}};
+    for (const GroupRoleChange& change : changes) {
+        if (members.count(change.userId) == 0) {
+            throw core::InvalidParamsException("user '" + change.userId + "' is not a member");
+        }
+        if (change.role == "manager") {
+            managers.insert(change.userId);
+        } else {
+            managers.erase(change.userId);
+        }
+        model.changes.push_back(server::GroupAddMemberEntry{.userId = change.userId, .role = change.role});
+    }
+    const PriorRole prior = GroupDataSchemaMapper::priorOf(verified);
+    const Group mapped = mapper.validateDecryptAndConvertGroup(group, keyProvider, keys.resolverOver(&verified), prior);
+    const std::string self = keytree::GroupKeyResolver::ownUserId(group).value();
+    carry = narrowing(
+        group, mapped, GroupDataSchemaMapper::rulesOf(verified), {managers.begin(), managers.end()}, prior, self
+    );
+    // A role can decide which containers' keys a member is handed: nothing cached outlives it, whatever the reply.
+    struct InvalidateAfter {
+        const std::function<void(const std::string&)>& invalidate;
+        const std::string& groupId;
+        ~InvalidateAfter() { invalidate(groupId); }
+    } after{deps.facade.invalidateModuleKeys, groupId};
+    sendWithCarry(groupId, carry, [&] { deps.serverApi.groupSetRoles(model); });
 }

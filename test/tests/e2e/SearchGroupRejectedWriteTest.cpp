@@ -115,7 +115,7 @@ protected:
     }
 
     // A Group holding alice and bob, and an Index alice alone is a direct member of, granted to that Group at
-    // "manager" - so bob's only route is the grant. Opening an Index writes to it, so "user" is not enough.
+    // "manager" - so bob's only route is the grant, and it covers the re-key an epoch change calls for.
     void createGroupAndIndex(std::string& groupId, std::string& indexId) {
         ASSERT_NO_THROW({
             groupId = alice.groupApi->createGroup(
@@ -128,7 +128,7 @@ protected:
 
         group::Group group;
         ASSERT_NO_THROW({ group = alice.groupApi->getGroup(groupId); });
-        ASSERT_EQ(group.statusCode, 0);
+        ASSERT_EQ(errCode(group), 0);
 
         ASSERT_NO_THROW({
             indexId = alice.searchApi->createSearchIndex(
@@ -173,7 +173,7 @@ protected:
         int64_t count = -1;
         auto error = tryCall([&] {
             count = client.searchApi
-                        ->listDocuments(handle, core::PagingQuery{.skip = 0, .limit = 100, .sortOrder = "asc"})
+                        ->listDocuments(handle, core::PagingQuery{.skip = 0, .limit = 100, .sortOrder = "asc"}, true)
                         .totalAvailable;
         });
         if (error.has_value()) {

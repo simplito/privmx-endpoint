@@ -12,6 +12,11 @@ limitations under the License.
 #ifndef _PRIVMXLIB_ENDPOINT_STORE_CHUNK_DATA_PROVIDER_INTERFACE_HPP_
 #define _PRIVMXLIB_ENDPOINT_STORE_CHUNK_DATA_PROVIDER_INTERFACE_HPP_
 
+#include <cstdint>
+#include <string>
+
+#include "privmx/endpoint/store/encryptors/fileData/FileCipher.hpp"
+
 namespace privmx {
 namespace endpoint {
 namespace store {
@@ -32,6 +37,13 @@ public:
     virtual void cacheChunk(uint32_t chunkNumber, const std::string& encryptedData) = 0;
 
     virtual std::string getCurrentChecksumsFromBridge() = 0;
+    // Returns the file's checksum list, from the cache when its top hash matches, otherwise from the bridge.
+    // The cipher is the file's: it is what decides how the top hash over the list is taken.
+    virtual std::string getChecksums(
+        const std::string& topHashKey,
+        const std::string& topHash,
+        const FileCipher& cipher
+    ) = 0;
 };
 
 } // namespace store

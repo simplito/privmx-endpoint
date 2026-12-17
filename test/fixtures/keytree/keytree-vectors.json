@@ -11,9 +11,8 @@
         "keyVersion": 4,
         "groupPubKey": "GPK",
         "rosterVersion": 9,
-        "rosterHash": "d42481d52a260799898e5b45a151ab0cfc6e8ebca9ecc8c87b3f87a7c6783a9d",
+        "rosterHash": "86f884908bd0d6d855500de71d4400a0f99a4c2e2b8d7f72d8811865907805a5",
         "treeHash": "b4db5638b91886d6a97283612ab5a836890e362e279f43dc77f8e059dc17598d",
-        "policyHash": "d444fab7a2429a6663d10e8ec022569d1fcbd498d5fa3089a017f320a0dcde4b",
         "committer": "alice",
         "committerPubKey": "APK",
         "committerSeat": 0,
@@ -25,13 +24,12 @@
             "subtreeHash": "1111111111111111111111111111111111111111111111111111111111111111"
           }
         ],
-        "addedUsers": [],
-        "addedManagers": [],
+        "added": [],
         "removed": [
           "bob"
         ]
       },
-      "expectedHex": "706d782d747265652d636f6d6d697400000000056772702d310000000200000000000000070000002022222222222222222222222222222222222222222222222222222222222222220300000199c82cc00000000000000000040000000347504b0000000000000009d42481d52a260799898e5b45a151ab0cfc6e8ebca9ecc8c87b3f87a7c6783a9db4db5638b91886d6a97283612ab5a836890e362e279f43dc77f8e059dc17598dd444fab7a2429a6663d10e8ec022569d1fcbd498d5fa3089a017f320a0dcde4b00000005616c6963650000000341504b0000000000000001000000030000000200000003706b33111111111111111111111111111111111111111111111111111111111111111100000000000000000000000100000003626f62"
+      "expectedHex": "706d782d747265652d636f6d6d69742d763200000000056772702d310000000200000000000000070000002022222222222222222222222222222222222222222222222222222222222222220300000199c82cc00000000000000000040000000347504b000000000000000986f884908bd0d6d855500de71d4400a0f99a4c2e2b8d7f72d8811865907805a5b4db5638b91886d6a97283612ab5a836890e362e279f43dc77f8e059dc17598d00000005616c6963650000000341504b0000000000000001000000030000000200000003706b331111111111111111111111111111111111111111111111111111111111111111000000000000000100000003626f62"
     },
     {
       "statement": {
@@ -39,92 +37,357 @@
         "treeVersion": 2,
         "seq": 8,
         "prevDigest": "3333333333333333333333333333333333333333333333333333333333333333",
-        "op": "policy",
+        "op": "add",
         "date": 1760000000001,
         "keyVersion": 4,
         "groupPubKey": "GPK",
-        "rosterVersion": 9,
-        "rosterHash": "d42481d52a260799898e5b45a151ab0cfc6e8ebca9ecc8c87b3f87a7c6783a9d",
+        "rosterVersion": 10,
+        "rosterHash": "e86a8a373fdedd0cfe6ff5e1117dbf4d5844657f5bf62e9f6b2a50a1d265aac8",
         "treeHash": "b4db5638b91886d6a97283612ab5a836890e362e279f43dc77f8e059dc17598d",
-        "policyHash": "271dde78b4cce7b4ebe3738ebefb9d7ad379a35e3b49b1191277b1363de6f296",
         "committer": "alice",
         "committerPubKey": "APK",
         "committerSeat": 0,
-        "path": [],
-        "addedUsers": [],
-        "addedManagers": [],
-        "removed": [],
-        "policy": {
-          "update": "user",
-          "rotateKeys": "manager,owner",
-          "updatePolicy": "owner",
-          "ownerCanBeRemovedFromManagers": "no"
-        }
+        "path": [
+          {
+            "nodeIndex": 3,
+            "generation": 2,
+            "publicKey": "pk3",
+            "subtreeHash": "1111111111111111111111111111111111111111111111111111111111111111"
+          }
+        ],
+        "added": [
+          "bob",
+          "dave"
+        ],
+        "removed": []
       },
-      "expectedHex": "706d782d747265652d636f6d6d697400000000056772702d310000000200000000000000080000002033333333333333333333333333333333333333333333333333333333333333330600000199c82cc00100000000000000040000000347504b0000000000000009d42481d52a260799898e5b45a151ab0cfc6e8ebca9ecc8c87b3f87a7c6783a9db4db5638b91886d6a97283612ab5a836890e362e279f43dc77f8e059dc17598d271dde78b4cce7b4ebe3738ebefb9d7ad379a35e3b49b1191277b1363de6f29600000005616c6963650000000341504b0000000000000000000000000000000000000000"
+      "expectedHex": "706d782d747265652d636f6d6d69742d763200000000056772702d310000000200000000000000080000002033333333333333333333333333333333333333333333333333333333333333330200000199c82cc00100000000000000040000000347504b000000000000000ae86a8a373fdedd0cfe6ff5e1117dbf4d5844657f5bf62e9f6b2a50a1d265aac8b4db5638b91886d6a97283612ab5a836890e362e279f43dc77f8e059dc17598d00000005616c6963650000000341504b0000000000000001000000030000000200000003706b3311111111111111111111111111111111111111111111111111111111111111110000000200000003626f62000000046461766500000000"
+    },
+    {
+      "statement": {
+        "groupId": "grp-1",
+        "treeVersion": 2,
+        "seq": 10,
+        "prevDigest": "5555555555555555555555555555555555555555555555555555555555555555",
+        "op": "reseat",
+        "date": 1760000000003,
+        "keyVersion": 5,
+        "groupPubKey": "GPK",
+        "rosterVersion": 11,
+        "rosterHash": "86f884908bd0d6d855500de71d4400a0f99a4c2e2b8d7f72d8811865907805a5",
+        "treeHash": "b4db5638b91886d6a97283612ab5a836890e362e279f43dc77f8e059dc17598d",
+        "committer": "alice",
+        "committerPubKey": "APK",
+        "committerSeat": 0,
+        "path": [
+          {
+            "nodeIndex": 3,
+            "generation": 2,
+            "publicKey": "pk3",
+            "subtreeHash": "1111111111111111111111111111111111111111111111111111111111111111"
+          }
+        ],
+        "added": [],
+        "removed": [
+          "bob"
+        ]
+      },
+      "expectedHex": "706d782d747265652d636f6d6d69742d763200000000056772702d3100000002000000000000000a0000002055555555555555555555555555555555555555555555555555555555555555550800000199c82cc00300000000000000050000000347504b000000000000000b86f884908bd0d6d855500de71d4400a0f99a4c2e2b8d7f72d8811865907805a5b4db5638b91886d6a97283612ab5a836890e362e279f43dc77f8e059dc17598d00000005616c6963650000000341504b0000000000000001000000030000000200000003706b331111111111111111111111111111111111111111111111111111111111111111000000000000000100000003626f62"
     }
   ],
-  "policyHash": [
+  "rosterHash": [
     {
-      "policy": {},
-      "creator": "alice",
-      "expectedHex": "d444fab7a2429a6663d10e8ec022569d1fcbd498d5fa3089a017f320a0dcde4b"
+      "members": [],
+      "expectedHex": "ec8174e2ad998a205fafe87cd22b976ed429aeb4a94c5995ffc19ad4248bba18"
     },
     {
-      "policy": {
-        "update": "inherit",
-        "rotateKeys": "inherit",
-        "updatePolicy": "inherit",
-        "ownerCanBeRemovedFromManagers": "inherit"
-      },
-      "creator": "alice",
-      "expectedHex": "d444fab7a2429a6663d10e8ec022569d1fcbd498d5fa3089a017f320a0dcde4b"
+      "members": [
+        "alice"
+      ],
+      "expectedHex": "a388280a0ce3d74838c35f70543e63edf8e8a6de695674c248a25fec66428901"
     },
     {
-      "policy": {
-        "update": "default",
-        "rotateKeys": "default",
-        "updatePolicy": "default",
-        "ownerCanBeRemovedFromManagers": "default"
-      },
-      "creator": "alice",
-      "expectedHex": "d444fab7a2429a6663d10e8ec022569d1fcbd498d5fa3089a017f320a0dcde4b"
+      "members": [
+        "carol",
+        "alice",
+        "bob"
+      ],
+      "expectedHex": "e3bbcd6dd6dc6c84c24d0b954068b3fde891cd2393f6aaf695a9a47b60962794"
     },
     {
-      "policy": {
-        "update": "user",
-        "rotateKeys": "manager,owner",
-        "updatePolicy": "owner",
-        "ownerCanBeRemovedFromManagers": "no"
-      },
-      "creator": "alice",
-      "expectedHex": "271dde78b4cce7b4ebe3738ebefb9d7ad379a35e3b49b1191277b1363de6f296"
+      "members": [
+        "bob",
+        "alice",
+        "bob"
+      ],
+      "expectedHex": "1cf3713c9b81cc8900577f21e1a11b2c4d3dcce29b11a685e3a1493a7b60faf2"
     },
     {
-      "policy": {
-        "update": "user",
-        "rotateKeys": "manager,owner",
-        "updatePolicy": "owner",
-        "ownerCanBeRemovedFromManagers": "no",
-        "get": "all",
-        "delete": "none",
-        "sendCustomNotification": "user",
-        "item": {
-          "get": "user"
-        }
-      },
-      "creator": "alice",
-      "expectedHex": "271dde78b4cce7b4ebe3738ebefb9d7ad379a35e3b49b1191277b1363de6f296"
+      "members": [
+        "Zoe",
+        "alice",
+        "\u00e9mile",
+        "\ud83d\ude00x"
+      ],
+      "expectedHex": "35c05b6ac9f3fc40a3abe9fbb0d0338c38778651d90c7d1b67c4db2bcec9f26b"
+    }
+  ],
+  "invalidRules": [
+    {
+      "addMembers": "managers",
+      "removeMembers": "managers",
+      "replaceMemberKeys": "managers",
+      "changeRoles": "managers",
+      "changeRules": "managers",
+      "editPublicMeta": "managers",
+      "editPrivateMeta": "managers"
     },
     {
-      "policy": {
-        "update": "user",
-        "rotateKeys": "manager,owner",
-        "updatePolicy": "owner",
-        "ownerCanBeRemovedFromManagers": "no"
+      "addMembers": "managers",
+      "removeMembers": "managers",
+      "replaceMemberKeys": "managers",
+      "changeRoles": "managers",
+      "changeRules": "managers",
+      "changeVisibility": "managers",
+      "editPublicMeta": "managers",
+      "editPrivateMeta": "managers",
+      "history": "shared"
+    },
+    {
+      "addMembers": "managers",
+      "removeMembers": "managers",
+      "replaceMemberKeys": "managers",
+      "changeRoles": "managers",
+      "changeRules": "managers",
+      "changeVisibility": "managers",
+      "editPublicMeta": "managers",
+      "editPrivateMeta": "managers",
+      "trimHistory": "nobody"
+    },
+    {
+      "addMembers": "managers",
+      "removeMembers": "managers",
+      "replaceMemberKeys": "managers",
+      "changeRoles": "managers",
+      "changeRules": "managers",
+      "changeVisibility": "managers",
+      "editPublicMeta": "managers",
+      "editPrivateMeta": "managers",
+      "manage": "managers"
+    },
+    {
+      "addMembers": "manager",
+      "removeMembers": "managers",
+      "replaceMemberKeys": "managers",
+      "changeRoles": "managers",
+      "changeRules": "managers",
+      "changeVisibility": "managers",
+      "editPublicMeta": "managers",
+      "editPrivateMeta": "managers"
+    },
+    {
+      "addMembers": "managers",
+      "removeMembers": "manager,owner",
+      "replaceMemberKeys": "managers",
+      "changeRoles": "managers",
+      "changeRules": "managers",
+      "changeVisibility": "managers",
+      "editPublicMeta": "managers",
+      "editPrivateMeta": "managers"
+    },
+    {
+      "addMembers": "managers",
+      "removeMembers": "managers",
+      "replaceMemberKeys": "managers",
+      "changeRoles": "managers",
+      "changeRules": "managers",
+      "changeVisibility": "managers",
+      "editPublicMeta": "all",
+      "editPrivateMeta": "managers"
+    },
+    {
+      "addMembers": "managers",
+      "removeMembers": "managers",
+      "replaceMemberKeys": "managers",
+      "changeRoles": "managers",
+      "changeRules": "managers",
+      "changeVisibility": "managers",
+      "editPublicMeta": "managers",
+      "editPrivateMeta": ""
+    },
+    {
+      "addMembers": 1,
+      "removeMembers": "managers",
+      "replaceMemberKeys": "managers",
+      "changeRoles": "managers",
+      "changeRules": "managers",
+      "changeVisibility": "managers",
+      "editPublicMeta": "managers",
+      "editPrivateMeta": "managers"
+    },
+    {}
+  ],
+  "spaceStatement": [
+    {
+      "statement": {
+        "addedGroups": [
+          {
+            "groupId": "sales",
+            "groupKeyVersion": 3,
+            "groupPubKey": "SALES-PK"
+          },
+          {
+            "groupId": "Support",
+            "groupKeyVersion": 1,
+            "groupPubKey": "SUPPORT-PK"
+          }
+        ],
+        "addedUsers": [
+          {
+            "userId": "bob",
+            "pubKey": "BOB-PK"
+          },
+          {
+            "userId": "alice",
+            "pubKey": "ALICE-PK"
+          }
+        ],
+        "removedGroups": [],
+        "removedUsers": [],
+        "refreshedGroups": [],
+        "spaceId": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+        "contextId": "ctx-1",
+        "seq": 1,
+        "prevDigest": "",
+        "op": "create",
+        "date": 1760000000000,
+        "keyVersion": 1,
+        "keyCommit": "d96fa8ef86fce6f4b2b568ba5b4101a15d101a1b96f832a604e7831d066a792d",
+        "signer": "alice",
+        "signerPubKey": "ALICE-PK",
+        "via": "",
+        "rosterHash": "30dfc6c6b388cda8b5071c11952a1f56ff9b102d118911cd9f7998f8f527e54f"
       },
-      "creator": "bob",
-      "expectedHex": "1437efb08ac5780ea78d15ae2daa97b9f5b0f0bfdd8b5a3a6803c5be9023eac9"
+      "rosterHashHex": "30dfc6c6b388cda8b5071c11952a1f56ff9b102d118911cd9f7998f8f527e54f",
+      "signedBytesHex": "706d782d73706163652d73746174656d656e7400030000004035613561356135613561356135613561356135613561356135613561356135613561356135613561356135613561356135613561356135613561356135613561000000056374782d310000000000000001000000000100000199c82cc0000000000000000001d96fa8ef86fce6f4b2b568ba5b4101a15d101a1b96f832a604e7831d066a792d30dfc6c6b388cda8b5071c11952a1f56ff9b102d118911cd9f7998f8f527e54f0000000200000007537570706f727400000000000000010000000a535550504f52542d504b0000000573616c657300000000000000030000000853414c45532d504b0000000200000005616c69636500000008414c4943452d504b00000003626f6200000006424f422d504b00000000000000000000000000000005616c69636500000008414c4943452d504b00000000",
+      "signedBytesSha256Hex": "acadff788f019eec7db4b42c4c2a5004ed58389850051d4d0cc2198135aecb40",
+      "viaBytesHex": "706d782d73706163652d76696100acadff788f019eec7db4b42c4c2a5004ed58389850051d4d0cc2198135aecb40"
+    },
+    {
+      "statement": {
+        "addedGroups": [],
+        "addedUsers": [],
+        "removedGroups": [],
+        "removedUsers": [],
+        "refreshedGroups": [
+          {
+            "groupId": "sales",
+            "groupKeyVersion": 4,
+            "groupPubKey": "SALES-PK-4"
+          }
+        ],
+        "spaceId": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+        "contextId": "ctx-1",
+        "seq": 2,
+        "prevDigest": "3333333333333333333333333333333333333333333333333333333333333333",
+        "op": "rotate",
+        "date": 1760000000001,
+        "keyVersion": 2,
+        "keyCommit": "c3045a778d0ba99f0f939c4822d25b12e16d33f4c40fedc3fdaee464bdb55b29",
+        "signer": "carol",
+        "signerPubKey": "CAROL-PK",
+        "via": "sales",
+        "rosterHash": "8f1bde2e462c372d42b46c3ab06832dd204bb87bd05547fb90d5422e9669afae"
+      },
+      "rosterHashHex": "8f1bde2e462c372d42b46c3ab06832dd204bb87bd05547fb90d5422e9669afae",
+      "signedBytesHex": "706d782d73706163652d73746174656d656e7400030000004035613561356135613561356135613561356135613561356135613561356135613561356135613561356135613561356135613561356135613561356135613561000000056374782d3100000000000000020000002033333333333333333333333333333333333333333333333333333333333333330400000199c82cc0010000000000000002c3045a778d0ba99f0f939c4822d25b12e16d33f4c40fedc3fdaee464bdb55b298f1bde2e462c372d42b46c3ab06832dd204bb87bd05547fb90d5422e9669afae00000000000000000000000000000000000000010000000573616c657300000000000000040000000a53414c45532d504b2d34000000056361726f6c000000084341524f4c2d504b0000000573616c6573",
+      "signedBytesSha256Hex": "d25bd72347784b2afe8b01e7603ef289aa7c63e8b59c9c0384503e9d187b92a3",
+      "viaBytesHex": "706d782d73706163652d76696100d25bd72347784b2afe8b01e7603ef289aa7c63e8b59c9c0384503e9d187b92a3"
+    },
+    {
+      "statement": {
+        "addedGroups": [],
+        "addedUsers": [],
+        "removedGroups": [
+          "Support"
+        ],
+        "removedUsers": [
+          "bob"
+        ],
+        "refreshedGroups": [],
+        "spaceId": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+        "contextId": "ctx-1",
+        "seq": 3,
+        "prevDigest": "4444444444444444444444444444444444444444444444444444444444444444",
+        "op": "remove",
+        "date": 1760000000002,
+        "keyVersion": 3,
+        "keyCommit": "df7b850ed30784a5016f00dbfa7dee916d4b82b397685cdd29a5b7c91d90c3f5",
+        "signer": "alice",
+        "signerPubKey": "ALICE-PK",
+        "via": "",
+        "rosterHash": "52b0c6f048ff910778bfddea9f79adf3e4548fe787ee5ffdddbf965a2ae14d2e"
+      },
+      "rosterHashHex": "52b0c6f048ff910778bfddea9f79adf3e4548fe787ee5ffdddbf965a2ae14d2e",
+      "signedBytesHex": "706d782d73706163652d73746174656d656e7400030000004035613561356135613561356135613561356135613561356135613561356135613561356135613561356135613561356135613561356135613561356135613561000000056374782d3100000000000000030000002044444444444444444444444444444444444444444444444444444444444444440300000199c82cc0020000000000000003df7b850ed30784a5016f00dbfa7dee916d4b82b397685cdd29a5b7c91d90c3f552b0c6f048ff910778bfddea9f79adf3e4548fe787ee5ffdddbf965a2ae14d2e00000000000000000000000100000007537570706f72740000000100000003626f620000000000000005616c69636500000008414c4943452d504b00000000",
+      "signedBytesSha256Hex": "b097451a3432c1616752208ed641cb63387f647a6bc83da81744e40a99c90bd4",
+      "viaBytesHex": "706d782d73706163652d76696100b097451a3432c1616752208ed641cb63387f647a6bc83da81744e40a99c90bd4"
+    },
+    {
+      "statement": {
+        "addedGroups": [
+          {
+            "groupId": "billing",
+            "groupKeyVersion": 2,
+            "groupPubKey": "BILLING-PK"
+          }
+        ],
+        "addedUsers": [
+          {
+            "userId": "dave",
+            "pubKey": "DAVE-PK"
+          }
+        ],
+        "removedGroups": [],
+        "removedUsers": [],
+        "refreshedGroups": [],
+        "spaceId": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+        "contextId": "ctx-1",
+        "seq": 4,
+        "prevDigest": "5555555555555555555555555555555555555555555555555555555555555555",
+        "op": "add",
+        "date": 1760000000003,
+        "keyVersion": 3,
+        "keyCommit": "df7b850ed30784a5016f00dbfa7dee916d4b82b397685cdd29a5b7c91d90c3f5",
+        "signer": "alice",
+        "signerPubKey": "ALICE-PK",
+        "via": "",
+        "rosterHash": "df5c893ddb543d72729a7f757b9b432398cb4bbe4e38b7e8ab41f44eeb23192b"
+      },
+      "rosterHashHex": "df5c893ddb543d72729a7f757b9b432398cb4bbe4e38b7e8ab41f44eeb23192b",
+      "signedBytesHex": "706d782d73706163652d73746174656d656e7400030000004035613561356135613561356135613561356135613561356135613561356135613561356135613561356135613561356135613561356135613561356135613561000000056374782d3100000000000000040000002055555555555555555555555555555555555555555555555555555555555555550200000199c82cc0030000000000000003df7b850ed30784a5016f00dbfa7dee916d4b82b397685cdd29a5b7c91d90c3f5df5c893ddb543d72729a7f757b9b432398cb4bbe4e38b7e8ab41f44eeb23192b000000010000000762696c6c696e6700000000000000020000000a42494c4c494e472d504b00000001000000046461766500000007444156452d504b00000000000000000000000000000005616c69636500000008414c4943452d504b00000000",
+      "signedBytesSha256Hex": "6b3510ae16c318df420bfbf01fba80e597629ab6d77f575784873bb4ff5b2221",
+      "viaBytesHex": "706d782d73706163652d766961006b3510ae16c318df420bfbf01fba80e597629ab6d77f575784873bb4ff5b2221"
+    }
+  ],
+  "spaceKeyCommit": [
+    {
+      "spaceId": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+      "keyVersion": 1,
+      "keyHex": "1111111111111111111111111111111111111111111111111111111111111111",
+      "expectedHex": "d96fa8ef86fce6f4b2b568ba5b4101a15d101a1b96f832a604e7831d066a792d"
+    },
+    {
+      "spaceId": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+      "keyVersion": 2,
+      "keyHex": "1111111111111111111111111111111111111111111111111111111111111111",
+      "expectedHex": "72390d87202bb716884a2926a311fca7488deb0cc196135558e2c0136d3ccd17"
+    },
+    {
+      "spaceId": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+      "keyVersion": 1,
+      "keyHex": "2222222222222222222222222222222222222222222222222222222222222222",
+      "expectedHex": "43523ed32d941d35c27bbff748f54c42611972ca8d2e8abf201b7a4ddc6dad2a"
     }
   ]
 }

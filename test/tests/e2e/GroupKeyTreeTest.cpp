@@ -2,6 +2,7 @@
 #include <algorithm>
 #include "BaseGroupTest.hpp"
 #include <Poco/Util/IniFileConfiguration.h>
+#include <privmx/crypto/Crypto.hpp>
 #include <privmx/endpoint/core/BackendRequester.hpp>
 #include <privmx/endpoint/core/Connection.hpp>
 #include <privmx/endpoint/core/ConnectionImpl.hpp>
@@ -119,7 +120,13 @@ protected:
         model.keyId = "m3-raw";
         model.data = Poco::Dynamic::Var(std::string("x"));
         model.transition = {.baseKeyVersion = current.keyVersion, .blankedPositions = {}, .refreshedNodes = {}, .edges = {}};
-        model.rungs = {{.atKeyVersion = current.keyVersion + 1, .targetKeyVersion = current.keyVersion, .data = "x"}};
+        // Well-formed (base64, the size of a real rung), so the Bridge gets past its parameter checks to the ones the
+        // callers are about.
+        model.rungs = {{
+            .atKeyVersion = current.keyVersion + 1,
+            .targetKeyVersion = current.keyVersion,
+            .data = privmx::utils::Base64::from(privmx::crypto::Crypto::randomBytes(60)),
+        }};
         model.expectedKeyVersion = current.keyVersion;
         model.expectedRosterVersion = current.rosterVersion;
         model.commit = statement;
@@ -129,25 +136,6 @@ protected:
             return std::string(e.what()) + " | " + e.getData();
         }
         return "";
-    }
-
-    // A rotation sent straight to the Bridge, valid in shape only (its grant edge is not).
-    void sendRawRotation(const std::string& groupId) {
-        group::ServerApi api(connection->getImpl()->getGateway());
-        const auto current = api.groupGet({.groupId = groupId, .scope = std::string("plan")}).group;
-        const auto groupPubKey = core::PrivateKey::generateRandom().getPublicKey().toBase58DER();
-        group::server::GroupGenerateNewKeyModel model;
-        model.id = groupId;
-        model.groupPubKey = groupPubKey;
-        model.data = Poco::Dynamic::Var(std::string("x"));
-        model.keyId = "m3-raw";
-        model.grantEdge = {.isGrantEdge = true, .parentIndex = 0, .parentGeneration = 0, .childKind = "node",
-                           .childIndex = 0, .childGeneration = 0, .childUserId = std::nullopt, .data = "x"};
-        model.commit = nextStatement(api, groupId, groupPubKey);
-        model.rungs = {{.atKeyVersion = current.keyVersion + 1, .targetKeyVersion = current.keyVersion, .data = "x"}};
-        model.expectedKeyVersion = current.keyVersion;
-        model.expectedRosterVersion = current.rosterVersion;
-        api.groupGenerateNewKey(model);
     }
 
     // The latest served statement, extended by one (anything else is a lost race, answered before the key is
@@ -164,7 +152,6 @@ protected:
         next.seq = latest.seq + 1;
         next.prevDigest = group::keytree::TreeCommits::digest(latest);
         next.groupId = groupId;
-        next.policy.reset();
         next.groupPubKey = groupPubKey;
         group::keytree::TreeCommits::sign(next, connection->getImpl()->getUserPrivKey());
         return group::keytree::TreeCommits::toWire(next);
@@ -283,7 +270,7 @@ TEST_F(GroupKeyTreeTest, createGroup_starts_at_epoch_one) {
 
     group::Group group;
     ASSERT_NO_THROW({ group = groupApi->getGroup(groupId); });
-    EXPECT_EQ(group.statusCode, 0) << "the creator must be able to decrypt the group it just made";
+    EXPECT_EQ(errCode(group), 0) << "the creator must be able to decrypt the group it just made";
     EXPECT_EQ(group.keyVersion, 1);
     EXPECT_FALSE(group.groupPubKey.empty());
     EXPECT_EQ(group.publicMeta.stdString(), "keytree_public");
@@ -301,7 +288,7 @@ TEST_F(GroupKeyTreeTest, every_member_can_read_a_tree_backed_group) {
         connectAs(index);
         group::Group group;
         ASSERT_NO_THROW({ group = groupApi->getGroup(groupId); });
-        EXPECT_EQ(group.statusCode, 0) << "a member could not decrypt the group";
+        EXPECT_EQ(errCode(group), 0) << "a member could not decrypt the group";
         EXPECT_EQ(group.privateMeta.stdString(), "keytree_private");
         disconnect();
     }
@@ -323,7 +310,7 @@ TEST_F(GroupKeyTreeTest, SECURITY_a_non_member_cannot_read_a_tree_backed_group) 
         threw = true;
     }
     if (!threw) {
-        EXPECT_NE(group.statusCode, 0) << "a non-member decrypted the group's metadata";
+        EXPECT_NE(errCode(group), 0) << "a non-member decrypted the group's metadata";
     }
     disconnect();
     connectAs(1);
@@ -361,7 +348,7 @@ TEST_F(GroupKeyTreeTest, an_added_member_can_read_the_group) {
     connectAs(3);
     group::Group group;
     ASSERT_NO_THROW({ group = groupApi->getGroup(groupId); });
-    EXPECT_EQ(group.statusCode, 0) << "the newly seated member cannot climb to the group key";
+    EXPECT_EQ(errCode(group), 0) << "the newly seated member cannot climb to the group key";
     EXPECT_EQ(group.privateMeta.stdString(), "keytree_private");
     disconnect();
     connectAs(1);
@@ -399,13 +386,13 @@ TEST_F(GroupKeyTreeTest, addGroupMembers_seats_a_whole_batch_at_the_same_epoch) 
     connectAs(2);
     group::Group asUser2;
     ASSERT_NO_THROW({ asUser2 = groupApi->getGroup(groupId); });
-    EXPECT_EQ(asUser2.statusCode, 0) << "the member seated first in the batch cannot climb";
+    EXPECT_EQ(errCode(asUser2), 0) << "the member seated first in the batch cannot climb";
     disconnect();
 
     connectAs(3);
     group::Group asUser3;
     ASSERT_NO_THROW({ asUser3 = groupApi->getGroup(groupId); });
-    EXPECT_EQ(asUser3.statusCode, 0) << "the member seated second in the batch cannot climb";
+    EXPECT_EQ(errCode(asUser3), 0) << "the member seated second in the batch cannot climb";
     disconnect();
     connectAs(1);
 }
@@ -427,7 +414,7 @@ TEST_F(GroupKeyTreeTest, removeGroupMembers_advances_the_epoch_and_replaces_the_
     EXPECT_EQ(after.keyVersion, before.keyVersion + 1) << "a removal must advance the epoch";
     EXPECT_NE(after.groupPubKey, before.groupPubKey) << "a removal must mint a new grant key";
     EXPECT_EQ(std::find(after.users.begin(), after.users.end(), user(3).userId), after.users.end());
-    EXPECT_EQ(after.statusCode, 0) << "a remaining member cannot read the group it still belongs to";
+    EXPECT_EQ(errCode(after), 0) << "a remaining member cannot read the group it still belongs to";
 }
 
 TEST_F(GroupKeyTreeTest, removeGroupMembers_advances_the_epoch_once_for_the_whole_batch) {
@@ -448,7 +435,7 @@ TEST_F(GroupKeyTreeTest, removeGroupMembers_advances_the_epoch_once_for_the_whol
     EXPECT_NE(after.groupPubKey, before.groupPubKey) << "a removal must mint a new grant key";
     EXPECT_EQ(std::find(after.users.begin(), after.users.end(), user(2).userId), after.users.end());
     EXPECT_EQ(std::find(after.users.begin(), after.users.end(), user(3).userId), after.users.end());
-    EXPECT_EQ(after.statusCode, 0) << "the manager cannot read the group they still manage";
+    EXPECT_EQ(errCode(after), 0) << "the manager cannot read the group they still manage";
     disconnect();
 
     // Neither leaver climbs any more - a batch must not leave one of them holding a live path. The bridge may
@@ -457,7 +444,7 @@ TEST_F(GroupKeyTreeTest, removeGroupMembers_advances_the_epoch_once_for_the_whol
         connectAs(who);
         bool reads = false;
         try {
-            reads = groupApi->getGroup(groupId).statusCode == 0;
+            reads = errCode(groupApi->getGroup(groupId)) == 0;
         } catch (const core::Exception&) {
             reads = false;
         }
@@ -480,7 +467,7 @@ TEST_F(GroupKeyTreeTest, remaining_members_can_still_read_after_a_removal) {
     connectAs(2);
     group::Group group;
     ASSERT_NO_THROW({ group = groupApi->getGroup(groupId); });
-    EXPECT_EQ(group.statusCode, 0) << "the refresh locked out a member who should have kept access";
+    EXPECT_EQ(errCode(group), 0) << "the refresh locked out a member who should have kept access";
     EXPECT_EQ(group.privateMeta.stdString(), "keytree_private");
     disconnect();
     connectAs(1);
@@ -540,7 +527,7 @@ TEST_F(GroupKeyTreeTest, SECURITY_a_removed_member_cannot_read_content_written_a
         threw = true;
     }
     if (!threw) {
-        EXPECT_NE(message.statusCode, 0)
+        EXPECT_NE(errCode(message), 0)
             << "a removed member read content written after their removal";
         EXPECT_NE(message.data.stdString(), "data_after");
     }
@@ -585,20 +572,20 @@ TEST_F(GroupKeyTreeTest, SECURITY_two_groups_at_the_same_epoch_do_not_share_cach
     connectAs(2);
     thread::Message fromA;
     ASSERT_NO_THROW({ fromA = threadApi->getMessage(messageIdA); });
-    ASSERT_EQ(fromA.statusCode, 0);
+    ASSERT_EQ(errCode(fromA), 0);
     ASSERT_EQ(fromA.data.stdString(), "data_A");
 
     // Group A's epoch-1 key is cached now. Group B is also at epoch 1.
     thread::Message fromB;
     ASSERT_NO_THROW({ fromB = threadApi->getMessage(messageIdB); });
-    EXPECT_EQ(fromB.statusCode, 0)
+    EXPECT_EQ(errCode(fromB), 0)
         << "reading group B after group A returned group A's cached grant key for epoch 1";
     EXPECT_EQ(fromB.data.stdString(), "data_B");
 
     // And back again, so the fix cannot be an eviction that merely swaps which group is broken.
     thread::Message fromAAgain;
     ASSERT_NO_THROW({ fromAAgain = threadApi->getMessage(messageIdA); });
-    EXPECT_EQ(fromAAgain.statusCode, 0);
+    EXPECT_EQ(errCode(fromAAgain), 0);
     EXPECT_EQ(fromAAgain.data.stdString(), "data_A");
     disconnect();
     connectAs(1);
@@ -650,12 +637,12 @@ TEST_F(GroupKeyTreeTest, removeGroupMembers_leaves_the_same_session_able_to_read
 
     thread::Message after;
     ASSERT_NO_THROW({ after = threadApi->getMessage(afterId); });
-    EXPECT_EQ(after.statusCode, 0) << "the new epoch's grant key was not usable after the removal";
+    EXPECT_EQ(errCode(after), 0) << "the new epoch's grant key was not usable after the removal";
     EXPECT_EQ(after.data.stdString(), "data_after");
 
     thread::Message before;
     ASSERT_NO_THROW({ before = threadApi->getMessage(beforeId); });
-    EXPECT_EQ(before.statusCode, 0) << "the removal discarded the older epoch key the ladder descent needs";
+    EXPECT_EQ(errCode(before), 0) << "the removal discarded the older epoch key the ladder descent needs";
     EXPECT_EQ(before.data.stdString(), "data_before");
 }
 
@@ -693,13 +680,13 @@ TEST_F(GroupKeyTreeTest, reconnecting_rebuilds_the_key_cache_from_scratch) {
     connectAs(2);
     thread::Message first;
     ASSERT_NO_THROW({ first = threadApi->getMessage(messageId); });
-    ASSERT_EQ(first.statusCode, 0);
+    ASSERT_EQ(errCode(first), 0);
     disconnect();
 
     connectAs(2);
     thread::Message second;
     ASSERT_NO_THROW({ second = threadApi->getMessage(messageId); });
-    EXPECT_EQ(second.statusCode, 0) << "the cache was emptied on reconnect and the re-climb failed";
+    EXPECT_EQ(errCode(second), 0) << "the cache was emptied on reconnect and the re-climb failed";
     EXPECT_EQ(second.data.stdString(), "data_x");
     disconnect();
     connectAs(1);
@@ -777,7 +764,7 @@ TEST_F(GroupKeyTreeTest, a_remaining_member_reads_content_from_before_a_removal)
     connectAs(2);
     thread::Message message;
     ASSERT_NO_THROW({ message = threadApi->getMessage(oldMessageId); });
-    EXPECT_EQ(message.statusCode, 0) << "a remaining member lost the group's history at the removal";
+    EXPECT_EQ(errCode(message), 0) << "a remaining member lost the group's history at the removal";
     EXPECT_EQ(message.data.stdString(), "data_old");
     disconnect();
     connectAs(1);
@@ -814,7 +801,7 @@ TEST_F(GroupKeyTreeTest, a_newcomer_reads_history_that_predates_them) {
     connectAs(3);
     thread::Message message;
     ASSERT_NO_THROW({ message = threadApi->getMessage(oldMessageId); });
-    EXPECT_EQ(message.statusCode, 0)
+    EXPECT_EQ(errCode(message), 0)
         << "a newcomer could not descend the ladder to content that predates them";
     EXPECT_EQ(message.data.stdString(), "data_hist");
     disconnect();
@@ -856,7 +843,7 @@ TEST_F(GroupKeyTreeTest, several_removals_in_a_row_keep_the_whole_history_reacha
 
     thread::Message message;
     ASSERT_NO_THROW({ message = threadApi->getMessage(oldestId); });
-    EXPECT_EQ(message.statusCode, 0) << "the oldest message became unreachable after three epoch bumps";
+    EXPECT_EQ(errCode(message), 0) << "the oldest message became unreachable after three epoch bumps";
     EXPECT_EQ(message.data.stdString(), "oldest");
 }
 
@@ -885,7 +872,7 @@ TEST_F(GroupKeyTreeTest, a_one_member_group_rotates_and_still_reads_its_history)
 
     group::Group after;
     ASSERT_NO_THROW({ after = groupApi->getGroup(groupId); });
-    EXPECT_EQ(after.statusCode, 0) << "the sole member cannot read its own rotated group";
+    EXPECT_FALSE(after.error.has_value()) << "the sole member cannot read its own rotated group";
     EXPECT_EQ(after.keyVersion, 2);
     EXPECT_NE(after.groupPubKey, before.groupPubKey) << "a rotation must mint a new grant key";
     EXPECT_EQ(after.users, before.users);
@@ -893,7 +880,7 @@ TEST_F(GroupKeyTreeTest, a_one_member_group_rotates_and_still_reads_its_history)
 
     thread::Message message;
     ASSERT_NO_THROW({ message = threadApi->getMessage(oldMessageId); });
-    EXPECT_EQ(message.statusCode, 0) << "the rotation cut the member off its own history";
+    EXPECT_FALSE(message.error.has_value()) << "the rotation cut the member off its own history";
     EXPECT_EQ(message.data.stdString(), "before_rotation");
 
     ASSERT_NO_THROW({
@@ -903,10 +890,10 @@ TEST_F(GroupKeyTreeTest, a_one_member_group_rotates_and_still_reads_its_history)
     connectAs(2);
     group::Group seen;
     ASSERT_NO_THROW({ seen = groupApi->getGroup(groupId); });
-    EXPECT_EQ(seen.statusCode, 0) << "a newcomer cannot read a group grown out of a rotated one-member group";
+    EXPECT_FALSE(seen.error.has_value()) << "a newcomer cannot read a group grown out of a rotated one-member group";
     EXPECT_EQ(seen.keyVersion, 2) << "an addition advances no epoch";
     ASSERT_NO_THROW({ message = threadApi->getMessage(oldMessageId); });
-    EXPECT_EQ(message.statusCode, 0);
+    EXPECT_FALSE(message.error.has_value());
     EXPECT_EQ(message.data.stdString(), "before_rotation");
     disconnect();
     connectAs(1);
@@ -933,7 +920,7 @@ TEST_F(GroupKeyTreeTest, rotateGroupKey_advances_the_epoch_for_the_same_members)
 
     group::Group after;
     ASSERT_NO_THROW({ after = groupApi->getGroup(groupId); });
-    EXPECT_EQ(after.statusCode, 0);
+    EXPECT_FALSE(after.error.has_value());
     EXPECT_EQ(after.keyVersion, 2);
     EXPECT_NE(after.groupPubKey, before.groupPubKey);
     EXPECT_EQ(after.users, before.users) << "a rotation removes nobody";
@@ -952,37 +939,33 @@ TEST_F(GroupKeyTreeTest, rotateGroupKey_advances_the_epoch_for_the_same_members)
     connectAs(2);
     group::Group seen;
     ASSERT_NO_THROW({ seen = groupApi->getGroup(groupId); });
-    EXPECT_EQ(seen.statusCode, 0);
+    EXPECT_FALSE(seen.error.has_value());
     EXPECT_EQ(seen.keyVersion, 3);
     thread::Message message;
     ASSERT_NO_THROW({ message = threadApi->getMessage(oldMessageId); });
-    EXPECT_EQ(message.statusCode, 0) << "a member lost the history from before the rotation";
+    EXPECT_FALSE(message.error.has_value()) << "a member lost the history from before the rotation";
     EXPECT_EQ(message.data.stdString(), "epoch_one");
     disconnect();
     connectAs(1);
 }
 
-TEST_F(GroupKeyTreeTest, SECURITY_a_plain_member_cannot_rotate_the_group_key) {
-    // A rotation stales every container granted to the group: the `rotateKeys` policy (managers, by default) gates
-    // it on the bridge, whatever a member can compute.
+TEST_F(GroupKeyTreeTest, a_plain_member_may_rotate_the_group_key) {
+    // Rotation is a fixed right of every member (no rule gates it; the Bridge rate-limits it).
     std::string groupId;
     ASSERT_NO_THROW({ groupId = createTreeGroup({user(1), user(2)}); });
     disconnect();
     connectAs(2);
-    EXPECT_THROW({ groupApi->rotateGroupKey(groupId); }, core::Exception) << "a non-manager rotated the group key";
-    // The client refuses that before sending anything; this is what the Bridge says to one sent anyway.
-    auto refused = refusalOf([&] { sendRawRotation(groupId); });
-    ASSERT_TRUE(refused.has_value()) << "the bridge let a non-manager rotate";
-    EXPECT_EQ(refused->first, ACCESS_DENIED) << refused->second;
+    int64_t epoch = 0;
+    ASSERT_NO_THROW({ epoch = groupApi->rotateGroupKey(groupId); }) << "a plain member could not rotate";
+    EXPECT_EQ(epoch, 2);
     group::Group after;
     ASSERT_NO_THROW({ after = groupApi->getGroup(groupId); });
-    EXPECT_EQ(after.keyVersion, 1) << "nothing was committed";
+    EXPECT_EQ(after.keyVersion, 2);
+    EXPECT_EQ(errCode(after), 0);
     disconnect();
     connectAs(1);
-    // Control: the same rotation from a manager gets past the policy gate, so the refusal above is about the caller.
-    refused = refusalOf([&] { sendRawRotation(groupId); });
-    ASSERT_TRUE(refused.has_value()) << "a shape-only rotation was accepted";
-    EXPECT_NE(refused->first, ACCESS_DENIED) << refused->second;
+    ASSERT_NO_THROW({ after = groupApi->getGroup(groupId); });
+    EXPECT_EQ(errCode(after), 0) << "the manager follows a plain member's rotation";
 }
 
 // -- rejections the server owes us --
@@ -1041,13 +1024,13 @@ TEST_F(GroupKeyTreeTest, SECURITY_a_plain_member_cannot_remove_anybody) {
     // The client refuses that before sending anything; this is what the Bridge says to one sent anyway.
     const auto fresh = core::PrivateKey::generateRandom().getPublicKey().toBase58DER();
     const auto refusal = rawRemovalRefusal(groupId, user(3).userId, fresh);
-    EXPECT_NE(refusal.find("policy is not met"), std::string::npos) << "the bridge let a non-manager remove: " << refusal;
+    EXPECT_NE(refusal.find("removeMembers rule is not met"), std::string::npos) << "the bridge let a non-manager remove: " << refusal;
     disconnect();
     connectAs(1);
     // Control: the same removal from a manager gets past the policy gate, so the refusal above is about the caller.
     const auto control = rawRemovalRefusal(groupId, user(3).userId, fresh);
     EXPECT_FALSE(control.empty()) << "a shape-only removal was accepted";
-    EXPECT_EQ(control.find("policy is not met"), std::string::npos) << control;
+    EXPECT_EQ(control.find("rule is not met"), std::string::npos) << control;
     group::Group after;
     ASSERT_NO_THROW({ after = groupApi->getGroup(groupId); });
     EXPECT_NE(std::find(after.users.begin(), after.users.end(), user(3).userId), after.users.end());
@@ -1056,9 +1039,9 @@ TEST_F(GroupKeyTreeTest, SECURITY_a_plain_member_cannot_remove_anybody) {
 
 // -- grant key reuse --
 
-TEST_F(GroupKeyTreeTest, SECURITY_a_new_epoch_under_a_key_from_below_the_era_floor_is_refused) {
-    // Every member of an old epoch holds its grant key's private half, the ones removed since included. A cut drops
-    // the old epochs' rows, so the Bridge must find the old keys in the statements, which no cut touches.
+TEST_F(GroupKeyTreeTest, SECURITY_a_new_epoch_under_a_key_of_an_earlier_epoch_is_refused) {
+    // Every member of an old epoch holds its grant key's private half, the ones removed since included: the Bridge
+    // finds the old keys in the statements and refuses them for a new epoch.
     std::string groupId;
     ASSERT_NO_THROW({ groupId = createTreeGroup({user(1), user(2), user(3)}); });
     std::string k1, k2;
@@ -1068,19 +1051,11 @@ TEST_F(GroupKeyTreeTest, SECURITY_a_new_epoch_under_a_key_from_below_the_era_flo
     ASSERT_NO_THROW({ groupApi->addGroupMembers(groupId, {group::GroupMemberToAdd{.user = user(3), .role = "user"}}); });
     ASSERT_NO_THROW({ groupApi->removeGroupMembers(groupId, {user(3).userId}); });
 
-    group::ServerApi api(connection->getImpl()->getGateway());
-    ASSERT_NO_THROW({ api.groupCutEra({.id = groupId, .newFloor = 3, .expectedKeyVersion = 3}); });
-
-    group::server::GroupGetTreeCommitsResult served;
-    ASSERT_NO_THROW({ served = api.groupGetTreeCommits({.groupId = groupId, .fromSeq = 0}); });
-    ASSERT_GE(served.commits.size(), 4u) << "create, remove, add, remove";
-    EXPECT_EQ(served.commits.front().seq, 1) << "the cut took statements with it";
-    EXPECT_EQ(static_cast<int64_t>(served.commits.size()), served.commits.back().seq) << "the statements are no longer contiguous";
 
     for (const auto& old : {k1, k2}) {
         const auto refusal = rawRemovalRefusal(groupId, user(2).userId, old);
         EXPECT_NE(refusal.find("groupPubKey of an earlier epoch"), std::string::npos)
-            << "a key from below the era floor was not recognised: " << refusal;
+            << "a key of an earlier epoch was not recognised: " << refusal;
     }
     // Control: the same model with a fresh key gets past the reuse check, so the refusal above is about the key.
     const auto fresh = core::PrivateKey::generateRandom().getPublicKey().toBase58DER();
@@ -1091,6 +1066,7 @@ TEST_F(GroupKeyTreeTest, SECURITY_a_new_epoch_under_a_key_from_below_the_era_flo
     group::Group after;
     ASSERT_NO_THROW({ after = groupApi->getGroup(groupId); });
     EXPECT_EQ(after.keyVersion, 3);
+    EXPECT_EQ(errCode(after), 0);
     EXPECT_NE(std::find(after.users.begin(), after.users.end(), user(2).userId), after.users.end());
 }
 
@@ -1259,54 +1235,59 @@ TEST_F(GroupKeyTreeTest, the_key_archive_window_also_windows_keyHistory) {
     EXPECT_EQ(epochsServed(1, 9), (std::vector<std::int64_t>{1, 2, 3})) << "only the epochs behind the current one";
 }
 
-TEST_F(GroupKeyTreeTest, SECURITY_repairRung_below_a_cut_floor_is_refused) {
-    std::string groupId;
-    ASSERT_NO_THROW({ groupId = groupAtEpoch(3); });
-    ASSERT_NO_THROW({ raw().groupCutEra({.id = groupId, .newFloor = 2, .expectedKeyVersion = 3}); });
-    const auto refused = refusalOf([&] { repair(groupId, garbageRung(3, 1)); });
-    ASSERT_TRUE(refused.has_value());
-    EXPECT_EQ(refused->first, GROUP_ARCHIVE_INVALID);
-    EXPECT_NE(refused->second.find("BELOW_ERA_FLOOR"), std::string::npos) << refused->second;
-}
-
-// ── the signed group policy ──
+// ── the group rules, kept and enforced by the Bridge ──
 
 TEST_F(GroupKeyTreeTest, SECURITY_a_policy_change_is_a_signed_commit_every_member_follows) {
-    // The manager lets every member update; a plain member then removes the manager; a third session, pinned before
-    // either, replays both from its pin: the policy statement, then a removal its committer now holds the role for.
+    // The manager lets every member remove members, change roles and write metadata; a plain member then removes
+    // that manager; a third session, pinned before either, replays both from its pin: the rules statement, then a
+    // removal its committer now holds the rules for.
+    // user_3 manages too: a group that has managers keeps one, so the last of them cannot be removed.
     std::string groupId;
-    ASSERT_NO_THROW({ groupId = createTreeGroup({user(1), user(2), user(3)}); });
+    ASSERT_NO_THROW({
+        groupId = groupApi->createGroup(
+            contextId(), {user(1), user(2), user(3)}, {user(1), user(3)}, core::Buffer::from("keytree_public"),
+            core::Buffer::from("keytree_private")
+        );
+    });
     const auto third = connect(3);
     group::GroupApi thirdGroups = group::GroupApi::create(*third);
-    ASSERT_EQ(thirdGroups.getGroup(groupId).statusCode, 0);
+    ASSERT_FALSE(thirdGroups.getGroup(groupId).error.has_value());
 
-    core::ContainerPolicy everyMember;
-    everyMember.update = "user";
-    ASSERT_NO_THROW({ groupApi->updateGroupPolicy(groupId, everyMember); });
+    ASSERT_NO_THROW({
+        groupApi->updateGroupRules(
+            groupId,
+            group::GroupRulesUpdate{
+                .removeMembers = "members",
+                .changeRoles = "members",
+                .editPublicMeta = "members", // the remover carries the planes up under its own name
+                .editPrivateMeta = "members"
+            }
+        );
+    });
     disconnect();
     connectAs(2);
     ASSERT_NO_THROW({ groupApi->removeGroupMembers(groupId, {user(1).userId}); });
 
     group::Group followed;
     ASSERT_NO_THROW({ followed = thirdGroups.getGroup(groupId); });
-    EXPECT_EQ(followed.statusCode, 0);
+    EXPECT_FALSE(followed.error.has_value());
     EXPECT_EQ(followed.keyVersion, 2);
-    EXPECT_EQ(followed.policy.update.value_or(""), "user");
+    EXPECT_EQ(followed.rules.removeMembers, "members");
+    EXPECT_EQ(followed.rules.changeRoles, "members");
     EXPECT_EQ(followed.privateMeta.stdString(), "keytree_private") << "carried up by the new remover";
     const auto commits = group::ServerApi(connection->getImpl()->getGateway())
                              .groupGetTreeCommits({.groupId = groupId, .fromSeq = 0})
                              .commits;
-    ASSERT_EQ(commits.size(), 3u);
-    EXPECT_EQ(commits[1].op, "policy");
-    EXPECT_EQ(commits[2].op, "remove");
+    ASSERT_EQ(commits.size(), 2u) << "a rules change is no statement";
+    EXPECT_EQ(commits[1].op, "remove");
     third->disconnect();
     disconnect();
     connectAs(1);
 }
 
 TEST_F(GroupKeyTreeTest, a_user_cannot_remove_under_the_default_policy) {
-    // Only managers update by default. The client refuses before signing, so nothing reaches the Bridge and the
-    // chain does not move. (The Bridge's own refusal of a hand-built statement is its test, not this one.)
+    // Only managers remove members or change the rules by default. Roles and rules are the Bridge's: it refuses,
+    // and the chain does not move.
     std::string groupId;
     ASSERT_NO_THROW({ groupId = createTreeGroup({user(1), user(2), user(3)}); });
     disconnect();
@@ -1317,8 +1298,10 @@ TEST_F(GroupKeyTreeTest, a_user_cannot_remove_under_the_default_policy) {
             .commits.size();
     };
     const std::size_t before = seq();
-    EXPECT_THROW({ groupApi->removeGroupMembers(groupId, {user(3).userId}); }, group::GroupUnauthorizedSignerException);
-    EXPECT_THROW({ groupApi->updateGroupPolicy(groupId, core::ContainerPolicy{}); }, group::GroupUnauthorizedSignerException);
+    EXPECT_THROW({ groupApi->removeGroupMembers(groupId, {user(3).userId}); }, core::Exception);
+    EXPECT_THROW(
+        { groupApi->updateGroupRules(groupId, group::GroupRulesUpdate{.addMembers = "members"}); }, core::Exception
+    );
     EXPECT_EQ(seq(), before);
     disconnect();
     connectAs(1);

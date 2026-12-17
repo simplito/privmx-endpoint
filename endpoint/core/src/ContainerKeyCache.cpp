@@ -50,7 +50,6 @@ void ContainerKeyCache::set(const std::string& moduleId, const CachedModuleKeys&
     std::unique_lock<std::shared_mutex> lock(_mutex);
     auto moduleKeys = getCachedModuleKeys(moduleId);
     if (moduleKeys.has_value() && moduleKeys->moduleVersion > newKeys.moduleVersion && !force) {
-        // nothin to change version is older then version in cache
         return;
     }
     _storage.insert_or_assign(moduleId, newKeys);

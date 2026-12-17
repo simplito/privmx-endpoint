@@ -58,15 +58,15 @@ public:
         ListStreamRoomParticipants = 22,
         EncryptDataChannelMessage = 23,
         DecryptDataChannelMessage = 24,
+
         SetNewOfferOnReconfigure = 25,
-        RotateStreamRoomKeys = 26,
+        RestartSubscriberIce = 26,
+        RefreshStreamRoomKeys = 27,
+        RotateStreamRoomKeys = 28
     };
 
-    /**
-     * `groupApi` is optional: without it the StreamApiLow is group-unaware, exactly as when `StreamApiLow::create`
-     * is called with no GroupApi. Passed through the constructor rather than as a `create` argument because a
-     * GroupApi is an object, not something that survives Var serialization.
-     */
+    // `groupApi` is optional: without it the StreamApiLow is group-unaware. Passed through the constructor because
+    // a GroupApi is an object, not something that survives Var serialization.
     StreamApiLowVarInterface(
         core::Connection connection,
         const core::VarSerializer& serializer,
@@ -104,6 +104,8 @@ public:
 
     Poco::Dynamic::Var trickle(const Poco::Dynamic::Var& args);
     Poco::Dynamic::Var setNewOfferOnReconfigure(const Poco::Dynamic::Var& args);
+    Poco::Dynamic::Var restartSubscriberIce(const Poco::Dynamic::Var& args);
+    Poco::Dynamic::Var refreshStreamRoomKeys(const Poco::Dynamic::Var& args);
 
     Poco::Dynamic::Var encryptDataChannelMessage(const Poco::Dynamic::Var& args);
     Poco::Dynamic::Var decryptDataChannelMessage(const Poco::Dynamic::Var& args);

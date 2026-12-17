@@ -18,7 +18,8 @@ Usage: $0 [options]
 
   --dataset NAME|DIR     Dataset to seed the Bridge with: a directory, or a name under
                          test/env/datasets/ (default: $DATASET)
-  --index N              Worker index: container privmx_e2e_worker_N on port \$((3001 + N)) (default: $INDEX)
+  --index N              Worker index: container <prefix>_worker_N on the Nth port after the base one,
+                         both set by the runner's --name-prefix and --bridge-port (default: $INDEX)
   --bridge-image IMAGE   Bridge docker image (default: $BRIDGE_IMAGE)
   --keep-backend         Leave the compose backend (mongo, janus, coturn) running on exit
   -h, --help             Show this help

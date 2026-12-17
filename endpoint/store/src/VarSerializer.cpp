@@ -38,7 +38,7 @@ Poco::Dynamic::Var VarSerializer::serialize<store::Store>(const store::Store& va
     obj->set("publicMeta", serialize(val.publicMeta));
     obj->set("policy", serialize(val.policy));
     obj->set("filesCount", serialize(val.filesCount));
-    obj->set("statusCode", serialize(val.statusCode));
+    obj->set("error", serialize(val.error));
     obj->set("groups", serialize(val.groups));
     obj->set("staleGroups", serialize(val.staleGroups));
     return obj;
@@ -164,6 +164,8 @@ Poco::Dynamic::Var VarSerializer::serialize<store::ServerFileInfo>(const store::
     obj->set("fileId", serialize(val.fileId));
     obj->set("createDate", serialize(val.createDate));
     obj->set("author", serialize(val.author));
+    obj->set("lastModificationDate", serialize(val.lastModificationDate));
+    obj->set("lastModifier", serialize(val.lastModifier));
     return obj;
 }
 
@@ -177,8 +179,8 @@ Poco::Dynamic::Var VarSerializer::serialize<store::File>(const store::File& val)
     obj->set("publicMeta", serialize(val.publicMeta));
     obj->set("privateMeta", serialize(val.privateMeta));
     obj->set("size", serialize(val.size));
-    obj->set("authorPubKey", serialize(val.authorPubKey));
-    obj->set("statusCode", serialize(val.statusCode));
+    obj->set("lastModifierPubKey", serialize(val.lastModifierPubKey));
+    obj->set("error", serialize(val.error));
     obj->set("schemaVersion", serialize(val.schemaVersion));
     obj->set("randomWrite", serialize(val.randomWrite));
     return obj;

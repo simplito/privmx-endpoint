@@ -79,13 +79,13 @@ bool GroupMetadata::carryMetadataForward(
     const std::string& groupId,
     CarryScope scope,
     bool historyAbandoned,
-    const std::vector<std::string>& losers,
-    const PriorRole& prior
+    const PriorRole& prior,
+    bool narrowedPublic,
+    bool narrowedPrivate
 ) const {
     try {
         // One verified answer decides both whether a plane is carried and what it says: re-signing metadata this
-        // client has not attested would launder whatever the bridge served into an entry under the committer's name,
-        // and an unverified epoch would let the bridge talk this out of running.
+        // client has not attested would launder whatever the bridge served into an entry under the committer's name.
         const VerifiedGroup verified = deps.facade.readForKeys(groupId);
         const server::GroupInfo& group = *verified;
         bool carryPublic = false;
@@ -107,11 +107,8 @@ bool GroupMetadata::carryMetadataForward(
                 return true;
             }
         } else {
-            const auto lost = [&](const std::string& author) {
-                return std::find(losers.begin(), losers.end(), author) != losers.end();
-            };
-            carryPublic = lost(group.publicMeta.author);
-            carryPrivate = lost(group.privateMeta.author);
+            carryPublic = narrowedPublic;
+            carryPrivate = narrowedPrivate;
         }
         // On every carried plane: only the very entry read before the commit. One tagged since (by a member
         // removed meanwhile, or by a loser of a narrowing, which still holds the current key) is never re-signed.
@@ -120,23 +117,40 @@ bool GroupMetadata::carryMetadataForward(
         if (!carryPublic && !carryPrivate) {
             return true; // already current, or written over since: nothing of the read is left to carry
         }
-        // The entries as read are judged by the read's rules and roster: a plane whose author lacked `update`
+        // The entries as read are judged by the read's rules and roster: a plane whose author lacked its rule
         // then is refused here too, so neither a removal nor a narrowing launders it.
         const Group opened = mapper.validateDecryptAndConvertGroup(
             group, keyProvider, keys.resolverOver(&verified), prior
         );
-        if (opened.statusCode != 0) {
+        if (opened.error.has_value()) {
             return false;
         }
         // One write per carried plane, both off the one verified read: a metadata write moves neither the head nor
-        // the epoch it is checked against.
-        if (carryPublic) {
-            writeMeta(verified, true, opened.publicMeta, opened.publicMetaVersion);
+        // the epoch it is checked against. A plane the caller holds no rule for is not written.
+        const keytree::GroupRules rules = GroupDataSchemaMapper::rulesOf(group);
+        const std::optional<std::string> self = keytree::GroupKeyResolver::ownUserId(group);
+        const bool manager = self.has_value() &&
+            std::find(group.managers.begin(), group.managers.end(), self.value()) != group.managers.end();
+        bool done = true;
+        for (const bool publicPlane : {true, false}) {
+            if (!(publicPlane ? carryPublic : carryPrivate)) {
+                continue;
+            }
+            if (!keytree::TreeCommits::allows(GroupDataSchemaMapper::editRule(rules, publicPlane), true, manager)) {
+                LOG_WARN(
+                    "[carryMetadataForward] group ", groupId, ": the ", publicPlane ? "public" : "private",
+                    " metadata is not carried forward: this member may not write it; until a member who may rewrites "
+                    "it, readers may refuse it"
+                )
+                done = false;
+                continue;
+            }
+            writeMeta(
+                verified, publicPlane, publicPlane ? opened.publicMeta : opened.privateMeta,
+                publicPlane ? opened.publicMetaVersion : opened.privateMetaVersion
+            );
         }
-        if (carryPrivate) {
-            writeMeta(verified, false, opened.privateMeta, opened.privateMetaVersion);
-        }
-        return true;
+        return done;
     } catch (const std::exception& e) {
         // Best-effort by design. A failure leaves the planes where the commit left them, and the next metadata write
         // closes the window; throwing here would fail a commit that has already happened.
@@ -149,8 +163,10 @@ bool GroupMetadata::carryMetadataForward(
 }
 
 void GroupMetadata::runPolicyCarry(const std::string& groupId, const PendingCarry& carry) const {
-    const bool done = carryMetadataForward(groupId, CarryScope::Policy, false, carry.losers, carry.prior);
-    const auto session = deps.sessions.of(groupId);
+    const bool done = carryMetadataForward(
+        groupId, CarryScope::Policy, false, carry.prior, carry.publicPlane, carry.privatePlane
+    );
+    const auto session = deps.sessions.getOrCreate(groupId);
     std::lock_guard<std::mutex> lock(session->mutex);
     if (done) {
         session->pendingCarry.reset();
@@ -175,19 +191,17 @@ void GroupMetadata::retryPendingCarry(const std::string& groupId) const {
     runPolicyCarry(groupId, pending.value());
 }
 
+// The bare roster names no diff, so `UsersKeysResolver` mints no key. The roster head always sits at the current
+// epoch, so the key selected off it is the current one; otherwise metadata would go under a removed member's key.
 MetaWriteContext GroupMetadata::prepareMetaWrite(const VerifiedGroup& verified) const {
     const server::GroupInfo& currentGroup = *verified;
     const auto& currentEntry = currentGroup.data.back();
     const auto resourceId = currentGroup.resourceId.value_or(core::EndpointUtils::generateId());
     const int64_t currentEpoch = currentGroup.keyVersion;
 
-    // Names no diff, so `UsersKeysResolver` sees no reason to mint a key: the pub keys are deliberately empty
-    // because nothing here is wrapped to anybody.
     const auto roster = RosterAfterChange::bare(currentGroup.users, currentGroup.managers);
     auto ctx = deps.facade.prepareUpdate(currentGroup, resourceId, roster, false);
 
-    // The roster head always sits at the current epoch, so the key selected off it is the current epoch's.
-    // Were that to stop holding, metadata would be written under a key a removed member still holds.
     if (ctx.key.id != currentEntry.keyId) {
         throw GroupDataIntegrityException("metadata write resolved a key that is not the current epoch's");
     }

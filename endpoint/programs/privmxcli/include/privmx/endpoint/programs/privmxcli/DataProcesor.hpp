@@ -39,10 +39,8 @@ class DataProcesor {
 public:
     DataProcesor(std::shared_ptr<Executer> executer, std::thread::id main_thread_id, std::shared_ptr<CliConfig> config);
 
-    int processLine(const std::string &input_line); 
-    // jeżeli 1 to brakuje danych by mieć komendę
-    // jeżeli 0 to wszystko ok;
-    // jeżeli -1 to wszystko nie poprawny JSON;
+    // 1: more input needed to make up a command. 0: ok. -1: not valid JSON.
+    int processLine(const std::string &input_line);
     void clean();
     
 private:

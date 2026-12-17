@@ -55,11 +55,8 @@ public:
         RotateStoreKeys = 25,
     };
 
-    /**
-     * `groupApi` is optional: without it the StoreApi is group-unaware, exactly as when `StoreApi::create` is
-     * called with no GroupApi. Passed through the constructor rather than as a `create` argument because a
-     * GroupApi is an object, not something that survives Var serialization.
-     */
+    // `groupApi` is optional: without it the StoreApi is group-unaware. Passed through the constructor because a
+    // GroupApi is an object, not something that survives Var serialization.
     StoreApiVarInterface(
         core::Connection connection,
         const core::VarSerializer& serializer,

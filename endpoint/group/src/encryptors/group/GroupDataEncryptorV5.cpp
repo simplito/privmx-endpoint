@@ -1,7 +1,6 @@
 #include "privmx/endpoint/group/encryptors/group/GroupDataEncryptorV5.hpp"
 #include "privmx/endpoint/core/CoreException.hpp"
 #include "privmx/endpoint/core/encryptors/module/DynamicTypes.hpp"
-#include <privmx/endpoint/core/crypto/PublicKeyCache.hpp>
 #include <privmx/endpoint/core/encryptors/module/Constants.hpp>
 #include <privmx/utils/Utils.hpp>
 
@@ -12,23 +11,36 @@ using namespace privmx::endpoint;
 
 std::string GroupDataEncryptorV5::encodeInternalMeta(
     const core::ModuleInternalMetaV5& internalMeta,
-    const core::PrivateKey& authorPrivateKey,
     const core::EncKey& encryptionKey
 ) {
     core::dynamic::ModuleInternalMetaV5 internalMetaObj{
         .secret = internalMeta.secret, .resourceId = internalMeta.resourceId, .randomId = internalMeta.randomId
     };
-    return _dataEncryptor.signAndEncryptAndEncode(
-        core::Buffer::from(internalMetaObj.serialize()), authorPrivateKey, encryptionKey
+    return _innerEncryptor.encode(
+        _innerEncryptor.encrypt(core::Buffer::from(internalMetaObj.serialize()), encryptionKey)
     );
 }
 
-core::ModuleInternalMetaV5 GroupDataEncryptorV5::decodeInternalMeta(
-    const std::string& encoded,
-    const core::PublicKey& authorPublicKey,
+core::ModuleInternalMetaV5 GroupDataEncryptorV5::decryptInternalMeta(
+    const dynamic::EncryptedGroupInternalMetaViewV5& view,
     const std::string& encryptionKey
 ) {
-    auto raw = _dataEncryptor.decodeAndDecryptAndVerify(encoded, authorPublicKey, encryptionKey);
+    if (view.version != core::ModuleDataSchema::Version::VERSION_5) {
+        throw InvalidEncryptedGroupDataVersionException(std::to_string(view.version));
+    }
+    auto dio = _DIOEncryptor.decodeAndVerify(view.dio);
+    if (dio.creatorPubKey != view.authorPubKey ||
+        dio.fieldChecksums.at("internalMeta") != dio.suite.hash(view.internalMeta)) {
+        throw core::InvalidDataIntegrityObjectChecksumException();
+    }
+    return decryptInternalMetaField(view.internalMeta, encryptionKey);
+}
+
+core::ModuleInternalMetaV5 GroupDataEncryptorV5::decryptInternalMetaField(
+    const std::string& encoded,
+    const std::string& encryptionKey
+) {
+    auto raw = _innerEncryptor.decrypt(_innerEncryptor.decode(encoded), encryptionKey);
     auto parsed = core::dynamic::ModuleInternalMetaV5::fromJSON(privmx::utils::Utils::parseJsonObject(raw.stdString()));
     return core::ModuleInternalMetaV5{
         .secret = parsed.secret, .resourceId = parsed.resourceId, .randomId = parsed.randomId
@@ -44,11 +56,11 @@ dynamic::EncryptedGroupRosterV5 GroupDataEncryptorV5::encryptRoster(
     result.version = core::ModuleDataSchema::Version::VERSION_5;
     std::unordered_map<std::string, std::string> fieldChecksums;
 
-    result.internalMeta = encodeInternalMeta(data.internalMeta, authorPrivateKey, encryptionKey);
+    result.internalMeta = encodeInternalMeta(data.internalMeta, encryptionKey);
     fieldChecksums.insert(std::make_pair("internalMeta", encryptionKey.suite.hash(result.internalMeta)));
 
-    result.membership = _dataEncryptor.signAndEncode(
-        core::Buffer::from(privmx::utils::Utils::stringifyVar(data.membership.toJSON())), authorPrivateKey
+    result.membership = _innerEncryptor.encode(
+        core::Buffer::from(privmx::utils::Utils::stringifyVar(data.membership.toJSON()))
     );
     fieldChecksums.insert(std::make_pair("membership", encryptionKey.suite.hash(result.membership)));
 
@@ -66,12 +78,11 @@ DecryptedGroupRosterV5 GroupDataEncryptorV5::decryptRoster(
     result.dataStructureVersion = core::ModuleDataSchema::Version::VERSION_5;
     try {
         result.dio = getRosterDIOAndAssertIntegrity(encryptedData);
-        auto authorPublicKey = core::PublicKeyCache::getInstance()->fromBase58DER(encryptedData.authorPubKey);
         result.authorPubKey = encryptedData.authorPubKey;
 
-        result.internalMeta = decodeInternalMeta(encryptedData.internalMeta, authorPublicKey, encryptionKey);
+        result.internalMeta = decryptInternalMetaField(encryptedData.internalMeta, encryptionKey);
 
-        auto membershipRaw = _dataEncryptor.decodeAndVerify(encryptedData.membership, authorPublicKey);
+        auto membershipRaw = _innerEncryptor.decode(encryptedData.membership);
         result.membership = dynamic::MembershipBlock::fromJSON(
             privmx::utils::Utils::parseJsonObject(membershipRaw.stdString())
         );
@@ -109,6 +120,12 @@ void GroupDataEncryptorV5::assertRosterFormat(const dynamic::EncryptedGroupRoste
     }
 }
 
+dynamic::MetaBlock GroupDataEncryptorV5::decodeMetaBlock(const std::string& encoded) {
+    return dynamic::MetaBlock::fromJSON(
+        privmx::utils::Utils::parseJsonObject(_innerEncryptor.decode(encoded).stdString())
+    );
+}
+
 dynamic::EncryptedGroupPublicMetaV5 GroupDataEncryptorV5::encryptPublicMeta(
     const GroupPublicMetaToEncryptV5& data,
     const core::PrivateKey& authorPrivateKey
@@ -117,15 +134,12 @@ dynamic::EncryptedGroupPublicMetaV5 GroupDataEncryptorV5::encryptPublicMeta(
     result.version = core::ModuleDataSchema::Version::VERSION_5;
     std::unordered_map<std::string, std::string> fieldChecksums;
 
-    result.publicMeta = _dataEncryptor.signAndEncode(data.publicMeta, authorPrivateKey);
+    // The bytes alone: the Bridge parses them itself for the copy it filters on, so sending one would only add
+    // a copy that could disagree with them.
+    result.publicMeta = _innerEncryptor.encode(data.publicMeta);
     fieldChecksums.insert(std::make_pair("publicMeta", data.suite.hash(result.publicMeta)));
-    try {
-        result.publicMetaObject = privmx::utils::Utils::parseJsonObject(data.publicMeta.stdString());
-    } catch (...) { result.publicMetaObject = Poco::Dynamic::Var(); }
 
-    result.meta = _dataEncryptor.signAndEncode(
-        core::Buffer::from(privmx::utils::Utils::stringifyVar(data.meta.toJSON())), authorPrivateKey
-    );
+    result.meta = _innerEncryptor.encode(core::Buffer::from(privmx::utils::Utils::stringifyVar(data.meta.toJSON())));
     fieldChecksums.insert(std::make_pair("meta", data.suite.hash(result.meta)));
 
     result.authorPubKey = authorPrivateKey.getPublicKey().toBase58DER();
@@ -142,23 +156,10 @@ DecryptedGroupPublicMetaV5 GroupDataEncryptorV5::extractPublicMeta(
     result.dataStructureVersion = core::ModuleDataSchema::Version::VERSION_5;
     try {
         result.dio = getPublicMetaDIOAndAssertIntegrity(encryptedData);
-        auto authorPublicKey = core::PublicKeyCache::getInstance()->fromBase58DER(encryptedData.authorPubKey);
         result.authorPubKey = encryptedData.authorPubKey;
+        result.meta = decodeMetaBlock(encryptedData.meta);
 
-        result.publicMeta = _dataEncryptor.decodeAndVerify(encryptedData.publicMeta, authorPublicKey);
-        // The plaintext copy the bridge is allowed to query on is not checksummed, so it is compared instead.
-        if (!encryptedData.publicMetaObject.isEmpty()) {
-            auto tmp_1 = privmx::utils::Utils::stringifyVar(
-                privmx::utils::Utils::parseJsonObject(result.publicMeta.stdString())
-            );
-            auto tmp_2 = privmx::utils::Utils::stringifyVar(encryptedData.publicMetaObject);
-            if (tmp_1 != tmp_2) {
-                result.error = core::asError(core::ModulePublicDataMismatchException());
-            }
-        }
-
-        auto metaRaw = _dataEncryptor.decodeAndVerify(encryptedData.meta, authorPublicKey);
-        result.meta = dynamic::MetaBlock::fromJSON(privmx::utils::Utils::parseJsonObject(metaRaw.stdString()));
+        result.publicMeta = _innerEncryptor.decode(encryptedData.publicMeta);
     } catch (const privmx::endpoint::core::Exception& e) { result.error = core::asError(e); } catch (...) {
         result.error = core::unknownError("decrypting group data");
     }
@@ -179,9 +180,9 @@ core::DataIntegrityObject GroupDataEncryptorV5::getPublicMetaDIOAndAssertIntegri
     return dio;
 }
 
+// `publicMeta` is the bare encoding of its content, so an empty one is an empty string. The DIO checksums it.
 void GroupDataEncryptorV5::assertPublicMetaFormat(const dynamic::EncryptedGroupPublicMetaV5& encryptedData) {
     if (encryptedData.version != core::ModuleDataSchema::Version::VERSION_5 ||
-        encryptedData.publicMeta.empty() ||
         encryptedData.meta.empty() ||
         encryptedData.authorPubKey.empty() ||
         encryptedData.dio.empty()) {
@@ -202,12 +203,10 @@ dynamic::EncryptedGroupPrivateMetaV5 GroupDataEncryptorV5::encryptPrivateMeta(
     result.version = core::ModuleDataSchema::Version::VERSION_5;
     std::unordered_map<std::string, std::string> fieldChecksums;
 
-    result.privateMeta = _dataEncryptor.signAndEncryptAndEncode(data.privateMeta, authorPrivateKey, encryptionKey);
+    result.privateMeta = _innerEncryptor.encode(_innerEncryptor.encrypt(data.privateMeta, encryptionKey));
     fieldChecksums.insert(std::make_pair("privateMeta", encryptionKey.suite.hash(result.privateMeta)));
 
-    result.meta = _dataEncryptor.signAndEncode(
-        core::Buffer::from(privmx::utils::Utils::stringifyVar(data.meta.toJSON())), authorPrivateKey
-    );
+    result.meta = _innerEncryptor.encode(core::Buffer::from(privmx::utils::Utils::stringifyVar(data.meta.toJSON())));
     fieldChecksums.insert(std::make_pair("meta", encryptionKey.suite.hash(result.meta)));
 
     result.authorPubKey = authorPrivateKey.getPublicKey().toBase58DER();
@@ -224,15 +223,10 @@ DecryptedGroupPrivateMetaV5 GroupDataEncryptorV5::decryptPrivateMeta(
     result.dataStructureVersion = core::ModuleDataSchema::Version::VERSION_5;
     try {
         result.dio = getPrivateMetaDIOAndAssertIntegrity(encryptedData);
-        auto authorPublicKey = core::PublicKeyCache::getInstance()->fromBase58DER(encryptedData.authorPubKey);
         result.authorPubKey = encryptedData.authorPubKey;
+        result.meta = decodeMetaBlock(encryptedData.meta);
 
-        result.privateMeta = _dataEncryptor.decodeAndDecryptAndVerify(
-            encryptedData.privateMeta, authorPublicKey, encryptionKey
-        );
-
-        auto metaRaw = _dataEncryptor.decodeAndVerify(encryptedData.meta, authorPublicKey);
-        result.meta = dynamic::MetaBlock::fromJSON(privmx::utils::Utils::parseJsonObject(metaRaw.stdString()));
+        result.privateMeta = _innerEncryptor.decrypt(_innerEncryptor.decode(encryptedData.privateMeta), encryptionKey);
     } catch (const privmx::endpoint::core::Exception& e) { result.error = core::asError(e); } catch (...) {
         result.error = core::unknownError("decrypting group data");
     }

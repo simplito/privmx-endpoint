@@ -45,6 +45,9 @@ PrivateKey PrivateKey::generateRandom() {
     return PrivateKey(move(key));
 }
 
+std::atomic<std::uint64_t> SignatureCounters::signs{0};
+std::atomic<std::uint64_t> SignatureCounters::verifies{0};
+
 PrivateKey::PrivateKey(const ECC& key) : _key(key) {}
 
 string PrivateKey::getPrivateEncKey() const {
@@ -62,6 +65,9 @@ string PrivateKey::getPrivateEncKey() const {
  * provider has no such scheme for secp256k1, so one could only be faked by hashing a second time.
  */
 string PrivateKey::signToCompactSignatureWithHash(const string& message) const {
+#ifdef PRIVMX_SIGNATURE_COUNTERS
+    SignatureCounters::signs.fetch_add(1, std::memory_order_relaxed);
+#endif
     return _key.sign(message);
 }
 

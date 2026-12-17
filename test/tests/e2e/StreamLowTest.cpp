@@ -1,5 +1,10 @@
 // Owns stream-room coverage for both stream APIs: StreamApiImpl forwards every room call to StreamApiLow,
 // so a copy of these tests against StreamApi would run the same code behind a WebRTC-only build.
+#include <algorithm>
+#include <chrono>
+#include <condition_variable>
+#include <mutex>
+#include <thread>
 #include <gtest/gtest.h>
 #include "BaseTest.hpp"
 #include "FalseUserVerifierInterface.hpp"
@@ -55,6 +60,63 @@ public:
 
 };
 
+// Records what StreamApiLow asks the WebRTC layer to close, so the teardown can be asserted.
+class RecordingWebRTC : public privmx::endpoint::stream::WebRTCInterface
+{
+public:
+    std::string createOfferAndSetLocalDescription(const std::string&, const std::string&) override {return "";};
+    std::string createAnswerAndSetDescriptions(
+        const std::string&,
+        const std::string&,
+        const std::string&,
+        const std::string&
+    ) override {return "";};
+    void setAnswerAndSetRemoteDescription(
+        const std::string&,
+        const std::string&,
+        const std::string&,
+        const std::string&
+    ) override {return;};
+    void updateSessionId(const std::string&, const int64_t, const std::string&) override {return;};
+    void closeAll(const std::string& streamRoomId) override {
+        {
+            std::lock_guard<std::mutex> lock(_mutex);
+            _closedStreamRooms.push_back(streamRoomId);
+        }
+        _condition.notify_all();
+    };
+    void close(const std::string&, const std::string& connectionType) override {
+        std::lock_guard<std::mutex> lock(_mutex);
+        _closedConnections.push_back(connectionType);
+    };
+    void updateKeys(const std::string&, const std::vector<stream::Key>&) override {return;};
+
+    bool waitForCloseAll(size_t expectedCount, const std::chrono::milliseconds& timeout) {
+        std::unique_lock<std::mutex> lock(_mutex);
+        return _condition.wait_for(lock, timeout, [this, expectedCount]() {
+            return _closedStreamRooms.size() >= expectedCount;
+        });
+    }
+    std::vector<std::string> closedStreamRooms() {
+        std::lock_guard<std::mutex> lock(_mutex);
+        return _closedStreamRooms;
+    }
+    std::vector<std::string> closedConnections() {
+        std::lock_guard<std::mutex> lock(_mutex);
+        return _closedConnections;
+    }
+    size_t closeAllCount() {
+        std::lock_guard<std::mutex> lock(_mutex);
+        return _closedStreamRooms.size();
+    }
+
+private:
+    std::mutex _mutex;
+    std::condition_variable _condition;
+    std::vector<std::string> _closedStreamRooms;
+    std::vector<std::string> _closedConnections;
+};
+
 class StreamLowTest : public privmx::test::BaseTest {
 protected:
     StreamLowTest() : BaseTest(privmx::test::BaseTestMode::online) {}
@@ -95,7 +157,7 @@ protected:
         streamApiLow.reset();
     }
     void customSetUp() override {
-        reader = new Poco::Util::IniFileConfiguration(INI_FILE_PATH);
+        reader = privmx::test::openDataset({});
         connection = std::make_shared<core::Connection>(
             core::Connection::connect(
                 reader->getString("Login.user_1_privKey"),
@@ -133,7 +195,7 @@ protected:
     }
     std::shared_ptr<core::Connection> connection;
     std::shared_ptr<stream::StreamApiLow> streamApiLow;
-    Poco::Util::IniFileConfiguration::Ptr reader;
+    privmx::test::DatasetPtr reader;
     core::VarSerializer _serializer = core::VarSerializer({});
 };
 
@@ -172,7 +234,7 @@ TEST_F(StreamLowTest, createStream) {
             streamRoomId
         );
     });
-    EXPECT_EQ(streamRoom.statusCode, 0);
+    EXPECT_EQ(errCode(streamRoom), 0);
     EXPECT_EQ(streamRoom.contextId, reader->getString("Context_1.contextId"));
     EXPECT_EQ(streamRoom.publicMeta.stdString(), "public");
     EXPECT_EQ(streamRoom.privateMeta.stdString(), "private");
@@ -215,7 +277,7 @@ TEST_F(StreamLowTest, createStream) {
             streamRoomId
         );
     });
-    EXPECT_EQ(streamRoom.statusCode, 0);
+    EXPECT_EQ(errCode(streamRoom), 0);
     EXPECT_EQ(streamRoom.contextId, reader->getString("Context_1.contextId"));
     EXPECT_EQ(streamRoom.publicMeta.stdString(), "public");
     EXPECT_EQ(streamRoom.privateMeta.stdString(), "private");
@@ -346,7 +408,7 @@ TEST_F(StreamLowTest, listStreamRooms) {
     if(listStreamRooms.readItems.size() >= 1) {
         auto stream = listStreamRooms.readItems[0];
         EXPECT_EQ(stream.streamRoomId, streamRoomId_3);
-        EXPECT_EQ(stream.statusCode, 0);
+        EXPECT_EQ(errCode(stream), 0);
     }
     EXPECT_NO_THROW({
         listStreamRooms = streamApiLow->listStreamRooms(
@@ -363,12 +425,12 @@ TEST_F(StreamLowTest, listStreamRooms) {
     if(listStreamRooms.readItems.size() >= 1) {
         auto stream = listStreamRooms.readItems[0];
         EXPECT_EQ(stream.streamRoomId, streamRoomId_2);
-        EXPECT_EQ(stream.statusCode, 0);
+        EXPECT_EQ(errCode(stream), 0);
     }
     if(listStreamRooms.readItems.size() >= 2) {
         auto stream = listStreamRooms.readItems[1];
         EXPECT_EQ(stream.streamRoomId, streamRoomId_3);
-        EXPECT_EQ(stream.statusCode, 0);
+        EXPECT_EQ(errCode(stream), 0);
     }
 
 }
@@ -516,7 +578,7 @@ TEST_F(StreamLowTest, updateStreamRoom) {
             streamRoomId_1
         );
     });
-    EXPECT_EQ(streamRoom.statusCode, 0);
+    EXPECT_EQ(errCode(streamRoom), 0);
     EXPECT_EQ(streamRoom.contextId, reader->getString("Context_1.contextId"));
     EXPECT_EQ(streamRoom.version, 2);
     EXPECT_EQ(streamRoom.publicMeta.stdString(), "public");
@@ -565,7 +627,7 @@ TEST_F(StreamLowTest, updateStreamRoom) {
             streamRoomId_1
         );
     });
-    EXPECT_EQ(streamRoom.statusCode, 0);
+    EXPECT_EQ(errCode(streamRoom), 0);
     EXPECT_EQ(streamRoom.contextId, reader->getString("Context_1.contextId"));
     EXPECT_EQ(streamRoom.version, 3);
     EXPECT_EQ(streamRoom.publicMeta.stdString(), "public");
@@ -603,7 +665,7 @@ TEST_F(StreamLowTest, updateStreamRoom) {
             streamRoomId_2
         );
     });
-    EXPECT_EQ(streamRoom.statusCode, 0);
+    EXPECT_EQ(errCode(streamRoom), 0);
     EXPECT_EQ(streamRoom.contextId, reader->getString("Context_1.contextId"));
     EXPECT_EQ(streamRoom.version, 2);
     EXPECT_EQ(streamRoom.publicMeta.stdString(), "public");
@@ -648,7 +710,7 @@ TEST_F(StreamLowTest, userValidator_false) {
         auto Stream = streamApiLow->getStreamRoom(
             streamRoomId_1
         );
-        EXPECT_FALSE(Stream.statusCode == 0);
+        EXPECT_FALSE(errCode(Stream) == 0);
     });
     EXPECT_NO_THROW({
         auto Streams = streamApiLow->listStreamRooms(
@@ -659,7 +721,7 @@ TEST_F(StreamLowTest, userValidator_false) {
                 .sortOrder="desc"
             }
         );
-        EXPECT_FALSE(Streams.readItems[0].statusCode == 0);
+        EXPECT_FALSE(errCode(Streams.readItems[0]) == 0);
     });
     EXPECT_THROW({
         streamApiLow->createStreamRoom(
@@ -708,7 +770,7 @@ TEST_F(StreamLowTest, userValidator_false) {
         streamListResult = streamApiLow->listStreamRooms(reader->getString("Context_1.contextId"),{.skip=0, .limit=1, .sortOrder="desc"});
     });
     if(streamListResult.readItems.size() == 1) {
-        EXPECT_EQ(streamListResult.readItems[0].statusCode, core::UserVerificationFailureException().getCode());
+        EXPECT_EQ(errCode(streamListResult.readItems[0]), core::UserVerificationFailureException().getCode());
     } else {
         FAIL();
     }
@@ -742,4 +804,59 @@ TEST_F(StreamLowTest, SECURITY_a_key_the_verifier_refuses_is_never_wrapped_to) {
     EXPECT_EQ(streamApiLow->getStreamRoom(withOne).version, 1);
     // Without user_2 nothing is refused.
     EXPECT_NO_THROW({ streamApiLow->updateStreamRoom(withBoth, u({1}), u({1}), core::Buffer::from("public"), core::Buffer::from("private"), 1, false, true, std::nullopt); });
+}
+
+TEST_F(StreamLowTest, disconnect_closesWebRtcConnectionsOfJoinedStreamRoom) {
+    auto webRtc = std::make_shared<RecordingWebRTC>();
+    std::string streamRoomId = fastStreamRoom(reader->getString("Context_1.contextId"));
+    ASSERT_FALSE(streamRoomId.empty());
+    EXPECT_NO_THROW({
+        streamApiLow->joinStreamRoom(streamRoomId, webRtc);
+    });
+    // the joined Stream Room stays open as long as the connection lives
+    EXPECT_EQ(webRtc->closeAllCount(), 0);
+
+    connection->disconnect();
+
+    EXPECT_TRUE(webRtc->waitForCloseAll(1, std::chrono::seconds(5)))
+        << "the WebRTC layer was not asked to close the Stream Room after the disconnect";
+    EXPECT_EQ(webRtc->closedStreamRooms(), std::vector<std::string>{streamRoomId});
+}
+
+TEST_F(StreamLowTest, disconnect_closesEveryJoinedStreamRoom) {
+    auto webRtc = std::make_shared<RecordingWebRTC>();
+    std::string firstStreamRoomId = fastStreamRoom(reader->getString("Context_1.contextId"));
+    std::string secondStreamRoomId = fastStreamRoom(reader->getString("Context_1.contextId"));
+    ASSERT_FALSE(firstStreamRoomId.empty());
+    ASSERT_FALSE(secondStreamRoomId.empty());
+    EXPECT_NO_THROW({
+        streamApiLow->joinStreamRoom(firstStreamRoomId, webRtc);
+        streamApiLow->joinStreamRoom(secondStreamRoomId, webRtc);
+    });
+
+    connection->disconnect();
+
+    ASSERT_TRUE(webRtc->waitForCloseAll(2, std::chrono::seconds(5)))
+        << "not every joined Stream Room was closed after the disconnect";
+    std::vector<std::string> closedStreamRooms = webRtc->closedStreamRooms();
+    std::vector<std::string> expectedStreamRooms{firstStreamRoomId, secondStreamRoomId};
+    std::sort(closedStreamRooms.begin(), closedStreamRooms.end());
+    std::sort(expectedStreamRooms.begin(), expectedStreamRooms.end());
+    EXPECT_EQ(closedStreamRooms, expectedStreamRooms);
+}
+
+TEST_F(StreamLowTest, disconnect_afterLeaveStreamRoom_doesNotCloseTwice) {
+    auto webRtc = std::make_shared<RecordingWebRTC>();
+    std::string streamRoomId = fastStreamRoom(reader->getString("Context_1.contextId"));
+    ASSERT_FALSE(streamRoomId.empty());
+    EXPECT_NO_THROW({
+        streamApiLow->joinStreamRoom(streamRoomId, webRtc);
+        streamApiLow->leaveStreamRoom(streamRoomId);
+    });
+    ASSERT_EQ(webRtc->closeAllCount(), 1);
+
+    connection->disconnect();
+    std::this_thread::sleep_for(std::chrono::seconds(2));
+
+    EXPECT_EQ(webRtc->closeAllCount(), 1);
 }

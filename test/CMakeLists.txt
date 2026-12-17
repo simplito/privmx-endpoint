@@ -32,6 +32,8 @@ target_link_libraries(test_e2e_ThreadModuleEventsTest privmx privmxendpointcore 
 # Store
 add_executable(test_e2e_StoreTest ${CMAKE_CURRENT_SOURCE_DIR}/tests/e2e/StoreTest.cpp)
 target_link_libraries(test_e2e_StoreTest privmx privmxendpointcore privmxendpointstore Poco::Foundation Poco::Util GTest::GTest)
+add_executable(test_e2e_StoreRandomWriteTruncateTest ${CMAKE_CURRENT_SOURCE_DIR}/tests/e2e/StoreRandomWriteTruncateTest.cpp)
+target_link_libraries(test_e2e_StoreRandomWriteTruncateTest privmx privmxendpointcore privmxendpointstore Poco::Foundation Poco::Util GTest::GTest)
 add_executable(test_e2e_StoreModuleEventsTest ${CMAKE_CURRENT_SOURCE_DIR}/tests/e2e/StoreModuleEventsTest.cpp)
 target_link_libraries(test_e2e_StoreModuleEventsTest privmx privmxendpointcore privmxendpointstore Poco::Foundation Poco::Util GTest::GTest)
 # Inbox
@@ -69,6 +71,8 @@ add_executable(test_e2e_SearchUsingGroupsTest ${CMAKE_CURRENT_SOURCE_DIR}/tests/
 target_link_libraries(test_e2e_SearchUsingGroupsTest privmx privmxendpointcore privmxendpointstore privmxendpointkvdb privmxendpointlock privmxendpointsearch privmxendpointgroup Poco::Foundation Poco::Util GTest::GTest)
 add_executable(test_e2e_SearchGroupRejectedWriteTest ${CMAKE_CURRENT_SOURCE_DIR}/tests/e2e/SearchGroupRejectedWriteTest.cpp)
 target_link_libraries(test_e2e_SearchGroupRejectedWriteTest privmx privmxendpointcore privmxendpointstore privmxendpointkvdb privmxendpointlock privmxendpointsearch privmxendpointgroup Poco::Foundation Poco::Util GTest::GTest)
+add_executable(test_e2e_SearchDocumentPagingTest ${CMAKE_CURRENT_SOURCE_DIR}/tests/e2e/SearchDocumentPagingTest.cpp)
+target_link_libraries(test_e2e_SearchDocumentPagingTest privmx privmxendpointcore privmxendpointstore privmxendpointkvdb privmxendpointlock privmxendpointsearch privmxendpointgroup Poco::Foundation Poco::Util GTest::GTest)
 # One long Module+Group flow across a member removal, with three sessions kept alive so their key caches carry over
 add_executable(test_e2e_ThreadGroupScenarioTest ${CMAKE_CURRENT_SOURCE_DIR}/tests/e2e/ThreadGroupScenarioTest.cpp)
 target_link_libraries(test_e2e_ThreadGroupScenarioTest privmx privmxendpointcore privmxendpointthread privmxendpointgroup Poco::Foundation Poco::Util GTest::GTest)
@@ -81,6 +85,9 @@ target_link_libraries(test_e2e_InboxGroupScenarioTest privmx privmxendpointcore 
 # Tree-backed groups end to end (only place the full round trip runs; unit tests and the conformance fixture each cover just one side)
 add_executable(test_e2e_GroupKeyTreeTest ${CMAKE_CURRENT_SOURCE_DIR}/tests/e2e/GroupKeyTreeTest.cpp)
 target_link_libraries(test_e2e_GroupKeyTreeTest privmx privmxendpointcore privmxendpointthread privmxendpointgroup Poco::Foundation Poco::Util GTest::GTest)
+add_executable(test_e2e_GroupSpaceTest ${CMAKE_CURRENT_SOURCE_DIR}/tests/e2e/GroupSpaceTest.cpp)
+target_link_libraries(test_e2e_GroupSpaceTest privmx privmxendpointcore privmxendpointgroup Poco::Foundation Poco::Util GTest::GTest)
+
 # A hostile client against the key tree: a group's key worn as a user's, nested groups, seat churn, a concurrent
 # add and remove of one member. Needs the Bridge management API key from the dataset ini to register context users.
 add_executable(test_e2e_GroupKeyTreeIntegrityTest ${CMAKE_CURRENT_SOURCE_DIR}/tests/e2e/GroupKeyTreeIntegrityTest.cpp)
@@ -91,6 +98,15 @@ target_link_libraries(test_e2e_LockTest privmx privmxendpointcore privmxendpoint
 # Search
 add_executable(test_e2e_SearchTest ${CMAKE_CURRENT_SOURCE_DIR}/tests/e2e/SearchTest.cpp)
 target_link_libraries(test_e2e_SearchTest privmx privmxendpointcore privmxendpointstore privmxendpointkvdb privmxendpointlock privmxendpointsearch Poco::Foundation Poco::Util GTest::GTest GTest::Main)
+
+add_executable(test_e2e_SearchConcurrencyTest ${CMAKE_CURRENT_SOURCE_DIR}/tests/e2e/SearchConcurrencyTest.cpp)
+target_link_libraries(test_e2e_SearchConcurrencyTest privmx privmxendpointcore privmxendpointstore privmxendpointkvdb privmxendpointlock privmxendpointsearch Poco::Foundation Poco::Util GTest::GTest)
+
+add_executable(test_e2e_SearchOptimizationTest ${CMAKE_CURRENT_SOURCE_DIR}/tests/e2e/SearchOptimizationTest.cpp)
+target_link_libraries(test_e2e_SearchOptimizationTest privmx privmxendpointcore privmxendpointstore privmxendpointkvdb privmxendpointlock privmxendpointsearch Poco::Foundation Poco::Util GTest::GTest GTest::Main)
+# Crash safety of commits, run by hand (all cases DISABLED_), see the file
+add_executable(test_e2e_SearchCrashTest ${CMAKE_CURRENT_SOURCE_DIR}/tests/e2e/SearchCrashTest.cpp)
+target_link_libraries(test_e2e_SearchCrashTest privmx privmxendpointcore privmxendpointstore privmxendpointkvdb privmxendpointlock privmxendpointsearch Poco::Foundation Poco::Util GTest::GTest)
 # StreamLow
 add_executable(test_e2e_StreamLowTest ${CMAKE_CURRENT_SOURCE_DIR}/tests/e2e/StreamLowTest.cpp)
 target_link_libraries(test_e2e_StreamLowTest privmx privmxendpointcore privmxendpointstream Poco::Foundation Poco::Util GTest::GTest GTest::Main)
@@ -116,6 +132,12 @@ if(PRIVMX_BUILD_WITH_WEBRTC)
     target_link_libraries(test_e2e_StreamTest privmx privmxendpointcore privmxendpointstream privmxendpointstream_webrtc libwebrtc Poco::Foundation Poco::Util GTest::GTest GTest::Main)
     add_executable(test_e2e_StreamEventsTest ${CMAKE_CURRENT_SOURCE_DIR}/tests/e2e/StreamEventsTest.cpp)
     target_link_libraries(test_e2e_StreamEventsTest privmx privmxendpointcore privmxendpointstream privmxendpointstream_webrtc libwebrtc Poco::Foundation Poco::Util GTest::GTest GTest::Main)
+    # Stream connection state aggregation, grace period and recovery policy (offline, no Bridge required)
+    add_executable(test_unit_ConnectionStateTrackerTest ${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/ConnectionStateTrackerTest.cpp)
+    target_link_libraries(test_unit_ConnectionStateTrackerTest privmx privmxendpointcore privmxendpointstream privmxendpointstream_webrtc libwebrtc Poco::Foundation Poco::Util GTest::GTest GTest::Main)
+    # Key refresh in-flight guard and cooldown (offline, no Bridge required)
+    add_executable(test_unit_KeyRefreshSchedulerTest ${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/KeyRefreshSchedulerTest.cpp)
+    target_link_libraries(test_unit_KeyRefreshSchedulerTest privmx privmxendpointcore privmxendpointstream privmxendpointstream_webrtc libwebrtc Poco::Foundation Poco::Util GTest::GTest GTest::Main)
 endif()
 
 ## UNIT TESTS
@@ -128,8 +150,21 @@ target_link_libraries(test_unit_CryptoTest privmx privmxendpointcore privmxendpo
 add_executable(test_unit_ExtKeyBip32VectorsTest ${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/ExtKeyBip32VectorsTest.cpp)
 target_link_libraries(test_unit_ExtKeyBip32VectorsTest privmx privmxendpointcore privmxendpointcrypto Poco::Foundation GTest::GTest GTest::Main)
 
+add_executable(test_unit_ChunkCacheTest ${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/ChunkCacheTest.cpp)
+target_link_libraries(test_unit_ChunkCacheTest privmx privmxendpointcore privmxendpointstore Poco::Foundation GTest::GTest GTest::Main)
+
 add_executable(test_unit_UtilsTest ${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/UtilsTest.cpp)
 target_link_libraries(test_unit_UtilsTest privmx privmxendpointcore Poco::Foundation GTest::GTest GTest::Main)
+
+add_executable(test_unit_PolicyVarTest ${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/PolicyVarTest.cpp)
+target_link_libraries(test_unit_PolicyVarTest privmx privmxendpointcore Poco::Foundation GTest::GTest GTest::Main)
+
+add_executable(test_unit_SpaceLogTest ${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/SpaceLogTest.cpp)
+target_link_libraries(test_unit_SpaceLogTest privmx privmxendpointcore privmxendpointgroup Poco::Foundation GTest::GTest GTest::Main)
+target_compile_definitions(test_unit_SpaceLogTest PRIVATE PRIVMX_TEST_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures")
+
+add_executable(test_unit_KeyContinuityVerifierTest ${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/KeyContinuityVerifierTest.cpp)
+target_link_libraries(test_unit_KeyContinuityVerifierTest privmx privmxendpointcore Poco::Foundation GTest::GTest GTest::Main)
 
 # Choosing between several group-addressed routes to one container key. Stubs the group key resolver, which is
 # the only way to make a route unopenable on demand and to assert that a route was NOT attempted.
@@ -244,3 +279,12 @@ target_link_libraries(keytree_state_dump privmx privmxendpointcore privmxendpoin
 # Emits the conformance vectors for the cross-implementation diff (not a test, a tool)
 add_executable(keytree_conformance_dump ${CMAKE_CURRENT_SOURCE_DIR}/tools/keytree_conformance_dump.cpp)
 target_link_libraries(keytree_conformance_dump privmxendpointgroup)
+
+# Every e2e fixture can build the dataset in Contexts of its own (fixtures/OwnDataset.hpp), so every e2e binary
+# links the modules the dataset is made of.
+get_property(_test_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
+foreach(_test_target ${_test_targets})
+    if(_test_target MATCHES "^test_e2e_")
+        target_link_libraries(${_test_target} privmxendpointthread privmxendpointstore privmxendpointinbox privmxendpointkvdb privmxendpointlock privmxendpointsearch privmxendpointgroup)
+    endif()
+endforeach()

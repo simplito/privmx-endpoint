@@ -1,9 +1,0 @@
-[requires]
-privmx-endpoint/2.5.3
-
-[generators]
-CMakeDeps
-CMakeToolchain
-
-[layout]
-cmake_layout

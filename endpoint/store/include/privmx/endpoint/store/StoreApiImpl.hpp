@@ -106,7 +106,8 @@ public:
         const core::Buffer& publicMeta,
         const core::Buffer& privateMeta,
         const int64_t size,
-        bool randomWriteSupport = false
+        bool randomWriteSupport = false,
+        std::optional<size_t> chunkSize = std::nullopt
     );
     int64_t updateFile(
         const std::string& fileId,
@@ -115,12 +116,17 @@ public:
         const int64_t size
     );
     void updateFileMeta(const std::string& fileId, const core::Buffer& publicMeta, const core::Buffer& privateMeta);
-    int64_t openFile(const std::string& fileId);
+    // `readSegmentSize`: bytes per read request of a random-write handle (default: the server's request chunk size).
+    int64_t openFile(const std::string& fileId, std::optional<size_t> readSegmentSize = std::nullopt);
     void writeToFile(const int64_t handle, const core::Buffer& dataChunk, bool truncate = false);
     core::Buffer readFromFile(const int64_t handle, const int64_t length);
     void seekInFile(const int64_t handle, const int64_t pos);
     void syncFile(const int64_t handle);
     void flushFile(const int64_t handle);
+    // Batch atomic write on a random-write handle, see `FileHandler::beginAtomicWrite`.
+    void beginAtomicWrite(const int64_t handle);
+    bool commitAtomicWrite(const int64_t handle);
+    void rollbackAtomicWrite(const int64_t handle);
     uint64_t getFileSize(const int64_t handle);
     std::string closeFile(const int64_t handle);
     FileDecryptionParams getFileDecryptionParams(server::File file, const core::DecryptedEncKey& encKey);

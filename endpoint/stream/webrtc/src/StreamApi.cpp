@@ -217,6 +217,12 @@ void StreamApi::unsubscribeFrom(const std::vector<std::string>& subscriptionIds)
     return impl->unsubscribeFrom(subscriptionIds);
 }
 
+std::string StreamApi::buildConnectionStateSubscriptionQuery(const std::string& streamRoomId) {
+    auto impl = getImpl();
+    core::Validator::validateId(streamRoomId, "field:streamRoomId ");
+    return impl->buildConnectionStateSubscriptionQuery(streamRoomId);
+}
+
 std::string StreamApi::buildSubscriptionQuery(
     EventType eventType,
     EventSelectorType selectorType,
@@ -229,6 +235,12 @@ std::string StreamApi::buildSubscriptionQuery(
 void StreamApi::dropBrokenFrames(const std::string& streamRoomId, bool enable) {
     auto impl = getImpl();
     return impl->dropBrokenFrames(streamRoomId, enable);
+}
+
+void StreamApi::refreshStreamRoomKeys(const std::string& streamRoomId) {
+    auto impl = getImpl();
+    core::Validator::validateId(streamRoomId, "field:streamRoomId ");
+    return impl->refreshStreamRoomKeys(streamRoomId);
 }
 
 void StreamApi::addRemoteStreamListener(

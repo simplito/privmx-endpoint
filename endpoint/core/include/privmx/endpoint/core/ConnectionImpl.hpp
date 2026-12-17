@@ -27,6 +27,7 @@ limitations under the License.
 #include "privmx/endpoint/core/DefaultUserVerifierInterface.hpp"
 #include "privmx/endpoint/core/EventMiddleware.hpp"
 #include "privmx/endpoint/core/HandleManager.hpp"
+#include "privmx/endpoint/core/KeyContinuityVerifier.hpp"
 #include "privmx/endpoint/core/KeyProvider.hpp"
 #include "privmx/endpoint/core/PinStoreInterface.hpp"
 #include "privmx/endpoint/core/ServerApi.hpp"
@@ -69,6 +70,12 @@ public:
     int64_t getConnectionId();
     core::PagingList<Context> listContexts(const PagingQuery& pagingQuery);
     PagingList<UserInfo> listContextUsers(const std::string& contextId, const PagingQuery& pagingQuery);
+    // userId -> public key (Base58DER) the Context lists for `userIds`; one it does not list is left out.
+    // Asked in pages of ListQueryMapper::BRIDGE_MAX_BATCH_SIZE.
+    std::map<std::string, std::string> listedPubKeys(
+        const std::string& contextId,
+        const std::vector<std::string>& userIds
+    );
     std::vector<std::string> subscribeFor(const std::vector<std::string>& subscriptionQueries);
     void unsubscribeFrom(const std::vector<std::string>& subscriptionIds);
     std::string buildSubscriptionQuery(
@@ -116,6 +123,21 @@ public:
     // The keys `adoptPreviousIdentity` was called with, other than the current one (stored pins or not): the only
     // knowledge of an identity key change this client has that the Bridge did not supply.
     std::vector<core::PrivateKey> previousIdentities();
+    // `adoptPreviousIdentity`, and from then on a GroupApi re-wraps the caller's own leaf with `previous` by itself
+    // (once per group) where the current key does not open it.
+    void renewIdentity(const core::PrivateKey& previous);
+    bool renewsLeaves();
+    // Replaces the UserVerifier with the built-in key-continuity one (KeyContinuityVerifier), which knows this
+    // connection's own keys from the start.
+    void useKeyContinuity();
+    // Accepts a user's key change in the key-continuity verifier. Throws InvalidParamsException when that verifier is
+    // not the one in use: the application's own decides then, and is the thing to update.
+    void acceptKeyChange(
+        const std::string& contextId,
+        const std::string& userId,
+        const std::string& previousPubKey,
+        const std::string& newPubKey
+    );
     std::string getMyUserId(const std::string& contextId);
     DataIntegrityObject createDIO(
         const std::string& contextId,
@@ -136,6 +158,17 @@ private:
     // hex(SHA256(lp(url) || lp(pubKey or "") || lp(instanceId or ""))) of the Bridge this connection reached: every
     // local-state slot is named and sealed under it, so a second Bridge reached with the same key has slots of its own.
     std::string localStateScope();
+    // Key continuity's pins in the PinStore, next to the group pins. `loadKeyPins` throws LocalStateIntegrityException
+    // when the slot does not open; `saveKeyPins` joins what the store holds (another connection on the device may
+    // have pinned more) and takes the result back in.
+    void loadKeyPins(const std::shared_ptr<KeyContinuityVerifier>& verifier);
+    void saveKeyPins(const std::shared_ptr<KeyContinuityVerifier>& verifier);
+    // `store`'s pins for `identity` into `verifier`, and the bodies `adoptPreviousIdentity` staged. Whether the
+    // current slot had to take staged pins in: they are then saved under it.
+    bool loadKeyPinsFrom(PinStoreInterface& store, KeyContinuityVerifier& verifier);
+    // The key pins sealed for `identity` in `store`, nullopt when there are none. Throws LocalStateIntegrityException
+    // when the slot does not open.
+    std::optional<std::string> openKeyPins(PinStoreInterface& store, const core::PrivateKey& identity);
     void assertServerVersion();
     std::string generateDIORandomId();
     DataIntegrityObject createDIOExt(
@@ -165,10 +198,13 @@ private:
     std::shared_ptr<EventMiddleware> _eventMiddleware;
     std::shared_ptr<HandleManager> _handleManager;
     std::shared_ptr<UserVerifier> _userVerifier;
-    std::shared_ptr<PinStoreInterface> _pinStore;        // under _mutex
-    std::map<std::string, std::string> _stagedPinBodies; // under _mutex
-    std::vector<core::PrivateKey> _previousIdentities; // under _mutex
-    bool _public = false;                                // set once, in connectPublic, before the impl is shared
+    std::shared_ptr<KeyContinuityVerifier> _keyContinuity; // under _mutex; set by useKeyContinuity, null otherwise
+    bool _renewsLeaves = false;                            // under _mutex
+    std::shared_ptr<PinStoreInterface> _pinStore;          // under _mutex
+    std::map<std::string, std::string> _stagedPinBodies;   // under _mutex
+    std::vector<std::string> _stagedKeyPinBodies;          // previous identities' key pins, under _mutex
+    std::vector<core::PrivateKey> _previousIdentities;     // under _mutex
+    bool _public = false;                                  // set once, in connectPublic, before the impl is shared
     std::shared_ptr<ContextProvider> _contextProvider;
     std::shared_mutex _mutex;
     std::shared_ptr<SubscriberImpl> _subscriber;

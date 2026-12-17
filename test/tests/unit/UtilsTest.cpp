@@ -2,9 +2,11 @@
 #include <gtest/gtest.h>
 #include <string>
 #include <vector>
+#include <privmx/endpoint/core/ListQueryMapper.hpp>
 #include <privmx/endpoint/core/Utils.hpp>
 #include <privmx/crypto/Crypto.hpp>
 #include <privmx/utils/BinaryBufferBE.hpp>
+#include <privmx/utils/Utils.hpp>
 
 using namespace privmx::endpoint;
 
@@ -83,4 +85,24 @@ TEST_F(UtilsTest, BinaryBufferBEOneOctetFramingRejectsMalformed) {
     privmx::utils::BinaryBufferBE reader(writer.str());
     reader.readOneOctetLengthBuffer(value);
     EXPECT_EQ(value, std::string(255, 'z'));
+}
+
+TEST_F(UtilsTest, PageOfIdsAsksForExactlyTheIdsGiven) {
+    // The query the Bridge is asked with when a caller wants named items rather than a page of a listing: the
+    // roster's users (`#userId`) and a group listing by id (`#id`) both stand on this shape.
+    const auto page = core::ListQueryMapper::pageOfIds("#userId", {"alice", "bob"});
+    EXPECT_EQ(page.skip, 0);
+    EXPECT_EQ(page.limit, 2) << "a page shorter than the ids asked for would drop some of them";
+    EXPECT_EQ(page.sortOrder, "asc");
+    EXPECT_FALSE(page.lastId.has_value());
+    EXPECT_FALSE(page.sortBy.has_value());
+    ASSERT_TRUE(page.queryAsJson.has_value());
+    const auto query = privmx::utils::Utils::parseJsonObject(page.queryAsJson.value());
+    const auto in = query->getObject("#userId");
+    ASSERT_FALSE(in.isNull()) << page.queryAsJson.value();
+    const auto ids = in->getArray("$in");
+    ASSERT_FALSE(ids.isNull()) << page.queryAsJson.value();
+    ASSERT_EQ(ids->size(), 2u);
+    EXPECT_EQ(ids->get(0).convert<std::string>(), "alice");
+    EXPECT_EQ(ids->get(1).convert<std::string>(), "bob");
 }

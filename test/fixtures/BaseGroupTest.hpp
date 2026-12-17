@@ -38,8 +38,11 @@ protected:
     BaseGroupIdentityTest() : BaseTest(BaseTestMode::online) {}
 
     void openReader() {
-        reader = new Poco::Util::IniFileConfiguration(INI_FILE_PATH);
+        reader = openDataset(datasetChunks());
     }
+
+    // The dataset chunks this suite reads; see OwnDataset.hpp.
+    virtual std::vector<DatasetChunk> datasetChunks() const { return {}; }
 
     std::string privKeyOf(int index) {
         return reader->getString("Login.user_" + std::to_string(index) + "_privKey");
@@ -77,7 +80,7 @@ protected:
         return connectWith(privKeyOf(index));
     }
 
-    Poco::Util::IniFileConfiguration::Ptr reader;
+    DatasetPtr reader;
 };
 
 class BaseGroupTest : public BaseGroupIdentityTest {

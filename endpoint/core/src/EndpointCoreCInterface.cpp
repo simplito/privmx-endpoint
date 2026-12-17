@@ -69,9 +69,7 @@ int privmx_endpoint_freeConnection(Connection* ptr) {
 namespace {
 
 // One call out to an application callback: args and res are freed whatever it does. With `checked`, a non-zero
-// return code is a failure, never a result: a pin store whose load failed must not read as "nothing stored". The
-// user verifier's code stays unread — bindings written before it was defined return whatever they return, and a
-// failed verifier that leaves no result is refused when its answer is parsed.
+// return code is a failure, never a result: a pin store whose load failed must not read as "nothing stored".
 template<bool checked, typename Callback>
 Poco::Dynamic::Var callOut(void* ctx, Callback callback, const Poco::Dynamic::Var& request) {
     pson_value* res = nullptr;

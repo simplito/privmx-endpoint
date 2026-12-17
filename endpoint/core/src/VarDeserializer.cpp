@@ -19,8 +19,6 @@ limitations under the License.
 
 using namespace privmx::endpoint::core;
 
-// primitives
-
 template<>
 int64_t VarDeserializer::deserialize<int64_t>(const Poco::Dynamic::Var& val, const std::string& name) {
     TypeValidator::validateInteger(val, name);
@@ -59,8 +57,6 @@ Poco::JSON::Object::Ptr VarDeserializer::deserialize<Poco::JSON::Object::Ptr>(
     TypeValidator::validateObject(val, name);
     return val.extract<Poco::JSON::Object::Ptr>();
 }
-
-// // core
 
 template<>
 UserWithPubKey VarDeserializer::deserialize<UserWithPubKey>(const Poco::Dynamic::Var& val, const std::string& name) {

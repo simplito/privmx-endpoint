@@ -23,11 +23,13 @@ limitations under the License.
 #include "privmx/endpoint/core/ServerTypes.hpp"
 #include "privmx/endpoint/core/crypto/FormatHash.hpp"
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <privmx/endpoint/core/SingletonsHolder.hpp>
 #include <privmx/rpc/Types.hpp>
 #include <privmx/utils/Logger.hpp>
 #include <privmx/utils/Utils.hpp>
+#include <set>
 
 using namespace privmx::endpoint::core;
 
@@ -109,6 +111,9 @@ void ConnectionImpl::connectOver(
     _gateway = gateway;
     _serverApi.emplace(_gateway);
     _userPrivKey = key;
+    if (_keyContinuity) {
+        _keyContinuity->trustOwn(key.getPublicKey().toBase58DER(), true);
+    }
     _keyProvider = std::shared_ptr<KeyProvider>(
         new KeyProvider(key, std::bind(&ConnectionImpl::getUserVerifier, this))
     );
@@ -126,7 +131,6 @@ void ConnectionImpl::connectOver(
     _gatewayNotificationEventListener = _gateway->addNotificationEventListener(
         [&, this](const rpc::NotificationEvent& event) {
             if (event.type == "janus") {
-                // emit as raw
                 _eventMiddleware->emitNotificationEvent(event.type, convertJanusEventToCoreNotificationEvent(event));
             } else {
                 _eventMiddleware->emitNotificationEvent(
@@ -174,6 +178,9 @@ void ConnectionImpl::connectPublic(
     _public = true;
     _userPrivKey = key;
     _isAnonymous = true;
+    if (_keyContinuity) {
+        _keyContinuity->trustOwn(key.getPublicKey().toBase58DER(), true);
+    }
     _keyProvider = std::shared_ptr<KeyProvider>(
         new KeyProvider(key, std::bind(&ConnectionImpl::getUserVerifier, this))
     );
@@ -267,14 +274,181 @@ PagingList<UserInfo> ConnectionImpl::listContextUsers(const std::string& context
     return result;
 }
 
+std::map<std::string, std::string> ConnectionImpl::listedPubKeys(
+    const std::string& contextId,
+    const std::vector<std::string>& userIds
+) {
+    const std::set<std::string> wanted(userIds.begin(), userIds.end());
+    std::map<std::string, std::string> keys;
+    for (auto it = wanted.begin(); it != wanted.end();) {
+        std::vector<std::string> page;
+        for (std::size_t i = 0; i < ListQueryMapper::BRIDGE_MAX_BATCH_SIZE && it != wanted.end(); ++i, ++it) {
+            page.push_back(*it);
+        }
+        for (const UserInfo& user :
+             listContextUsers(contextId, ListQueryMapper::pageOfIds("#userId", page)).readItems) {
+            keys.emplace(user.user.userId, user.user.pubKey);
+        }
+    }
+    return keys;
+}
+
 void ConnectionImpl::setUserVerifier(std::shared_ptr<UserVerifierInterface> verifier) {
     std::unique_lock lock(_mutex);
     _userVerifier = std::make_shared<UserVerifier>(verifier);
+    _keyContinuity.reset();
+}
+
+void ConnectionImpl::useKeyContinuity() {
+    // `this` outlives the verifier's use: the connection owns it, and drops it with itself.
+    auto verifier = std::make_shared<KeyContinuityVerifier>(
+        [this](const std::string& contextId) { return getMyUserId(contextId); },
+        [this](const std::string& contextId, const std::vector<std::string>& userIds) {
+            return listedPubKeys(contextId, userIds);
+        }
+    );
+    std::weak_ptr<KeyContinuityVerifier> weak = verifier;
+    verifier->onChange([this, weak]() {
+        if (const auto pinned = weak.lock()) {
+            saveKeyPins(pinned);
+        }
+    });
+    // Read before the verifier is in use: a slot that does not open leaves the connection as it was.
+    loadKeyPins(verifier);
+    std::unique_lock lock(_mutex);
+    verifier->trustOwn(_userPrivKey.getPublicKey().toBase58DER(), true);
+    for (const core::PrivateKey& previous : _previousIdentities) {
+        verifier->trustOwn(previous.getPublicKey().toBase58DER(), false);
+    }
+    _keyContinuity = verifier;
+    _userVerifier = std::make_shared<UserVerifier>(verifier);
+}
+
+void ConnectionImpl::loadKeyPins(const std::shared_ptr<KeyContinuityVerifier>& verifier) {
+    const std::shared_ptr<PinStoreInterface> store = getPinStore();
+    if (!store || !verifier) {
+        return;
+    }
+    if (loadKeyPinsFrom(*store, *verifier)) {
+        saveKeyPins(verifier);
+    }
+}
+
+bool ConnectionImpl::loadKeyPinsFrom(PinStoreInterface& store, KeyContinuityVerifier& verifier) {
+    const std::optional<std::string> body = openKeyPins(store, _userPrivKey);
+    try {
+        if (body.has_value()) {
+            verifier.load(body.value());
+        }
+    } catch (const std::out_of_range&) { throw LocalStateIntegrityException("the key pins are malformed"); }
+    std::vector<std::string> staged;
+    {
+        std::shared_lock lock(_mutex);
+        staged = _stagedKeyPinBodies;
+    }
+    for (const std::string& previous : staged) {
+        try {
+            verifier.load(previous);
+        } catch (const std::out_of_range&) {
+            throw LocalStateIntegrityException("a previous identity's key pins are malformed");
+        }
+    }
+    return !staged.empty();
+}
+
+std::optional<std::string> ConnectionImpl::openKeyPins(PinStoreInterface& store, const core::PrivateKey& identity) {
+    const std::string slot = localStateSlot(LocalSeal::KEY_PINS, identity.getPublicKey());
+    const std::string blob = store.load(slot).stdString();
+    if (blob.empty()) {
+        return std::nullopt;
+    }
+    const std::optional<std::string>
+        body = LocalSeal(identity, LocalSeal::KEY_PINS_LABEL, LocalSeal::KEY_PINS_VERSION, slot).open(blob);
+    // Never ignored, as with the group pins: a store the Bridge can write must not turn continuity back into first use.
+    if (!body.has_value()) {
+        throw LocalStateIntegrityException("the key pins do not open");
+    }
+    return body;
+}
+
+void ConnectionImpl::saveKeyPins(const std::shared_ptr<KeyContinuityVerifier>& verifier) {
+    const std::shared_ptr<PinStoreInterface> store = getPinStore();
+    if (!store) {
+        return;
+    }
+    const std::string slot = localStateSlot(LocalSeal::KEY_PINS, _userPrivKey.getPublicKey());
+    const LocalSeal seal(_userPrivKey, LocalSeal::KEY_PINS_LABEL, LocalSeal::KEY_PINS_VERSION, slot);
+    const std::string mine = verifier->save();
+    // Not LocalSeal::update: a slot that does not open is left alone (and reported), never overwritten.
+    for (int attempt = 0; attempt < 8; ++attempt) {
+        const std::string loaded = store->load(slot).stdString();
+        std::optional<std::string> stored;
+        if (!loaded.empty()) {
+            stored = seal.open(loaded);
+            if (!stored.has_value()) {
+                throw LocalStateIntegrityException("the key pins do not open");
+            }
+        }
+        const std::string joined = KeyContinuityVerifier::join(stored, mine);
+        if (store->save(slot, Buffer::from(seal.seal(joined)), Buffer::from(loaded))) {
+            // What another connection on the device pinned meanwhile comes in, too.
+            verifier->load(joined);
+            return;
+        }
+    }
+    // ponytail: a store contended past 8 attempts keeps the pins in memory only until the next change.
+    LOG_WARN("ConnectionImpl: the key pins were not saved (the pin store kept changing)")
+}
+
+void ConnectionImpl::acceptKeyChange(
+    const std::string& contextId,
+    const std::string& userId,
+    const std::string& previousPubKey,
+    const std::string& newPubKey
+) {
+    std::shared_ptr<KeyContinuityVerifier> verifier;
+    {
+        std::shared_lock lock(_mutex);
+        verifier = _keyContinuity;
+    }
+    if (!verifier) {
+        throw InvalidParamsException(
+            "key continuity is not on for this connection (useKeyContinuity): with a UserVerifier of the "
+            "application's own, a key change is accepted by what that verifier answers"
+        );
+    }
+    verifier->accept(contextId, userId, previousPubKey, newPubKey);
+}
+
+void ConnectionImpl::renewIdentity(const core::PrivateKey& previous) {
+    adoptPreviousIdentity(previous);
+    std::unique_lock lock(_mutex);
+    _renewsLeaves = true;
+}
+
+bool ConnectionImpl::renewsLeaves() {
+    std::shared_lock lock(_mutex);
+    return _renewsLeaves;
 }
 
 void ConnectionImpl::setPinStore(std::shared_ptr<PinStoreInterface> store) {
-    std::unique_lock lock(_mutex);
-    _pinStore = store;
+    std::shared_ptr<KeyContinuityVerifier> verifier;
+    bool isPublic = false;
+    {
+        std::shared_lock lock(_mutex);
+        verifier = _keyContinuity;
+        isPublic = _public;
+    }
+    // Key continuity turned on before the store was set: what the store knows comes in first, and a store whose
+    // pins do not open is not taken.
+    const bool takeStaged = store && verifier && !isPublic && loadKeyPinsFrom(*store, *verifier);
+    {
+        std::unique_lock lock(_mutex);
+        _pinStore = store;
+    }
+    if (takeStaged) {
+        saveKeyPins(verifier);
+    }
 }
 
 std::shared_ptr<PinStoreInterface> ConnectionImpl::getPinStore() {
@@ -306,21 +480,48 @@ void ConnectionImpl::adoptPreviousIdentity(const core::PrivateKey& previous) {
         const std::string blob = store->load(slot).stdString();
         if (!blob.empty()) {
             body = LocalSeal(previous, LocalSeal::GROUP_PINS_LABEL, LocalSeal::GROUP_PINS_VERSION, slot).open(blob);
-            if (!body.has_value()) {
+            // An authentic blob of an earlier layout: nothing to adopt, as with no slot. Authenticated under its own
+            // version first, so a corrupted slot is not taken for one.
+            bool earlierLayout = false;
+            for (std::uint8_t version = 1; !body.has_value() && version < LocalSeal::GROUP_PINS_VERSION; ++version) {
+                earlierLayout = earlierLayout ||
+                    LocalSeal(previous, LocalSeal::GROUP_PINS_LABEL, version, slot).open(blob).has_value();
+            }
+            if (!body.has_value() && !earlierLayout) {
                 // Never ignored: a store the Bridge can write must not be able to turn adoption off by corrupting it.
                 throw LocalStateIntegrityException("the previous identity's group pins do not open");
             }
         }
     }
-    // Recorded only once the slot opened (or there is none): a failed adoption leaves nothing behind.
-    std::unique_lock lock(_mutex);
-    if (std::none_of(_previousIdentities.begin(), _previousIdentities.end(), [&](const core::PrivateKey& k) {
-            return k.getPublicKey().toBase58DER() == previousPub;
-        })) {
-        _previousIdentities.push_back(previous);
+    // The previous identity's key pins move to this one, as its group pins do. Opened before anything is recorded.
+    const std::optional<std::string> keyPins = store ? openKeyPins(*store, previous) : std::nullopt;
+    std::shared_ptr<KeyContinuityVerifier> verifier;
+    {
+        // Recorded only once the slot opened (or there is none): a failed adoption leaves nothing behind.
+        std::unique_lock lock(_mutex);
+        verifier = _keyContinuity;
+        if (keyPins.has_value()) {
+            _stagedKeyPinBodies.push_back(keyPins.value());
+        }
+        if (_keyContinuity) {
+            _keyContinuity->trustOwn(previousPub, false);
+        }
+        if (std::none_of(_previousIdentities.begin(), _previousIdentities.end(), [&](const core::PrivateKey& k) {
+                return k.getPublicKey().toBase58DER() == previousPub;
+            })) {
+            _previousIdentities.push_back(previous);
+        }
+        if (body.has_value()) {
+            _stagedPinBodies[previousPub] = body.value();
+        }
     }
-    if (body.has_value()) {
-        _stagedPinBodies[previousPub] = body.value();
+    if (verifier && keyPins.has_value()) {
+        try {
+            verifier->load(keyPins.value());
+        } catch (const std::out_of_range&) {
+            throw LocalStateIntegrityException("the previous identity's key pins are malformed");
+        }
+        saveKeyPins(verifier);
     }
 }
 
@@ -514,9 +715,9 @@ void ConnectionImpl::emitLibConnectionStateChange(bool connected) {
     emitLibConnectionStateChangeUnlocked(connected);
 }
 
+// The gateway state is read under the lock the listeners take, so a disconnect arriving here waits instead of
+// being swallowed by the guard and leaving a stale libConnected behind.
 void ConnectionImpl::emitLibConnectionStateFromGateway() {
-    // The gateway state is read under the lock the listeners take, so a disconnect arriving here
-    // waits instead of being swallowed by the guard and leaving a stale libConnected behind.
     std::lock_guard<std::mutex> lock(_connectedEventMutex);
     emitLibConnectionStateChangeUnlocked(_gateway->isConnected());
 }

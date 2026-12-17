@@ -130,7 +130,6 @@ void VideoPanel::OnPaint(wxPaintEvent& event)
     if(haveNewFrame) {
         std::shared_ptr<wxBitmap> tmp_bmp;
         {
-            // std::unique_lock<std::mutex> lock(m);
             tmp_bmp = bmp;
             haveNewFrame = false;
         }
@@ -375,9 +374,8 @@ private:
     // a new frame for an id is dropped while a render for that id is still pending.
     std::mutex _pendingFramesMutex;
     std::set<std::string> _pendingFrames;
-    // panel id (webrtc track id) -> the webrtc stream ids it belongs to.
-    // The webrtc stream id equals the bridge streamId rendered as a string, so this lets us
-    // remove the right panels when a streamUnpublished event arrives. GUI-thread only.
+    // panel id (webrtc track id) -> the webrtc stream ids it belongs to; that id is the bridge streamId as a
+    // string, so a streamUnpublished event removes the right panels. GUI-thread only.
     std::map<std::string, std::vector<std::string>> _panelStreamIds;
 };
 
@@ -664,9 +662,9 @@ void MyFrame::Connect(std::string privKey, std::string solutionId, std::string b
     RefreshStreamRoomList(contextId);
 }
 
+// Gather every user in the context and make them all users AND managers of the new room.
 void MyFrame::CreateRoomForContext(std::string contextId) {
     if(streamApi == nullptr || connection == nullptr) return;
-    // Gather every user in the context and make them all users AND managers of the new room.
     std::vector<privmx::endpoint::core::UserWithPubKey> users;
     auto usersList = connection->listContextUsers(contextId, core::PagingQuery{.skip=0, .limit=100, .sortOrder="desc"});
     for(const auto& userInfo : usersList.readItems) {
@@ -724,10 +722,10 @@ void MyFrame::JoinToStreamRoom(std::string streamRoomId) {
     joinedStreamRoomId = streamRoomId;
 }
 
+// Grows the existing subscriber stream with the new subscriptions, or opens one when there is none yet.
 void MyFrame::SubscribeToRemoteStreams(const std::string& streamRoomId, const std::vector<stream::StreamSubscription>& subscriptions) {
     if(subscriptions.empty()) return;
     if(subscriberStreamHandle.has_value()) {
-        // grow the existing subscriber stream with the new subscriptions
         streamApi->updateSubscriberStream(subscriberStreamHandle.value(), subscriptions, {});
     } else {
         subscriberStreamHandle = streamApi->createSubscriberStream(streamRoomId, subscriptions);
@@ -766,9 +764,8 @@ void MyFrame::UpdateRoomValueColour() {
 }
 
 void MyFrame::OnFrame(int64_t w, int64_t h, std::shared_ptr<privmx::endpoint::stream::Frame> frame, const std::string& id, const std::vector<std::string>& streamIds) {
-    // Called on a webrtc media thread. All GTK/wx widget access must happen on the GUI
-    // thread, so the actual work is marshalled there via CallAfter. To avoid flooding the
-    // GUI event queue we drop frames for an id while a render for that id is still pending.
+    // Called on a webrtc media thread; widget access must happen on the GUI thread, so the work is marshalled
+    // there via CallAfter. Frames for an id are dropped while a render for it is still pending.
     {
         std::lock_guard<std::mutex> lock(_pendingFramesMutex);
         if(!_pendingFrames.insert(id).second) {
@@ -823,15 +820,14 @@ void MyFrame::OnStreamUnpublished(int64_t streamId) {
     });
 }
 
+// Called on a webrtc media thread; marshal the widget removal to the GUI thread. Erasing drops the shared_ptr,
+// which deletes the VideoPanel; ~wxWindow auto-removes it from the sizer, so Layout() afterwards is safe.
 void MyFrame::OnVideoRemove(const std::string& id) {
-    // Called on a webrtc media thread; marshal the widget removal to the GUI thread.
     CallAfter([this, id]() {
         LOG_INFO("StreamProgram wx: RemovingVideoPanel VideoPanel, id: " + id)
         std::unique_lock<std::shared_mutex> lock(_videoPanels);
         auto it = mapOfVideoPanels.find(id);
         if (it != mapOfVideoPanels.end()) {
-            // Erasing drops the shared_ptr, which deletes the VideoPanel; ~wxWindow
-            // auto-removes it from the sizer, so Layout() afterwards is safe.
             mapOfVideoPanels.erase(it);
             _panelStreamIds.erase(id);
             Layout();

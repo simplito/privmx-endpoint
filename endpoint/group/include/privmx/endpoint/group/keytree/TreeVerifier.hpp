@@ -36,29 +36,15 @@ namespace group {
 namespace keytree {
 
 // Checks a served tree against the commit statements members signed, before any key from it is used: the latest
-// statement must be genuine and describe exactly the served roster, grant key and tree (by hash); every filled
-// node must be vouched for by a genuine statement whose committer is still on that roster and which signed the
-// node's current subtree hash; and the history since the last state this client verified must be an unbroken chain
-// of statements by members. That closes a bridge substituting node or grant keys, seating outsiders, or rolling a
-// node back (with or without a colluding member). Which nodes a member may set is the bridge's and the remover's
-// business (a removal blanks everything the leaver could know); one state cannot show who learned a key through a
-// since-blanked child.
-//
+// statement must be genuine and describe exactly the served members, grant key and tree (by hash); every filled
+// node must be vouched for by a genuine statement whose committer is still a member; and the history since the
+// last state this client verified must be an unbroken chain of statements by members.
 // What it cannot close, by design:
-//   - First contact (no pin for the group: per GroupApi without a PinStore, per device, Bridge and identity with one,
-//     whose pins every GroupApi of that identity loads and saves) trusts the latest validly signed state: trust
-//     on first use, as for any delivery service. That state may be any seq, so a first contact is not bound to genesis;
-//     `epochOpeners`, which reads the chain from seq 1, replays it from the genesis roster.
+//   - First contact (no pin for the group) trusts the latest validly signed state: trust on first use.
 //   - The bridge may withhold or delay commits.
-//
-// Roles: the rules that govern commits are signed into every statement (`policyHash`), so a replay from a pin,
-// or from genesis in `epochOpeners`, holds every statement to the op-effect table of its op and its committer to the
-// role the rules before it required (`step`). A genuinely signed out-of-role statement throws
-// GroupUnauthorizedSignerException; a first contact takes the latest statement's rules on trust, as its roster.
-//
-// Failures throw GroupDataIntegrityException, rollbacks GroupHistoryForkException. Pins are kept per group in
-// memory and only stored once a verification has passed completely. A latest statement that moves a pin needs its
-// committer's key accepted by the UserVerifier both at its date and now; a first contact checks it at its date.
+//   - Roles and rules are not signed (GroupApi's trust model): only who is a member is verified.
+// The served `creator` must be the committer of the seq-1 statement; the pin keeps it.
+// Failures throw GroupDataIntegrityException, rollbacks GroupHistoryForkException.
 class TreeVerifier {
 public:
     // The bridge chooses how many distinct statements and groups it serves, so nothing it feeds a cache may grow
@@ -82,19 +68,26 @@ public:
         std::function<server::GroupGetTreeCommitsResult(std::uint64_t fromSeq, std::uint64_t toSeq)> commitsBetween;
     };
 
-    void verify(const server::GroupInfo& group, Scope scope, const Environment& environment);
+    // `checkCreator`: as for `verifyListed`.
+    void verify(const server::GroupInfo& group, Scope scope, const Environment& environment, bool checkCreator);
 
-    // A `groupGet` answer, for a reader or writer that may hold no seat in the group (a listing carries neither the
-    // roster nor a statement, so it is never verified itself): its latest statement is genuine and describes the
-    // served grant key, counters and roster, and its committer is on that roster. A pinned group must also continue
-    // its pin (the pinned statement at its seq, a member-signed chain above it). No tree is checked; the pin is
-    // stored or moved up to the statement, so the writer is on first use only once per GroupApi (per device with a PinStore). A statement below
-    // the pin passes, and `pinnedSeq` tells it apart. Throws GroupDataIntegrityException.
-    void verifyListed(const server::GroupInfo& summary, const Environment& environment);
+    // Every statement of a pinned group, seq 1 to the pin, replayed from genesis as `followChain` checks them.
+    // Throws GroupDataIntegrityException for a group this verifier holds no pin of: read it first.
+    std::vector<CommitStatement> history(
+        const std::string& groupId,
+        const std::string& contextId,
+        const Environment& environment
+    );
+
+    // A `groupGet` answer for a reader or writer that may hold no seat: its latest statement is genuine and describes
+    // the served grant key, counters and members. No tree is checked. Throws GroupDataIntegrityException.
+    // `checkCreator`: the served creator is held to the genesis committer (`assertCreator`, a chain replay on first
+    // contact). Only for a read that returns the creator; without it, a pin it stores gets no creator, which a later
+    // check fills in.
+    void verifyListed(const server::GroupInfo& summary, const Environment& environment, bool checkCreator);
 
     // The latest statements of several `groupGet` answers, put to the UserVerifier in one call, so that
-    // `verifyListed` on each finds its statement checked already. Refuses nothing itself: a statement that fails is
-    // left for `verifyListed`.
+    // `verifyListed` on each finds its statement checked already. Refuses nothing itself.
     void preverifyListed(const std::vector<server::GroupInfo>& summaries, const Environment& environment);
 
     // Whether `keyVersion`/`groupPubKey` are exactly the epoch and grant key of the state pinned for the group, in
@@ -115,17 +108,13 @@ public:
         const std::string& groupPubKey
     ) const;
 
-    // A commit of this client's own that the bridge accepted is the newest state it knows of: pinned as if read
-    // back, so the next read cannot be the state the commit replaced. `users`/`managers` are the roster it signed,
-    // `rules` the group's rules after it (`statement.policyHash` is their hash).
-    // Throws GroupHistoryForkException when a different statement is pinned at the same seq.
+    // A commit of this client's own that the bridge accepted, pinned as if read back, so the next read cannot be the
+    // state the commit replaced. Throws GroupHistoryForkException when a different statement is pinned at the same seq.
     void pinCommitted(
         const std::string& groupId,
         const std::string& contextId,
         const CommitStatement& statement,
-        const std::vector<std::string>& users,
-        const std::vector<std::string>& managers,
-        const GroupRules& rules
+        const std::vector<std::string>& members
     );
 
     // P2: the members seated in the tree must be exactly the attested roster, or the next commit wraps to whoever
@@ -145,13 +134,8 @@ public:
     // For tests: the entries held by each cache the bridge can feed (openers, verified statements, "now" answers).
     std::array<std::size_t, 3> cacheSizes();
 
-    // The statement that opened each epoch (the first at its `keyVersion`), off the whole chain up to the pin: a
-    // statement for every seq from 1, each genuine as `verifyStatements` checks it and chained to the one before by
-    // `prevDigest`, the roster replayed forward from the genesis roster seq 1's `rosterHash` binds with every
-    // committer on it and the pinned `rosterHash` matching, counters and dates never going back, the last one the pinned statement, one
-    // grant key per epoch. Kept per group (a bounded number of them), so a later call fetches only the statements
-    // since. What a past epoch's grant key and the author of a rung are checked against. Throws
-    // GroupDataIntegrityException, also when the group has no pin.
+    // The statement that opened each epoch (the first at its `keyVersion`), off the whole chain up to the pin, each
+    // checked as `followChain` checks it. Throws GroupDataIntegrityException, also when the group has no pin.
     std::map<std::uint64_t, CommitStatement> epochOpeners(
         const std::string& groupId,
         const std::string& contextId,
@@ -159,8 +143,7 @@ public:
     );
 
     // Whether the statement with `digest` is the one at `seq` on the chain to the pin: the statements served above it
-    // hash-link it to the pinned one (each digest binds the one before; the pin is verified, so no signature is needed).
-    // Fetches the statements between; false for anything that does not link.
+    // hash-link it to the pinned one. Fetches the statements between; false for anything that does not link.
     bool chainedToPin(
         const std::string& groupId,
         std::uint64_t seq,
@@ -187,15 +170,14 @@ public:
     std::uint64_t refusedSeqOf(const std::string& groupId) const;
 
     // Public for the unit tests of `step` (a walk that skips statements passes `adjacent = false`).
-    // The roster as the statements replay it, with the hash the last of them signed.
+    // The members as the statements replay them, with the hash the last of them signed.
     struct Roster {
-        std::set<std::string> users;
-        std::set<std::string> managers;
+        std::set<std::string> members;
         std::string hash;
     };
 
     // Where a chain of statements has been followed to: the last statement's seq, digest, date, counters and tree hash,
-    // and the roster and rules replayed up to it.
+    // and the members replayed up to it.
     struct Head {
         std::uint64_t seq = 0;
         std::string digest;
@@ -204,8 +186,9 @@ public:
         std::uint64_t keyVersion = 0;
         std::string groupPubKey;
         std::uint64_t rosterVersion = 0;
-        GroupRules rules;
         std::string treeHash;
+        // The committer of the seq-1 statement; empty until the chain from genesis, or its seq-1 statement, is read.
+        std::string creator;
     };
 
     // What a verified state leaves behind for the next read of the same group: the head at its latest statement.
@@ -221,8 +204,7 @@ public:
     };
 
     // A previous identity's record adopted by `mergeStored(..., true)`: seq, digest, context and tree hash only, no
-    // grant key. Never exported, never wins a `PinBlob::higher`; the next read that reaches its seq replays the chain
-    // from genesis to it and keeps it as a pin, or refuses as a fork if it is not on the chain.
+    // grant key. Never exported, never wins a `PinBlob::higher`; the next read that reaches its seq checks it.
     static bool isHint(const Pin& pin) { return pin.seq > 0 && pin.groupPubKey.empty(); }
 
     // A pin's `generations[node]` raised to `generation` if that is higher; whether it rose.
@@ -246,31 +228,16 @@ public:
     // Copies of the pins for a save: moved since the last export (or all, with `all`) whole, the rest compact (no
     // roster, no generations). Clears the moved set.
     std::map<std::string, Pin> exportPins(bool all);
-    // Records this device verified (the slot, or a previous identity's slot) merged into memory by `PinBlob::higher`:
-    // per group the higher seq wins, a tie keeps the pin in memory; `refusedSeq` and `seenAt` by max, generations by
-    // max when the record wins. A stored record is this device's own verified state, so it is taken without a read.
-    // Two instances that verified different branches simply converge on the higher one (a fork is a boundary, not
-    // detected here: a bridge able to fork can withhold just as well). `onlyUnpinned`: records only for groups with no
-    // pin yet (a previous identity's slot, which whoever holds that key can write: it must never raise a pin), and
-    // only as a hint (`isHint`: seq, digest, context, tree hash) that the next read checks, kept in memory only;
-    // never `refusedSeq`.
+    // Records this device verified merged into memory by `PinBlob::higher`: per group the higher seq wins, a tie
+    // keeps the pin in memory. `onlyUnpinned`: only groups with no pin yet, and only as a hint (`isHint`).
     void mergeStored(const std::map<std::string, Pin>& stored, bool onlyUnpinned = false);
     // Set once, before use: called after `_mutex` is released whenever something persistent moved. `major`: the
-    // context, epoch, roster or rules changed, or `refusedSeq` rose; tree-only moves (self-updates) are minor.
+    // context, epoch or members changed, or `refusedSeq` rose; tree-only moves (self-updates) are minor.
     void onPinsMoved(std::function<void(bool major)> callback);
 
-    enum class Step {
-        Ok,
-        Unauthorized
-    };
-
-    // One statement on top of `head`: the op-effect table (seq/op pairing, roster deltas, epoch and grant key,
-    // `rosterVersion`, `policyHash`, an empty path for rotate/policy and, when `adjacent`, their tree hash unchanged),
-    // the grant key per epoch, the roster (`extend`), the policy replay and the role under the rules and roster before
-    // it. A shape failure throws (integrity); a role failure is returned so the caller reports it after the signatures
-    // are checked. The only place that advances `head`, on Ok and on Unauthorized. `digest` is
-    // `TreeCommits::digest(statement)`; `adjacent` is `statement.seq == head.seq + 1`.
-    static Step step(
+    // One statement on top of `head`: the op-effect table, the grant key per epoch and the members (`extend`). Throws
+    // GroupDataIntegrityException. The only place that advances `head`.
+    static void step(
         Head& head,
         const CommitStatement& statement,
         const std::string& digest,
@@ -291,21 +258,25 @@ private:
     // Throws GroupDataIntegrityException on a statement that does not decode.
     static CommitStatement parse(const server::GroupTreeCommit& wire);
 
-    // The latest statement, refused when it is read ahead of this clock. The chain's dates never go back, so the
-    // latest one bounds them all, and with it how far ahead of real time a member and a misbehaving bridge can push
-    // the dates the UserVerifier is asked at (the bridge takes a commit dated as the statement it extends past its
-    // tolerance, so this bounds date creep, not a freeze). Twice the bridge's own tolerance: an honest commit is
-    // dated within it of the bridge's clock, and this clock may be as far behind the bridge's.
+    // The latest statement, refused when it is read ahead of this clock: that bounds how far a member and a
+    // misbehaving bridge can push the dates the UserVerifier is asked at. Twice the bridge's own tolerance.
     static CommitStatement parseLatest(const server::GroupTreeCommit& wire);
 
-    // The served policy's rules, which `describes` binds to the latest statement. Throws on one that does not parse.
-    static GroupRules servedRules(const server::GroupInfo& group);
+    // The group's creator: the pinned one, else the committer of the seq-1 statement of the chain verified from
+    // genesis to `latest` (never a genesis served on its own). Throws GroupDataIntegrityException when `served` is
+    // someone else.
+    std::string assertCreator(
+        const std::string& groupId,
+        const std::string& contextId,
+        const std::string& served,
+        const CommitStatement& latest,
+        const Environment& environment
+    );
 
-    // The latest statement describes exactly what is served: grant key, counters, roster, and the creator and the
-    // four commit rules of the policy (the rest of the policy is the bridge's and is not attested).
+    // The latest statement describes exactly what is served: grant key, counters and members.
     static bool describes(const CommitStatement& latest, const server::GroupInfo& group);
 
-    // The id is `TreeCommits::groupId(contextId, resourceId)`: the only thing that authenticates the served context,
+    // The id is `TreeCommits::deriveGroupId(contextId, resourceId)`: the only thing that authenticates the served context,
     // which the UserVerifier, the pins and every later check run in.
     static bool inItsContext(const server::GroupInfo& group);
 
@@ -321,9 +292,8 @@ private:
     // The pin without what a compact record drops: roster members and generations.
     static Pin compactOf(Pin pin);
 
-    // Signature by `committerPubKey`, that key accepted by the UserVerifier for the committer at the statement's
-    // date, and naming this group (at seq 1 through `TreeCommits::groupId`) and tree version. Results are cached per
-    // context, group and statement. With `firstStillValid` the first statement's key must be accepted now as well.
+    // Signature by `committerPubKey`, that key accepted by the UserVerifier at the statement's date, and naming this
+    // group and tree version. With `firstStillValid` the first statement's key must be accepted now as well.
     void verifyStatements(
         const std::string& groupId,
         const std::string& contextId,
@@ -338,8 +308,7 @@ private:
         const std::string* contextId;
         const CommitStatement* statement;
         // The committer's key must also be accepted at the current time — a key revoked now cannot move a pin.
-        // Only the latest statement's: an intermediate one is checked at its own date, so a revoked key's statement
-        // followed by one from a key valid now still moves it (a limit, not a guarantee).
+        // Only the latest statement's: an intermediate one is checked at its own date.
         bool now = false;
     };
 
@@ -348,11 +317,7 @@ private:
     bool checkStatements(const std::vector<Claim>& claims, const Environment& environment);
 
     // `head` moved along the statements up to `toSeq`, fetched page by page and each page checked before the next is
-    // fetched: a chain nobody on the roster signed is refused at its first page, not once all of it is held.
-    // Each statement is the next seq, linked by `prevDigest`, genuine (`verifyStatements`) and passes `step` (its op's
-    // effects, the roster, one grant key per epoch with a new epoch's not in `grantKeys`, which collects it,
-    // the policy). A page with a statement out of its committer's role throws GroupUnauthorizedSignerException once
-    // the page's signatures have passed. `each` sees every statement once it passed.
+    // fetched. `each` sees every statement.
     void followChain(
         const std::string& groupId,
         const std::string& contextId,
@@ -376,9 +341,8 @@ private:
 
     // The pin for the group, or an empty one (seq 0) if none.
     Pin pinOf(const std::string& groupId) const;
-    // `pin` as the next check runs against it. A hint at or below `latestSeq` is replayed from genesis
-    // (`openersAt`): on the chain, it becomes the pin there; off it, GroupHistoryForkException, and the hint stays.
-    // A hint above `latestSeq` stays (refused below like any pin). Returns the group's pin as it now stands.
+    // `pin` as the next check runs against it. A hint at or below `latestSeq` is replayed from genesis (`openersAt`):
+    // on the chain it becomes the pin there, off it GroupHistoryForkException. Returns the pin as it now stands.
     Pin checkedHint(
         const std::string& groupId,
         const std::string& contextId,
@@ -395,14 +359,11 @@ private:
     }
 
     // `statement` applied to `roster`: signed by somebody on it, and with `checkHash` leaving exactly the roster it
-    // signs. `followChain` checks the hash at seq 1 (the genesis roster is the bridge's) and at the last statement:
-    // the signed deltas between decide the roster either way, and hashing a 16k roster per statement is not free.
-    // An unchanged roster is compared by hash, not hashed again (F1).
+    // signs. An unchanged roster is compared by hash, not hashed again (F1).
     static bool extend(Roster& roster, const CommitStatement& statement, bool checkHash);
 
     // Whether `latest` would move an existing pin: what needs the committer's key valid now. Not a first contact,
-    // which takes the latest genuine statement on trust: there an honest committer who rotated their key since would
-    // lock every fresh session out of the group, and with it every commit that could move the group past it.
+    // which takes the latest genuine statement on trust.
     bool movesPin(const std::string& groupId, const CommitStatement& latest) const;
     // The latest statement's committer key accepted now as well, unless `checkedNow` says that was done: for a latest
     // statement that moves a pin found only after `movesPin` looked. Sets `checkedNow`.
@@ -415,16 +376,14 @@ private:
     );
 
     // `latest` stored as the group's pin, with `nodes`' generations, if the pin is still `seen`; otherwise `seen` is
-    // refreshed to the pin as it now stands and nothing is stored (another verification, or a merge of stored
-    // records, moved it meanwhile).
+    // refreshed to the pin as it now stands and nothing is stored.
     bool storeIfPinned(
         const std::string& groupId,
         Pin& seen,
         const std::string& contextId,
         const CommitStatement& latest,
-        const std::vector<std::string>& users,
-        const std::vector<std::string>& managers,
-        const GroupRules& rules,
+        const std::vector<std::string>& members,
+        const std::string& creator,
         const std::vector<TreeNodeState>& nodes
     );
     // What `movedLocked` compares: a pin's persisted scalars, without its roster (a 16k roster is not copied per read).
@@ -434,7 +393,7 @@ private:
         std::string digest;
         std::uint64_t keyVersion = 0;
         std::string rosterHash;
-        std::string rulesHash;
+        std::string creator;
         std::uint64_t refusedSeq = 0;
         bool hasRoster = true;
     };
@@ -447,17 +406,19 @@ private:
         const Pin& after,
         bool generationsRaised
     );
-    // Calls the `onPinsMoved` callback; never under `_mutex`.
-    void notify(std::optional<bool> major);
+    // Never under `_mutex`.
+    void notifyPinsMoved(std::optional<bool> major);
 
-    // `stored` moved to `latest` and the roster and rules it signed; under `_mutex`. Generations are the caller's.
+    // A creator checked for the pin `seen` is, kept in it so a later session does not replay for it again.
+    void rememberCreator(const std::string& groupId, const Pin& seen, const std::string& creator);
+    // `stored` moved to `latest` and the members it signed, and `creator` when not empty; under `_mutex`. Throws
+    // GroupDataIntegrityException for a creator other than the pinned one. Generations are the caller's.
     static void storeLocked(
         Pin& stored,
         const std::string& contextId,
         const CommitStatement& latest,
-        const std::vector<std::string>& users,
-        const std::vector<std::string>& managers,
-        const GroupRules& rules
+        const std::vector<std::string>& members,
+        const std::string& creator
     );
 
     // `epochOpeners`' last answer per group, extended by the statements since rather than fetched again from seq 1.
@@ -467,9 +428,8 @@ private:
         std::map<std::uint64_t, CommitStatement> byEpoch;
     };
 
-    // `known` (empty or a memo ending at or below the pin) continued to the pin from genesis: every statement checked
-    // as `followChain` checks it, ending exactly at the pinned statement (so the replayed roster reproduces the pinned
-    // `rosterHash`). Throws GroupDataIntegrityException otherwise. On return `known.head` is the pin's head.
+    // `known` (empty or a memo ending at or below the pin) continued to the pin from genesis, every statement checked
+    // as `followChain` checks it. Throws GroupDataIntegrityException otherwise. `known.head` becomes the pin's head.
     void chainFromGenesis(
         const std::string& groupId,
         const std::string& contextId,

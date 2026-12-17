@@ -37,6 +37,9 @@ template<>
 Poco::Dynamic::Var VarSerializer::serialize<search::IndexMode>(const search::IndexMode& val);
 
 template<>
+Poco::Dynamic::Var VarSerializer::serialize<search::IndexDetail>(const search::IndexDetail& val);
+
+template<>
 Poco::Dynamic::Var VarSerializer::serialize<search::SearchIndex>(const search::SearchIndex& val);
 
 template<>

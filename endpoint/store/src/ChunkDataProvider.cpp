@@ -14,6 +14,7 @@ limitations under the License.
 #include "privmx/endpoint/store/StoreException.hpp"
 #include "privmx/endpoint/store/cache/CacheKey.hpp"
 #include <Pson/BinaryString.hpp>
+#include <privmx/crypto/Crypto.hpp>
 
 using namespace privmx::endpoint::store;
 
@@ -44,10 +45,8 @@ std::string ChunkDataProvider::getChunk(uint32_t chunkNumber, const std::string&
     return getChunk(chunkNumber, _fileVersion, hash);
 }
 
-// NOTE: Concurrent calls to getChunk() are not intended. Two races are present:
-//   1. get() + del() are non-atomic — another thread may write a valid chunk between them, which we then delete.
-//   2. On a cache miss, concurrent callers will each issue a separate server request for the same chunk part.
-// Fix: synchronize getChunk().
+// Concurrent calls are not intended: get() + del() are non-atomic, and on a cache miss each caller sends its own
+// request for the same chunk part. Fix: synchronize getChunk().
 std::string ChunkDataProvider::getChunk(uint32_t chunkNumber, int64_t fileVersion, const std::string& hash) {
     auto cacheKey = CacheKey::chunk(_fileId, chunkNumber);
     auto cached = _cache->get(cacheKey);
@@ -95,6 +94,28 @@ std::string ChunkDataProvider::getCurrentChecksumsFromBridge() {
     return _server->storeFileRead(fileDataModel).data;
 }
 
+// The cached list is used only if it hashes to the top hash from the file's signed metadata, so a list cached before
+// another client changed the file is never served: its HMAC no longer matches and the list is fetched again.
+std::string ChunkDataProvider::getChecksums(
+    const std::string& topHashKey,
+    const std::string& topHash,
+    const FileCipher& cipher
+) {
+    auto cacheKey = CacheKey::checksums(_fileId);
+    auto cached = _cache->get(cacheKey);
+    if (cached.has_value()) {
+        auto hashes = cached->stdString();
+        // The file's own cipher takes the top hash: a file of another format would never match here and be
+        // fetched from the bridge every time.
+        if (cipher.topHash(topHashKey, hashes) == topHash) {
+            return hashes;
+        }
+    }
+    auto hashes = getCurrentChecksumsFromBridge();
+    _cache->put(cacheKey, core::Buffer::from(hashes));
+    return hashes;
+}
+
 void ChunkDataProvider::update(
     int64_t newfileVersion,
     uint32_t chunkNumber,
@@ -135,7 +156,6 @@ std::string ChunkDataProvider::requestSegment(uint32_t segmentNumber) {
         fileData = _server->storeFileRead(fileDataModel);
     } catch (const core::Exception& e) {
         if (e.getCode() == privmx::endpoint::server::StoreFileVersionMismatchException().getCode()) {
-            // STORE_FILE_VERSION_MISMATCH
             throw store::FileVersionMismatchException(e);
         } else {
             throw;

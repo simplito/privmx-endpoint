@@ -103,7 +103,7 @@ void TreeKeys::resolveInto(const TreeGroupState& state, std::uint32_t nodeIndex,
         return;
     }
     if (TreeMath::isKeyed(nodeIndex, state.numLeaves)) {
-        const TreeNodeState* node = state.record(nodeIndex);
+        const TreeNodeState* node = state.findRecord(nodeIndex);
         if (node != nullptr && node->publicKey.has_value()) {
             out.push_back(nodeIndex);
             return;
@@ -168,7 +168,7 @@ ClimbResult TreeKeys::climbToGrantKey(
     auto stillAbove = path.begin();
     while (currentNode != rootIndex) {
         const std::vector<std::uint32_t> above(stillAbove, path.end());
-        const TreeNodeState* currentState = TreeMath::isLeaf(currentNode) ? nullptr : state.record(currentNode);
+        const TreeNodeState* currentState = TreeMath::isLeaf(currentNode) ? nullptr : state.findRecord(currentNode);
         const TreeEdge* edge = TreeMath::isLeaf(currentNode) ?
             findClimbingEdge(
                 state,
@@ -194,7 +194,7 @@ ClimbResult TreeKeys::climbToGrantKey(
             result.tamperedNode = edge->parentIndex; // the parent's setter wrote its edges, garbled ones included
             return result;
         }
-        const TreeNodeState* parentState = state.record(edge->parentIndex);
+        const TreeNodeState* parentState = state.findRecord(edge->parentIndex);
         if (parentState->publicKey.value() != recovered.value().getPublicKey()) {
             result.failure = ClimbFailure::Tampered;
             result.tamperedNode = edge->parentIndex;
@@ -317,7 +317,8 @@ CommitShape TreeKeys::shapeAddition(
 CommitShape TreeKeys::shapeRemoval(
     const TreeGroupState& state,
     const std::vector<std::string>& leavingUserIds,
-    const std::string& removerId
+    const std::string& removerId,
+    bool keepSeated
 ) {
     if (leavingUserIds.empty()) {
         throw std::invalid_argument("a removal must name at least one member");
@@ -348,7 +349,9 @@ CommitShape TreeKeys::shapeRemoval(
             throw std::invalid_argument("member " + leavingUserId + " holds no leaf in this tree");
         }
         shape.subjectSeats.push_back(seat.value());
-        shape.leafAssignment[seat.value()] = std::nullopt;
+        if (!keepSeated) {
+            shape.leafAssignment[seat.value()] = std::nullopt;
+        }
         climbInto(TreeMath::leafNode(seat.value()), shape.numLeaves, known);
     }
     // Everything the leavers could know: their paths, every key they minted, and every ancestor of those — a key
@@ -374,13 +377,13 @@ CommitShape TreeKeys::shapeRemoval(
     return shape;
 }
 
+// A one-leaf tree has no node to refresh, but its grant edge is re-wrapped to the member: how a sole member
+// renews its leaf after an identity key change. The deferred self-update never selects such a tree.
 CommitShape TreeKeys::shapeSelfUpdate(const TreeGroupState& state, const std::string& memberId) {
     const auto seat = positionOf(state, memberId);
     if (!seat.has_value()) {
         throw std::invalid_argument("member " + memberId + " holds no leaf in this tree");
     }
-    // A one-leaf tree has no node to refresh, but its grant edge is re-wrapped to the member: how a sole member
-    // renews its leaf after an identity key change. The deferred self-update never selects such a tree.
     CommitShape shape;
     shape.numLeaves = state.numLeaves;
     shape.leafAssignment = state.leafAssignment;
@@ -442,9 +445,8 @@ CommitPlan TreeKeys::commit(
     plan.seq = state.commitSeq + 1;
     TreeGroupState post = postState(state, shape);
 
-    // Step 1: a fresh, independent random keypair for every node the commit mints: the off-path fills, then the
-    // committer's keyed path, root last. Deriving one from the key it replaces would let whoever held that key compute
-    // forward, and the server cannot detect it — confidentiality lives or dies on this line.
+    // A fresh, independent random keypair for every node the commit mints. Deriving one from the key it replaces
+    // would let whoever held that key compute forward, and the server cannot detect it.
     std::vector<std::uint32_t> toMint(shape.filledOffPath.begin(), shape.filledOffPath.end());
     const std::vector<std::uint32_t> path = TreeMath::keyedPath(shape.committerSeat, shape.numLeaves);
     toMint.insert(toMint.end(), path.begin(), path.end());
@@ -453,7 +455,7 @@ CommitPlan TreeKeys::commit(
         RefreshedNode refreshed;
         refreshed.nodeIndex = node;
         refreshed.key = freshKey(signer);
-        TreeNodeState* record = post.record(node);
+        TreeNodeState* record = post.findRecord(node);
         if (record == nullptr) {
             post.nodes.push_back(TreeNodeState{node, 0, refreshed.key.getPublicKey(), plan.seq});
         } else {
@@ -486,7 +488,7 @@ CommitPlan TreeKeys::commit(
                     edge.childUserId = userId;
                     edge.blob = wrapKey(refreshed.key, memberPub.value(), signer);
                 } else {
-                    const TreeNodeState* target = post.record(resolved);
+                    const TreeNodeState* target = post.findRecord(resolved);
                     edge.childKind = EdgeChildKind::Node;
                     edge.childIndex = resolved;
                     edge.childGeneration = target->generation;
@@ -563,13 +565,15 @@ CommitPlan TreeKeys::planAddition(
     return commit(state, std::move(shape), state.epoch, currentGrantKey(state), signer);
 }
 
+// A fresh grant keypair: this is the epoch bump.
 CommitPlan TreeKeys::planRemoval(
     const TreeGroupState& state,
     const std::vector<std::string>& leavingUserIds,
     const std::string& removerId,
-    const core::PrivateKey& signer
+    const core::PrivateKey& signer,
+    bool keepSeated
 ) {
-    CommitShape shape = shapeRemoval(state, leavingUserIds, removerId);
+    CommitShape shape = shapeRemoval(state, leavingUserIds, removerId, keepSeated);
     // A fresh grant keypair: this is the epoch bump.
     return commit(state, std::move(shape), state.epoch + 1, freshKey(signer), signer);
 }
@@ -599,7 +603,7 @@ CommitPlan TreeKeys::planRotation(
             TreeEdge::grantToUser(plan.epoch, rotatorId, wrapKey(plan.grantKey, signer.getPublicKey(), signer))
         );
     } else {
-        const TreeNodeState* record = state.record(root);
+        const TreeNodeState* record = state.findRecord(root);
         if (record == nullptr || !record->publicKey.has_value()) {
             throw std::invalid_argument("the root holds no key to wrap the new grant key to");
         }

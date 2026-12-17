@@ -30,8 +30,6 @@ namespace dynamic {
     F(authorPubKey, std::string)
 JSON_STRUCT_EXT(EncryptedModuleDataV4, VersionedData, ENCRYPTED_MODULE_DATA_V4_FIELDS);
 
-// Version 5
-
 #define MODULE_INTERNAL_META_V5_FIELDS(F)                                                                              \
     F(secret, std::string)                                                                                             \
     F(resourceId, std::string)                                                                                         \

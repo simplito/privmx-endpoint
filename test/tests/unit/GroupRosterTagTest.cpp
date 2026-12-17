@@ -12,7 +12,8 @@ limitations under the License.
 /**
  * The three attestations a group carries, one per plane.
  *
- * `rosterTag` is `HMAC(content key of the epoch, epoch | roster)`, committed by whoever changed the membership.
+ * `rosterTag` is `HMAC(content key of the epoch, epoch | members)`, committed by whoever changed the membership; the
+ * members' roles are the bridge's, not in it.
  * `publicMetaTag` and `privateMetaTag` are `HMAC(content key of its epoch, "publicMeta" or "privateMeta" |
  * epoch | metaVersion)`, each committed by whoever last wrote that plane.
  *
@@ -48,13 +49,17 @@ limitations under the License.
 #include <privmx/endpoint/core/crypto/PrivateKey.hpp>
 #include <privmx/endpoint/core/KeyProvider.hpp>
 #include <privmx/endpoint/core/UserVerifier.hpp>
+#include <privmx/endpoint/group/Events.hpp>
 #include <privmx/endpoint/group/GroupException.hpp>
+#include <privmx/endpoint/group/VarDeserializer.hpp>
 #include <privmx/endpoint/group/VarSerializer.hpp>
+#include <privmx/endpoint/group/encryptors/group/GroupDataEncryptorV5.hpp>
 #include <privmx/endpoint/group/encryptors/group/GroupDataSchemaMapper.hpp>
 #include <Poco/JSON/Object.h>
 #include <privmx/endpoint/group/keytree/TreeCommits.hpp>
 
 #include "AcceptAllVerifier.hpp"
+#include "TestHelpers.hpp"
 
 using privmx::endpoint::core::PrivateKey;
 
@@ -72,6 +77,9 @@ class GroupRosterTag : public testing::Test {
 protected:
     PrivateKey author = PrivateKey::generateRandom();
     std::string encKey = core::CryptoSuite::randomBytes(32);
+    // What `serve` puts in each metadata plane.
+    std::string publicMetaContent = "pub";
+    std::string privateMetaContent = "priv";
 
     // The epoch's key as its entry opened: wrapped by `wrappedBy`, who opened the epoch.
     core::DecryptedEncKeyV2 key(const std::string& material, const std::string& wrappedBy = "alice") {
@@ -115,7 +123,7 @@ protected:
     ) {
         GroupDataSchemaMapper authorMapper(author, core::Connection());
         server::GroupInfo group;
-        group.id = keytree::TreeCommits::groupId("ctx1", "res1");
+        group.id = keytree::TreeCommits::deriveGroupId("ctx1", "res1");
         group.contextId = "ctx1";
         group.resourceId = "res1";
         group.groupPubKey = PUB0;
@@ -125,6 +133,7 @@ protected:
         group.publicMetaVersion = publicMetaVersion;
         group.privateMetaVersion = privateMetaVersion;
         group.keyVersion = keyVersion;
+        group.policy = policyOf({}); // every rule the managers'
         const int64_t publicMetaEpoch = publicMetaKeyVersion.value_or(keyVersion);
         const int64_t privateMetaEpoch = privateMetaKeyVersion.value_or(keyVersion);
 
@@ -152,7 +161,7 @@ protected:
         group.data.push_back(entry);
 
         GroupPublicMetaToEncryptV5 publicMetaToEncrypt{
-            .publicMeta = core::Buffer::from(std::string("pub")),
+            .publicMeta = core::Buffer::from(publicMetaContent),
             .dio = dioFor(group, "alice", "rnd2"),
             .meta =
                 dynamic::MetaBlock{
@@ -176,7 +185,7 @@ protected:
         };
 
         GroupPrivateMetaToEncryptV5 privateMetaToEncrypt{
-            .privateMeta = core::Buffer::from(std::string("priv")),
+            .privateMeta = core::Buffer::from(privateMetaContent),
             .dio = dioFor(group, "alice", "rnd3"),
             .meta =
                 dynamic::MetaBlock{
@@ -220,7 +229,7 @@ TEST_F(GroupRosterTag, AnHonestRosterVerifies) {
 TEST_F(GroupRosterTag, SECURITY_AGroupServedInAContextItsIdDoesNotFollowFromIsRefused) {
     // A group's id is `H(contextId, resourceId)`: the context its entries were signed in counts only through it.
     auto group = serve({"bob", "carol"}, {"alice"}, 4, 2, encKey);
-    group.id = keytree::TreeCommits::groupId("ctx2", "res1");
+    group.id = keytree::TreeCommits::deriveGroupId("ctx2", "res1");
     GroupDataSchemaMapper verifier(PrivateKey::generateRandom(), core::Connection());
     EXPECT_THROW(verifier.assertDataIntegrity(group), GroupDataIntegrityException);
 }
@@ -250,12 +259,14 @@ TEST_F(GroupRosterTag, SECURITY_AnInventedMemberIsRejected) {
     EXPECT_THROW(verifier.assertRosterIsAttested(group, key(encKey)), GroupMembershipMismatchException);
 }
 
-TEST_F(GroupRosterTag, SECURITY_APromotionToManagerIsRejected) {
-    // Moving a name between the two lists changes the roster, so it changes the tag.
+TEST_F(GroupRosterTag, APromotionToManagerKeepsTheTag) {
+    // Roles are the bridge's and move without a roster entry: the tag binds the members, not which list they are on.
     auto group = serve({"bob", "carol"}, {"alice"}, 4, 2, encKey);
     group.users = {"carol"};
     group.managers = {"alice", "bob"};
     GroupDataSchemaMapper verifier(PrivateKey::generateRandom(), core::Connection());
+    EXPECT_NO_THROW(verifier.assertRosterIsAttested(group, key(encKey)));
+    group.managers.push_back("mallory");
     EXPECT_THROW(verifier.assertRosterIsAttested(group, key(encKey)), GroupMembershipMismatchException);
 }
 
@@ -399,6 +410,21 @@ TEST_F(GroupRosterTag, AnHonestMetadataEntryVerifies) {
     EXPECT_NO_THROW(verifier.assertPrivateMetaIsAttested(group, key(encKey)));
 }
 
+// A Group created with no metadata: the public plane's field is then an empty string, which its DIO checksums.
+TEST_F(GroupRosterTag, EmptyMetadataVerifies) {
+    publicMetaContent = "";
+    privateMetaContent = "";
+    auto group = serve({"bob", "carol"}, {"alice"}, 4, 2, encKey);
+    GroupDataSchemaMapper verifier(PrivateKey::generateRandom(), core::Connection());
+    EXPECT_NO_THROW(verifier.assertPublicMetaIsAttested(group, key(encKey)));
+    EXPECT_NO_THROW(verifier.assertPrivateMetaIsAttested(group, key(encKey)));
+    const auto opened = GroupDataEncryptorV5().extractPublicMeta(
+        dynamic::EncryptedGroupPublicMetaV5::fromJSON(group.publicMeta.data)
+    );
+    EXPECT_EQ(opened.error, nullptr);
+    EXPECT_EQ(opened.publicMeta.size(), 0);
+}
+
 TEST_F(GroupRosterTag, AMetadataEntryAtAnOlderEpochVerifies) {
     // The normal state after a removal: the entry stays at the epoch it was written under, and the reader
     // descends the Epoch Ladder to its key rather than having every removal rewrite it.
@@ -505,7 +531,7 @@ TEST_F(GroupRosterTag, SECURITY_AMetadataEntryWrittenOffTheRosterIsRefused) {
     EXPECT_THROW(verifier.assertPublicMetaIsAttested(group, key(encKey)), GroupMembershipMismatchException);
     EXPECT_THROW(verifier.assertPrivateMetaIsAttested(group, key(encKey)), GroupMembershipMismatchException);
     PriorRole prior{
-        .rules = keytree::TreeCommits::rules(Poco::Dynamic::Var(), "alice"),
+        .rules = keytree::TreeCommits::parseRules(policyOf({})),
         .users = {"bob", "carol"},
         .managers = {"alice", "dave"},
         .publicMeta = group.publicMeta,
@@ -517,15 +543,16 @@ TEST_F(GroupRosterTag, SECURITY_AMetadataEntryWrittenOffTheRosterIsRefused) {
     plainUser.users.push_back("dave");
     plainUser.managers = {"alice"};
     EXPECT_THROW(verifier.assertPublicMetaIsAttested(group, key(encKey), plainUser), GroupMembershipMismatchException)
-        << "dave held no update then";
+        << "dave held no editPublicMeta then";
     PriorRole otherEntry = prior;
     otherEntry.publicMeta.version += 1;
     EXPECT_THROW(verifier.assertPublicMetaIsAttested(group, key(encKey), otherEntry), GroupMembershipMismatchException)
         << "not the entry read before";
 }
 
-TEST_F(GroupRosterTag, SECURITY_AMetadataPlaneWrittenWithoutTheUpdateRoleIsRefused) {
-    // The role half: bob is on the roster but the group's signed policy gives `update` to managers only.
+TEST_F(GroupRosterTag, SECURITY_AMetadataPlaneWrittenWithoutItsRuleIsRefused) {
+    // The role half: bob is on the roster but the group's rules, as the bridge serves them, give both planes to
+    // managers only.
     auto group = serve({"bob", "carol"}, {"alice"}, 4, 2, encKey, 7, std::nullopt, 7);
     group.creator = "alice";
     group.publicMeta.author = "bob";
@@ -533,13 +560,18 @@ TEST_F(GroupRosterTag, SECURITY_AMetadataPlaneWrittenWithoutTheUpdateRoleIsRefus
     GroupDataSchemaMapper verifier(PrivateKey::generateRandom(), core::Connection());
     EXPECT_THROW(verifier.assertPublicMetaIsAttested(group, key(encKey)), GroupMembershipMismatchException);
     EXPECT_THROW(verifier.assertPrivateMetaIsAttested(group, key(encKey)), GroupMembershipMismatchException);
-    Poco::JSON::Object::Ptr everyMember = new Poco::JSON::Object();
-    everyMember->set("update", "user");
-    group.policy = everyMember;
+    // Each plane under its own rule.
+    group.policy = policyOf({{"editPublicMeta", "members"}});
     EXPECT_NO_THROW(verifier.assertPublicMetaIsAttested(group, key(encKey)));
+    EXPECT_THROW(verifier.assertPrivateMetaIsAttested(group, key(encKey)), GroupMembershipMismatchException);
+    group.policy = policyOf({{"editPrivateMeta", "members"}});
+    EXPECT_THROW(verifier.assertPublicMetaIsAttested(group, key(encKey)), GroupMembershipMismatchException);
     EXPECT_NO_THROW(verifier.assertPrivateMetaIsAttested(group, key(encKey)));
-    // The key's wrapper needs no role: a rotator with `rotateKeys` alone authors the epoch's key entry.
+    // A served rules object that does not parse is refused, not read as the defaults.
     group.policy = Poco::Dynamic::Var();
+    EXPECT_THROW(verifier.assertPrivateMetaIsAttested(group, key(encKey)), GroupMembershipMismatchException);
+    // The key's wrapper needs no role: any member may rotate, and so author the epoch's key entry.
+    group.policy = policyOf({});
     group.publicMeta.author = "alice";
     EXPECT_NO_THROW(verifier.assertPublicMetaIsAttested(group, key(encKey, "bob")));
 }
@@ -626,6 +658,246 @@ TEST_F(GroupRosterTag, TheInternalMetaViewReadsTheRosterPlane) {
     EXPECT_EQ(mapper.decryptInternalMeta(publicMeta, key(encKey)).secret, "");
 }
 
+// -- one signature per plane: the DIO --
+//
+// No field of a plane carries a signature of its own. Each is authentic only through the DIO's checksum over it,
+// and the DIO only if signed by the very key the envelope names as its author. Each case is one of those links cut.
+
+class GroupPlaneSignatures : public GroupRosterTag {
+protected:
+    PrivateKey other = PrivateKey::generateRandom();
+    GroupDataEncryptorV5 encryptor;
+    server::GroupInfo group = serve({"bob", "carol"}, {"alice"}, 4, 2, encKey);
+
+    // The plane as `signer` writes it, its DIO naming `signer` as the creator (`DIOEncryptorV1` signs no other; see
+    // `resignedDio`). Deterministic but for the encrypted fields' IVs, so another signer's envelope over the same
+    // input carries the same checksums.
+    Poco::Dynamic::Var publicPlane(const PrivateKey& signer) {
+        auto dio = dioFor(group, "alice", "rnd2");
+        dio.creatorPubKey = signer.getPublicKey().toBase58DER();
+        return encryptor
+            .encryptPublicMeta(
+                GroupPublicMetaToEncryptV5{
+                    .publicMeta = core::Buffer::from(std::string("pub")), .dio = dio, .meta = metaBlock()
+                },
+                signer
+            )
+            .toJSON();
+    }
+    Poco::Dynamic::Var privatePlane(const PrivateKey& signer) {
+        auto dio = dioFor(group, "alice", "rnd3");
+        dio.creatorPubKey = signer.getPublicKey().toBase58DER();
+        return encryptor
+            .encryptPrivateMeta(
+                GroupPrivateMetaToEncryptV5{
+                    .privateMeta = core::Buffer::from(std::string("priv")), .dio = dio, .meta = metaBlock()
+                },
+                signer, encKey
+            )
+            .toJSON();
+    }
+    Poco::Dynamic::Var rosterPlane(const PrivateKey& signer) {
+        auto dio = dioFor(group, "alice", "rnd");
+        dio.creatorPubKey = signer.getPublicKey().toBase58DER();
+        return encryptor
+            .encryptRoster(
+                GroupRosterToEncryptV5{
+                    .internalMeta = core::ModuleInternalMetaV5{.secret = "s", .resourceId = "res1", .randomId = "rnd"},
+                    .dio = dio,
+                    .membership = dynamic::MembershipBlock{
+                        .rosterTag = "tag", .groupPubKey = PUB0, .keyId = "key1", .keyVersion = 2, .rosterVersion = 4
+                    }
+                },
+                signer, encKey
+            )
+            .toJSON();
+    }
+    static dynamic::MetaBlock metaBlock() {
+        return dynamic::MetaBlock{.metaTag = "tag", .keyId = "metaKey1", .keyVersion = 2, .metaVersion = 1};
+    }
+
+    // `envelope` with `fields` taken from `donor`, everything else left as it was.
+    static Poco::Dynamic::Var with(
+        const Poco::Dynamic::Var& envelope,
+        const Poco::Dynamic::Var& donor,
+        const std::vector<std::string>& fields
+    ) {
+        auto result = privmx::utils::Utils::parseJsonObject(privmx::utils::Utils::stringifyVar(envelope));
+        auto from = privmx::utils::Utils::parseJsonObject(privmx::utils::Utils::stringifyVar(donor));
+        for (const auto& field : fields) {
+            result->set(field, from->get(field));
+        }
+        return result;
+    }
+    static Poco::Dynamic::Var withValue(
+        const Poco::Dynamic::Var& envelope,
+        const std::string& field,
+        const std::string& value
+    ) {
+        auto result = privmx::utils::Utils::parseJsonObject(privmx::utils::Utils::stringifyVar(envelope));
+        result->set(field, value);
+        return result;
+    }
+    static std::string encoded(const std::string& plain) { return privmx::utils::Base64::from(plain); }
+
+    // `envelope`'s DIO, unchanged, but its signature made by `signer`: `DIOEncryptorV1` itself refuses to sign a
+    // DIO naming somebody else's key, so a forger's is assembled by hand (`1 | length | signature | DIO`).
+    static Poco::Dynamic::Var resignedDio(const Poco::Dynamic::Var& envelope, const PrivateKey& signer) {
+        auto result = privmx::utils::Utils::parseJsonObject(privmx::utils::Utils::stringifyVar(envelope));
+        const std::string packed = privmx::utils::Base64::toString(result->getValue<std::string>("dio"));
+        const std::string dio = packed.substr(2 + static_cast<uint8_t>(packed[1]));
+        const std::string signature = signer.signToCompactSignatureWithHash(dio);
+        result->set(
+            "dio",
+            encoded(std::string(1, '\x01') + std::string(1, static_cast<char>(signature.size())) + signature + dio)
+        );
+        return result;
+    }
+
+    DecryptedGroupPublicMetaV5 openPublic(const Poco::Dynamic::Var& envelope) {
+        return encryptor.extractPublicMeta(dynamic::EncryptedGroupPublicMetaV5::fromJSON(envelope));
+    }
+    DecryptedGroupPrivateMetaV5 openPrivate(const Poco::Dynamic::Var& envelope) {
+        return encryptor.decryptPrivateMeta(dynamic::EncryptedGroupPrivateMetaV5::fromJSON(envelope), encKey);
+    }
+    DecryptedGroupRosterV5 openRoster(const Poco::Dynamic::Var& envelope) {
+        return encryptor.decryptRoster(dynamic::EncryptedGroupRosterV5::fromJSON(envelope), encKey);
+    }
+};
+
+TEST_F(GroupPlaneSignatures, HonestPlanesOpenAndCarryNoFieldSignature) {
+    const auto publicMeta = openPublic(publicPlane(author));
+    ASSERT_FALSE(publicMeta.error != nullptr);
+    EXPECT_EQ(publicMeta.publicMeta.stdString(), "pub");
+    ASSERT_TRUE(publicMeta.meta.has_value());
+    EXPECT_EQ(publicMeta.meta->metaTag, "tag");
+    const auto privateMeta = openPrivate(privatePlane(author));
+    ASSERT_FALSE(privateMeta.error != nullptr);
+    EXPECT_EQ(privateMeta.privateMeta.stdString(), "priv");
+    const auto roster = openRoster(rosterPlane(author));
+    ASSERT_FALSE(roster.error != nullptr);
+    EXPECT_EQ(roster.internalMeta.secret, "s");
+    EXPECT_EQ(roster.membership.rosterVersion, 4);
+    // The unencrypted fields are the bare encoding of their content: no signature prefix in front of it.
+    auto envelope = privmx::utils::Utils::parseJsonObject(privmx::utils::Utils::stringifyVar(publicPlane(author)));
+    EXPECT_EQ(envelope->getValue<std::string>("publicMeta"), encoded("pub"));
+}
+
+TEST_F(GroupPlaneSignatures, SECURITY_APublicMetaFieldSwappedUnderTheSameDioIsRejected) {
+    const auto honest = publicPlane(author);
+    for (const std::string field : {"publicMeta", "meta"}) {
+        const auto opened = openPublic(withValue(honest, field, encoded(field == "meta" ? "{}" : "forged")));
+        EXPECT_TRUE(opened.error != nullptr) << field;
+        EXPECT_FALSE(opened.meta.has_value()) << field;
+    }
+    // And through the attestation, which reads only the meta block the DIO covered.
+    group.publicMeta.data = withValue(
+        honest, "meta",
+        encoded(privmx::utils::Utils::stringifyVar(
+            dynamic::MetaBlock{.metaTag = "forged", .keyId = "metaKey1", .keyVersion = 2, .metaVersion = 1}.toJSON()
+        ))
+    );
+    GroupDataSchemaMapper verifier(PrivateKey::generateRandom(), core::Connection());
+    EXPECT_THROW(verifier.assertPublicMetaIsAttested(group, key(encKey)), GroupMembershipMismatchException);
+}
+
+TEST_F(GroupPlaneSignatures, SECURITY_APrivateMetaFieldSwappedUnderTheSameDioIsRejected) {
+    const auto honest = privatePlane(author);
+    // Another ciphertext of the same plaintext under the same key: decrypts fine, but is not what the DIO covers.
+    const auto reencrypted = privatePlane(author);
+    EXPECT_TRUE(openPrivate(with(honest, reencrypted, {"privateMeta"})).error != nullptr);
+    const auto forgedMeta = openPrivate(withValue(honest, "meta", encoded("{}")));
+    EXPECT_TRUE(forgedMeta.error != nullptr);
+    EXPECT_FALSE(forgedMeta.meta.has_value());
+}
+
+TEST_F(GroupPlaneSignatures, SECURITY_ARosterFieldSwappedUnderTheSameDioIsRejected) {
+    const auto honest = rosterPlane(author);
+    const auto reencrypted = rosterPlane(author);
+    GroupDataSchemaMapper verifier(PrivateKey::generateRandom(), core::Connection());
+    const auto refused = [&](const Poco::Dynamic::Var& envelope) {
+        server::GroupInfo served = group;
+        served.data.back().data = envelope;
+        EXPECT_THROW(verifier.assertDataIntegrity(served), GroupDataIntegrityException);
+        EXPECT_TRUE(openRoster(envelope).error != nullptr);
+    };
+    refused(with(honest, reencrypted, {"internalMeta"}));
+    // The internal-meta view yields the `secret` only out of the very ciphertext the DIO covers.
+    EXPECT_EQ(verifier.decryptInternalMeta(with(honest, reencrypted, {"internalMeta"}), key(encKey)).secret, "");
+    refused(withValue(honest, "membership", encoded("{}")));
+    // The honest envelope does open, so each refusal above is the swap's doing.
+    server::GroupInfo served = group;
+    served.data.back().data = honest;
+    EXPECT_NO_THROW(verifier.assertDataIntegrity(served));
+    EXPECT_EQ(verifier.decryptInternalMeta(honest, key(encKey)).secret, "s");
+}
+
+TEST_F(GroupPlaneSignatures, SECURITY_ASwappedDioIsRejected) {
+    // A DIO the author really signed, but over another entry of the same plane: its checksums do not match.
+    const auto publicMeta = publicPlane(author);
+    const auto otherPublicMeta = withValue(publicMeta, "publicMeta", encoded("other"));
+    auto otherDio = encryptor.encryptPublicMeta(
+        GroupPublicMetaToEncryptV5{
+            .publicMeta = core::Buffer::from(std::string("other")), .dio = dioFor(group, "alice", "x"), .meta = metaBlock()
+        },
+        author
+    );
+    EXPECT_FALSE(openPublic(with(otherPublicMeta, otherDio.toJSON(), {"dio"})).error != nullptr) << "control";
+    EXPECT_TRUE(openPublic(with(publicMeta, otherDio.toJSON(), {"dio"})).error != nullptr);
+    EXPECT_TRUE(openPrivate(with(privatePlane(author), privatePlane(author), {"dio"})).error != nullptr);
+    const auto roster = rosterPlane(author);
+    EXPECT_TRUE(openRoster(with(roster, rosterPlane(author), {"dio"})).error != nullptr);
+    EXPECT_EQ(
+        GroupDataSchemaMapper(author, core::Connection())
+            .decryptInternalMeta(with(roster, rosterPlane(author), {"dio"}), key(encKey))
+            .secret,
+        ""
+    );
+    // A DIO that does not decode as one.
+    EXPECT_TRUE(openPublic(withValue(publicMeta, "dio", encoded("not a dio"))).error != nullptr);
+}
+
+TEST_F(GroupPlaneSignatures, SECURITY_ADioSignedByAnotherKeyThanTheAuthorsIsRejected) {
+    // Signed by `other` while naming the author's key: the signature does not verify under the key it names.
+    EXPECT_FALSE(openPublic(resignedDio(publicPlane(author), author)).error != nullptr) << "control";
+    EXPECT_TRUE(openPublic(resignedDio(publicPlane(author), other)).error != nullptr);
+    EXPECT_TRUE(openPrivate(resignedDio(privatePlane(author), other)).error != nullptr);
+    EXPECT_TRUE(openRoster(resignedDio(rosterPlane(author), other)).error != nullptr);
+    // Signed by `other` and naming `other`, in the author's envelope: the DIO verifies, under the wrong identity.
+    // The checksums match (same content, same IVs taken along), so only the creator check refuses it.
+    const auto publicMeta = publicPlane(author);
+    const auto byOther = publicPlane(other);
+    EXPECT_FALSE(openPublic(byOther).error != nullptr) << "control: other's own envelope opens";
+    EXPECT_TRUE(openPublic(with(publicMeta, byOther, {"dio"})).error != nullptr);
+    const auto privateByOther = privatePlane(other);
+    EXPECT_TRUE(openPrivate(with(privatePlane(author), privateByOther, {"dio", "privateMeta"})).error != nullptr
+    );
+    const auto rosterByOther = rosterPlane(other);
+    const auto roster = with(rosterPlane(author), rosterByOther, {"dio", "internalMeta"});
+    EXPECT_TRUE(openRoster(roster).error != nullptr);
+    server::GroupInfo served = group;
+    served.data.back().data = roster;
+    GroupDataSchemaMapper verifier(PrivateKey::generateRandom(), core::Connection());
+    EXPECT_THROW(verifier.assertDataIntegrity(served), GroupDataIntegrityException);
+    EXPECT_EQ(verifier.decryptInternalMeta(roster, key(encKey)).secret, "");
+}
+
+TEST_F(GroupPlaneSignatures, SECURITY_AnEncryptedFieldUnderAnotherKeyIsRejected) {
+    // The encrypted fields are authenticated (HMAC-SHA256) under the epoch's key, not merely encrypted.
+    const auto opened = encryptor.decryptPrivateMeta(
+        dynamic::EncryptedGroupPrivateMetaV5::fromJSON(privatePlane(author)),
+        privmx::crypto::Crypto::randomBytes(32)
+    );
+    EXPECT_TRUE(opened.error != nullptr);
+    EXPECT_TRUE(opened.meta.has_value()) << "the DIO and the meta block verified; only the content key differs";
+    EXPECT_EQ(
+        GroupDataSchemaMapper(author, core::Connection())
+            .decryptInternalMeta(rosterPlane(author), key(privmx::crypto::Crypto::randomBytes(32)))
+            .secret,
+        ""
+    );
+}
+
 // A read opens the head and the two metadata keys, never the other epochs': each one costs a grant-key resolution
 // (a read and a ladder descent), which made a cold read of a group at epoch 100 take seconds.
 TEST(GroupReadKeys, ResolvesOnlyTheHeadAndMetadataEpochsWhateverTheGroupsAge) {
@@ -674,4 +946,60 @@ TEST(GroupListing, ASummaryCarriesNoRoster) {
     for (const char* growing : {"users", "managers", "treeCommit", "leafAssignment"}) {
         EXPECT_FALSE(served->has(growing)) << growing;
     }
+}
+
+TEST(SpaceEvents, OnePathOneEventType) {
+    // spaceCreated, spaceUpdated and spaceDeleted each arrive as an event type of their own, as the Group's do.
+    auto created = std::make_shared<SpaceCreatedEvent>();
+    auto updated = std::make_shared<SpaceUpdatedEvent>();
+    auto deleted = std::make_shared<SpaceDeletedEvent>();
+    updated->data.changeKind = "rolesChanged";
+    deleted->data = SpaceDeletedEventData{.spaceId = "s", .contextId = "c"};
+    const core::EventHolder createdHolder(created), updatedHolder(updated), deletedHolder(deleted);
+    EXPECT_TRUE(Events::isSpaceCreatedEvent(createdHolder));
+    EXPECT_FALSE(Events::isSpaceUpdatedEvent(createdHolder));
+    EXPECT_TRUE(Events::isSpaceUpdatedEvent(updatedHolder));
+    EXPECT_EQ(Events::extractSpaceUpdatedEvent(updatedHolder).data.changeKind, "rolesChanged");
+    EXPECT_TRUE(Events::isSpaceDeletedEvent(deletedHolder));
+    EXPECT_EQ(Events::extractSpaceDeletedEvent(deletedHolder).data.spaceId, "s");
+    EXPECT_THROW(Events::extractSpaceDeletedEvent(createdHolder), CannotExtractSpaceDeletedEventException);
+    const auto serialized = core::VarSerializer({}).serialize(*deleted).extract<Poco::JSON::Object::Ptr>();
+    EXPECT_EQ(serialized->getValue<std::string>("type"), "spaceDeleted");
+    EXPECT_FALSE(serialized->getObject("data")->has("changeKind")) << "a deletion carries the ids only";
+}
+
+TEST(SpaceRulesVar, ARuleLeftOutTakesItsDefaultAndEveryRuleSurvives) {
+    const auto json = privmx::utils::Utils::parseJsonObject(
+        R"({"addGroupRecipients": "members", "addUserRecipients": "nobody", "rotateKey": "managers"})"
+    );
+    const SpaceRules rules = core::VarDeserializer().deserialize<SpaceRules>(json, "rules");
+    EXPECT_EQ(rules.addGroupRecipients, "members");
+    EXPECT_EQ(rules.addUserRecipients, "nobody");
+    EXPECT_EQ(rules.rotateKey, "managers");
+    EXPECT_EQ(rules.removeRecipients, "managers");
+    const auto back = core::VarSerializer({}).serialize(rules).extract<Poco::JSON::Object::Ptr>();
+    EXPECT_EQ(back->size(), 8u);
+    EXPECT_EQ(back->getValue<std::string>("addGroupRecipients"), "members");
+    EXPECT_EQ(back->getValue<std::string>("addUserRecipients"), "nobody");
+    EXPECT_FALSE(back->has("addRecipients"));
+}
+
+TEST(SpaceRulesVar, AnUnknownRuleIsRefused) {
+    core::VarDeserializer deserializer;
+    const auto misspelt = privmx::utils::Utils::parseJsonObject(R"({"addRecipients": "members"})");
+    EXPECT_THROW(deserializer.deserialize<SpaceRules>(misspelt, "rules"), core::InvalidParamsException);
+    EXPECT_THROW(deserializer.deserialize<SpaceRulesUpdate>(misspelt, "rules"), core::InvalidParamsException);
+    EXPECT_THROW(
+        deserializer.deserialize<GroupRulesUpdate>(privmx::utils::Utils::parseJsonObject(R"({"manage": "x"})"), "rules"),
+        core::InvalidParamsException
+    );
+}
+
+TEST(SpaceRulesVar, AnUpdateKeepsOnlyTheRulesItNames) {
+    const auto json = privmx::utils::Utils::parseJsonObject(R"({"changeRules": "nobody", "rotateKey": "members"})");
+    const SpaceRulesUpdate update = core::VarDeserializer().deserialize<SpaceRulesUpdate>(json, "rules");
+    EXPECT_EQ(update.changeRules, std::optional<std::string>("nobody"));
+    EXPECT_EQ(update.rotateKey, std::optional<std::string>("members"));
+    EXPECT_FALSE(update.addGroupRecipients.has_value()) << "no default for a rule left out";
+    EXPECT_FALSE(update.editPrivateMeta.has_value());
 }

@@ -30,6 +30,9 @@ namespace store {
  *
  * Implementations are responsible for enforcing a maximum size limit and an eviction policy
  * (e.g. LRU) to prevent unbounded memory growth.
+ *
+ * Methods are called from many threads at once (every connection and worker thread shares the
+ * one instance), so implementations have to be thread-safe.
  */
 class CacheInterface {
 public:

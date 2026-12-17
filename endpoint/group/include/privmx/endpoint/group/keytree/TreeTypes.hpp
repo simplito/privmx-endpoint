@@ -149,16 +149,15 @@ struct TreeGroupState {
     // needs to blank everything the leaver could know.
     std::map<std::uint64_t, std::string> setters;
 
-    // The record of `nodeIndex`, or null when the state holds none.
-    const TreeNodeState* record(std::uint32_t nodeIndex) const {
+    const TreeNodeState* findRecord(std::uint32_t nodeIndex) const {
         const auto it = std::find_if(nodes.begin(), nodes.end(), [&](const TreeNodeState& node) {
             return node.nodeIndex == nodeIndex;
         });
         return it == nodes.end() ? nullptr : &*it;
     }
 
-    TreeNodeState* record(std::uint32_t nodeIndex) {
-        return const_cast<TreeNodeState*>(std::as_const(*this).record(nodeIndex));
+    TreeNodeState* findRecord(std::uint32_t nodeIndex) {
+        return const_cast<TreeNodeState*>(std::as_const(*this).findRecord(nodeIndex));
     }
 };
 
@@ -238,7 +237,8 @@ enum class CommitOp : std::uint8_t {
     Remove = 3,
     SelfUpdate = 4,
     Rotate = 5, // the bridge-side `generateNewGroupKey`
-    Policy = 6, // a policy change: only `policyHash` moves
+    // 6 and 7 were the signed `policy` and `roles` ops: never reused.
+    Reseat = 8, // a removal whose subjects (`removed`) keep their seats and stay on the roster
 };
 
 struct StatementNode {
@@ -250,9 +250,9 @@ struct StatementNode {
     std::string subtreeHash;
 };
 
-// What the tree, the roster and the grant key look like after one commit, signed by the committer. The bridge
-// stores the statements and serves them; it cannot forge one, so a state it serves is only as good as the
-// statement whose `treeHash` it matches. Hashes and the signature are raw bytes here, hex/base64 on the wire.
+// What the tree, the members and the grant key look like after one commit, signed by the committer (members only,
+// not their roles). The bridge stores the statements and serves them; it cannot forge one, so a state it serves is
+// only as good as the statement whose `treeHash` it matches. Hashes and the signature are raw bytes here, hex/base64 on the wire.
 struct CommitStatement {
     std::uint64_t seq = 0;
     // `digest` of the statement at `seq - 1`, empty at seq 1: chains every statement to the history it extends, so
@@ -268,9 +268,6 @@ struct CommitStatement {
     std::uint64_t rosterVersion = 0;
     std::string rosterHash;
     std::string treeHash;
-    // `TreeCommits::rules(policy, creator).hash` of the group's policy after the commit: the rules that govern commits
-    // and the creator the `owner` atom names, signed into every statement. Raw bytes.
-    std::string policyHash;
     std::string committer;
     // The committer's Context public key (base58 DER) at signing time; the signature verifies against it, and the
     // UserVerifier vouches for the pair.
@@ -278,20 +275,16 @@ struct CommitStatement {
     std::uint32_t committerSeat = 0;
     // The refreshed nodes, bottom-up, as the transition submitted them.
     std::vector<StatementNode> path;
-    std::vector<std::string> addedUsers;
-    std::vector<std::string> addedManagers;
+    // `added`: who an Add seated. `removed`: who a Remove removed or a Reseat reseated.
+    std::vector<std::string> added;
     std::vector<std::string> removed;
     std::string signature;
-    // Wire only, on `Create` and `Policy`: the group's whole policy after the commit. Not signed itself; it counts only
-    // once it hashes to `policyHash`, and only its four commit rules do.
-    std::optional<Poco::Dynamic::Var> policy;
 };
 
-// The part of a group's policy its statements sign: who may commit what, and who the owner is. Absent, "inherit"
-// and "default" resolve to the frozen v3 defaults, never to the context policy, which only the bridge holds.
+// The group's rules as the bridge serves them (`TreeCommits::parseRules`). Each is "managers", "members" or "nobody".
 struct GroupRules {
-    std::string creator, update, rotateKeys, updatePolicy, ownerCanBeRemovedFromManagers;
-    std::string hash; // policyHash, raw
+    std::string addMembers, removeMembers, replaceMemberKeys, changeRoles, changeRules, changeVisibility,
+        editPublicMeta, editPrivateMeta;
 };
 
 } // namespace keytree

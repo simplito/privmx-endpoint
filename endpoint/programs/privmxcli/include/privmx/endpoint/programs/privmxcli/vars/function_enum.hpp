@@ -210,7 +210,7 @@ enum func_enum {
     group_rotateGroupKey,
     group_updateGroupPublicMeta,
     group_updateGroupPrivateMeta,
-    group_updateGroupPolicy,
+    group_updateGroupRules,
     group_deleteGroup,
     group_getGroup,
     group_listGroups,
@@ -228,6 +228,29 @@ enum func_enum {
     group_finishFileDecryption,
     group_beginFileEncryptionAnonymously,
     group_seekInEncryptedFile,
+    //  lock
+    lock_lock,
+    lock_unlock,
+    lock_checkReservedLock,
+    //  search
+    search_createSearchIndex,
+    search_updateSearchIndex,
+    search_rotateSearchIndexKeys,
+    search_deleteSearchIndex,
+    search_getSearchIndex,
+    search_listSearchIndexes,
+    search_openSearchIndex,
+    search_closeSearchIndex,
+    search_beginTransaction,
+    search_commit,
+    search_rollback,
+    search_addDocument,
+    search_updateDocument,
+    search_deleteDocument,
+    search_getDocument,
+    search_listDocuments,
+    search_searchDocuments,
+    search_optimizeSearchIndex,
 };
 
 } // privmxcli

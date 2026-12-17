@@ -63,8 +63,9 @@ struct GroupChangedEventData {
     int64_t keyVersion;
 
     /**
-     * Which operation changed the Group: "created", "publicMetaUpdated", "privateMetaUpdated",
-     * "policyUpdated", "keyRotated", "memberAdded", "memberRemoved", "eraCut" or "archivePruned"
+     * Which operation changed the Group: "created", "publicMetaUpdated", "privateMetaUpdated", "policyUpdated" (the
+     * rules), "keyRotated", "memberAdded", "memberRemoved", "membersReseated", "rolesChanged", "visibilityChanged" or
+     * "eraCut" (history abandoned: the era floor raised)
      */
     std::string changeKind;
 };
@@ -88,7 +89,7 @@ struct GroupCustomEventData {
     std::string channelName;
 
     /**
-     * ID of the sender, as the bridge reported it. When `statusCode` is 0 the UserVerifier has accepted
+     * ID of the sender, as the bridge reported it. When `error` is empty the UserVerifier has accepted
      * `authorPubKey` as this user's key.
      */
     std::string userId;
@@ -96,20 +97,155 @@ struct GroupCustomEventData {
     /**
      * Public key of the sender (base58-DER encoded), whose signature over the payload has been verified.
      *
-     * This is the field that attests to the author. EMPTY when `statusCode` is non-zero.
+     * This is the field that attests to the author. EMPTY when `error` is set.
      */
     std::string authorPubKey;
 
     /**
-     * Decrypted payload. EMPTY when `statusCode` is non-zero.
+     * Decrypted payload. EMPTY when `error` is set.
      */
     core::Buffer payload;
 
     /**
-     * 0 when the payload was opened. Otherwise the error that stopped it — the Group's key for this
+     * Empty when the payload was opened. Otherwise the error that stopped it — the Group's key for this
      * notification could not be resolved, or the payload did not verify.
      */
-    int64_t statusCode;
+    std::optional<core::Error> error;
+};
+
+/**
+ * Holds what changed about a Space, for SpaceCreatedEvent and SpaceUpdatedEvent. The event is the Bridge's word
+ * alone: treat it as a hint to read the Space again, which verifies its signed history.
+ */
+struct SpaceChangedEventData {
+
+    /**
+     * Space ID
+     */
+    std::string spaceId;
+
+    /**
+     * Context ID
+     */
+    std::string contextId;
+
+    /**
+     * version of the Space key after the change
+     */
+    int64_t keyVersion;
+
+    /**
+     * version of the public metadata after the change
+     */
+    int64_t publicMetaVersion;
+
+    /**
+     * version of the private metadata after the change
+     */
+    int64_t privateMetaVersion;
+
+    /**
+     * "created", "recipientsAdded", "recipientsRemoved", "keyRotated", "keyStale", "metaUpdated", "rolesChanged"
+     * (GroupApi::setSpaceRoles) or "rulesUpdated" (GroupApi::updateSpaceRules)
+     */
+    std::string changeKind;
+};
+
+struct SpaceDeletedEventData {
+
+    /**
+     * Space ID
+     */
+    std::string spaceId;
+
+    /**
+     * Context ID
+     */
+    std::string contextId;
+};
+
+/**
+ * Holds data of event that arrives when a Space the user can read is created.
+ */
+struct SpaceCreatedEvent : public core::Event {
+
+    /**
+     * Event constructor
+     */
+    SpaceCreatedEvent() : core::Event("spaceCreated") {}
+
+    /**
+     * Get Event as JSON string
+     *
+     * @return JSON string
+     */
+    std::string toJSON() const override;
+
+    /**
+     * //doc-gen:ignore
+     */
+    std::shared_ptr<core::SerializedEvent> serialize() const override;
+
+    /**
+     * what changed about the Space
+     */
+    SpaceChangedEventData data;
+};
+
+/**
+ * Holds data of event that arrives when a Space the user can read is changed.
+ */
+struct SpaceUpdatedEvent : public core::Event {
+
+    /**
+     * Event constructor
+     */
+    SpaceUpdatedEvent() : core::Event("spaceUpdated") {}
+
+    /**
+     * Get Event as JSON string
+     *
+     * @return JSON string
+     */
+    std::string toJSON() const override;
+
+    /**
+     * //doc-gen:ignore
+     */
+    std::shared_ptr<core::SerializedEvent> serialize() const override;
+
+    /**
+     * what changed about the Space
+     */
+    SpaceChangedEventData data;
+};
+
+/**
+ * Holds data of event that arrives when a Space the user can read is deleted.
+ */
+struct SpaceDeletedEvent : public core::Event {
+
+    /**
+     * Event constructor
+     */
+    SpaceDeletedEvent() : core::Event("spaceDeleted") {}
+
+    /**
+     * Get Event as JSON string
+     *
+     * @return JSON string
+     */
+    std::string toJSON() const override;
+
+    /**
+     * //doc-gen:ignore
+     */
+    std::shared_ptr<core::SerializedEvent> serialize() const override;
+
+    /**
+     * which Space is gone
+     */
+    SpaceDeletedEventData data;
 };
 
 /**
@@ -268,6 +404,36 @@ public:
      * Gets Event held in the 'EventHolder' as a 'GroupCustomEvent'
      */
     static GroupCustomEvent extractGroupCustomEvent(const core::EventHolder& eventHolder);
+
+    /**
+     * Checks whether event held in the 'EventHolder' is a 'SpaceCreatedEvent'
+     */
+    static bool isSpaceCreatedEvent(const core::EventHolder& eventHolder);
+
+    /**
+     * Gets Event held in the 'EventHolder' as a 'SpaceCreatedEvent'
+     */
+    static SpaceCreatedEvent extractSpaceCreatedEvent(const core::EventHolder& eventHolder);
+
+    /**
+     * Checks whether event held in the 'EventHolder' is a 'SpaceUpdatedEvent'
+     */
+    static bool isSpaceUpdatedEvent(const core::EventHolder& eventHolder);
+
+    /**
+     * Gets Event held in the 'EventHolder' as a 'SpaceUpdatedEvent'
+     */
+    static SpaceUpdatedEvent extractSpaceUpdatedEvent(const core::EventHolder& eventHolder);
+
+    /**
+     * Checks whether event held in the 'EventHolder' is a 'SpaceDeletedEvent'
+     */
+    static bool isSpaceDeletedEvent(const core::EventHolder& eventHolder);
+
+    /**
+     * Gets Event held in the 'EventHolder' as a 'SpaceDeletedEvent'
+     */
+    static SpaceDeletedEvent extractSpaceDeletedEvent(const core::EventHolder& eventHolder);
 };
 
 } // namespace group

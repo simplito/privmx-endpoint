@@ -20,6 +20,19 @@ limitations under the License.
 using namespace privmx::endpoint;
 using namespace privmx::endpoint::store;
 
+namespace {
+
+// Bridge reports file edits as an updates list; an unedited file has none.
+const std::string& lastModifierOf(const server::File& file) {
+    return file.updates.empty() ? file.creator : file.updates.back().author;
+}
+
+int64_t lastModificationDateOf(const server::File& file) {
+    return file.updates.empty() ? file.created : file.updates.back().createDate;
+}
+
+} // namespace
+
 FileMetaDataSchemaMapper::FileMetaDataSchemaMapper(
     const core::PrivateKey& userPrivKey,
     const core::Connection& connection
@@ -64,7 +77,8 @@ std::tuple<File, core::DataIntegrityObject> FileMetaDataSchemaMapper::decrypt(
         [&]() -> std::tuple<File, core::DataIntegrityObject> {
             return {
                 toLibFile(
-                    file, {}, {}, 0, {}, UnknowFileFormatException().getCode(), FileDataSchema::Version::UNKNOWN, false
+                    file, {}, {}, 0, {}, core::toPublicError(UnknowFileFormatException()),
+                    FileDataSchema::Version::UNKNOWN, false
                 ),
                 {}
             };
@@ -97,12 +111,10 @@ FileDataSchema::Version FileMetaDataSchemaMapper::getDataStructureVersion(const 
     });
 }
 
-std::pair<uint32_t, std::optional<core::DataIntegrityObject>> FileMetaDataSchemaMapper::validateDataIntegrity(
-    const server::File& file,
-    const std::string& storeResourceId
-) {
+std::pair<std::optional<core::Error>, std::optional<core::DataIntegrityObject>> FileMetaDataSchemaMapper::
+    validateDataIntegrity(const server::File& file, const std::string& storeResourceId) {
     std::optional<core::DataIntegrityObject> verifiedDio;
-    const uint32_t statusCode = core::DataSchemaMapperUtils::toStatusCode([&] {
+    const auto error = core::DataSchemaMapperUtils::toError([&] {
         switch (getDataStructureVersion(file)) {
         case FileDataSchema::Version::VERSION_4:
             return;
@@ -110,8 +122,8 @@ std::pair<uint32_t, std::optional<core::DataIntegrityObject>> FileMetaDataSchema
             auto fileMeta = server::EncryptedFileMetaV5::fromJSON(file.meta);
             auto dio = _strategyV5->getDIOAndAssertIntegrity(fileMeta);
             core::DataSchemaMapperUtils::assertEntryDIOIntegrity(
-                dio, file.contextId, file.resourceId, file.storeId, storeResourceId, file.lastModifier,
-                file.lastModificationDate, [] { throw FileDataIntegrityException(); }
+                dio, file.contextId, file.resourceId, file.storeId, storeResourceId, lastModifierOf(file),
+                lastModificationDateOf(file), [] { throw FileDataIntegrityException(); }
             );
             verifiedDio = dio;
             return;
@@ -120,7 +132,7 @@ std::pair<uint32_t, std::optional<core::DataIntegrityObject>> FileMetaDataSchema
             throw UnknowFileFormatException();
         }
     });
-    return {statusCode, verifiedDio};
+    return {error, verifiedDio};
 }
 
 DecryptedFileMetaV5 FileMetaDataSchemaMapper::decryptFileMetaV5(
@@ -168,14 +180,12 @@ std::vector<File> FileMetaDataSchemaMapper::validateDecryptAndConvertFiles(
         files, storeKeys, keyProvider, _connection,
         [&](const server::File& f) { return validateDataIntegrity(f, storeKeys.moduleResourceId); },
         [&](const server::File& f) {
-            return core::DataSchemaMapperUtils::toStatusCode([&] {
-                _fileKeyIdFormatValidator.assertKeyIdFormat(f.keyId);
-            });
+            return core::DataSchemaMapperUtils::toError([&] { _fileKeyIdFormatValidator.assertKeyIdFormat(f.keyId); });
         },
         [&](const server::File& f, const core::DecryptedEncKey& key,
             const std::optional<core::DataIntegrityObject>& verifiedDio) { return decrypt(f, key, verifiedDio); },
-        [](const server::File& f, uint32_t code) {
-            return toLibFile(f, {}, {}, 0, {}, code, FileDataSchema::Version::UNKNOWN, false);
+        [](const server::File& f, const std::optional<core::Error>& error) {
+            return toLibFile(f, {}, {}, 0, {}, error, FileDataSchema::Version::UNKNOWN, false);
         },
         groupPrivKeyResolver
     );
@@ -210,8 +220,8 @@ File FileMetaDataSchemaMapper::toLibFile(
     const core::Buffer& publicMeta,
     const core::Buffer& privateMeta,
     int64_t size,
-    const std::string& authorPubKey,
-    int64_t statusCode,
+    const std::string& lastModifierPubKey,
+    const std::optional<core::Error>& error,
     int64_t schemaVersion,
     bool randomWrite
 ) {
@@ -222,12 +232,14 @@ File FileMetaDataSchemaMapper::toLibFile(
                 .fileId = file.id,
                 .createDate = file.created,
                 .author = file.creator,
+                .lastModificationDate = lastModificationDateOf(file),
+                .lastModifier = lastModifierOf(file),
             },
         .publicMeta = publicMeta,
         .privateMeta = privateMeta,
         .size = size,
-        .authorPubKey = authorPubKey,
-        .statusCode = statusCode,
+        .lastModifierPubKey = lastModifierPubKey,
+        .error = error,
         .schemaVersion = schemaVersion,
         .randomWrite = randomWrite
     };

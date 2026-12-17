@@ -22,8 +22,6 @@ namespace endpoint {
 namespace kvdb {
 namespace server {
 
-// KVDB
-
 #define KVDB_DATA_ENTRY_EXTRA_FIELDS(F)
 JSON_STRUCT_EXT(KvdbDataEntry, core::server::ContainerDataEntry, KVDB_DATA_ENTRY_EXTRA_FIELDS);
 
@@ -77,8 +75,6 @@ JSON_STRUCT_EXT(KvdbListModel, core::server::ListModel, KVDB_LIST_MODEL_FIELDS);
     F(kvdbs, std::vector<KvdbInfo>)                                                                                    \
     F(count, int64_t)
 JSON_STRUCT(KvdbListResult, KVDB_LIST_RESULT_FIELDS);
-
-// KVDB ENTRY
 
 #define KVDB_ENTRY_INFO_FIELDS(F)                                                                                      \
     F(kvdbEntryKey, std::string)                                                                                       \

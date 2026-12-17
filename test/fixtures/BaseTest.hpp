@@ -2,6 +2,7 @@
 #define _PRIVMXLIB_TEST_BASETEST_HPP_
 
 #include "./Main.hpp"
+#include "./OwnDataset.hpp"
 
 #include <chrono>
 #include <exception>
@@ -17,6 +18,13 @@
 #include <privmx/endpoint/core/BackendRequester.hpp>
 #include <privmx/utils/PrivmxException.hpp>
 
+
+// Narrows the public `error` back to the code the assertions compare against; 0 means no error.
+// Global scope on purpose: the API structs live in privmx::endpoint::*, so ADL would not find it here.
+template<typename T>
+inline int64_t errCode(const T& value) {
+    return value.error.has_value() ? (int64_t)value.error->code : 0;
+}
 
 namespace privmx {
 namespace test {

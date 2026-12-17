@@ -15,7 +15,7 @@ limitations under the License.
  * The bridge computes the same bytes and must get the same hashes, so the expected values below were computed by an
  * independent reference (Python, hashlib, straight from the spec) rather than by this code. The inputs sit next to
  * every expectation; change one and the vector has to be recomputed from the spec, not from the implementation.
- * The signed-bytes and policy-hash vectors are read from `test/fixtures/keytree/keytree-vectors.json`, which
+ * The signed-bytes and roster-hash vectors are read from `test/fixtures/keytree/keytree-vectors.json`, which
  * `test/fixtures/keytree/reference.py` writes; the bridge reads a byte-identical copy of it.
  *
  *     H = sha256; u32/u64 big-endian; lp(s) = u32(len) || s
@@ -24,12 +24,10 @@ limitations under the License.
  *                || CH(left) || CH(right))                              for a keyed node
  *            = H("pmx-tree-inner\0" || u32(v) || CH(left) || CH(right))  otherwise
  *     TH     = H("pmx-tree\0" || u32(n) || CH(root))
- *     RH     = H("pmx-tree-roster\0" || u32(#u) || lp(u)... || u32(#m) || lp(m)...)   lists deduplicated, sorted
- *     SB     = H-tag || lp(groupId) || u32(treeVersion) || u64(seq) || lp(prevDigest) || ...
- *              ... || RH || TH || PH || lp(committer) || lp(committerPubKey) || u32(committerSeat) || ...
- *              see TreeCommits::signedBytes and reference.py
- *     PH     = H("pmx-group-policy\0" || lp(creator) || lp(update) || lp(rotateKeys) || lp(updatePolicy)
- *                || lp(ownerCanBeRemovedFromManagers))      each rule resolved against the frozen v3 defaults
+ *     RH     = H("pmx-tree-roster-v2\0" || u32(#m) || lp(m)...)   the members whatever their role, deduplicated, sorted
+ *     SB     = "pmx-tree-commit-v2\0" || lp(groupId) || u32(treeVersion) || u64(seq) || lp(prevDigest) || ...
+ *              ... || RH || TH || lp(committer) || lp(committerPubKey) || u32(committerSeat) || ...
+ *              ... || list(added) || list(removed)        see TreeCommits::signedBytes and reference.py
  *              (each path entry: u32(v) || u32(gen) || lp(pk) || subtreeHash)
  */
 
@@ -42,6 +40,7 @@ limitations under the License.
 #include <functional>
 #include <sstream>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include <Poco/JSON/Array.h>
@@ -102,14 +101,13 @@ CommitStatement removalStatement() {
     statement.keyVersion = 4;
     statement.groupPubKey = "GPK";
     statement.rosterVersion = 9;
-    statement.rosterHash = TreeCommits::rosterHash({"carol", "alice", "alice"}, {"bob"});
+    statement.rosterHash = TreeCommits::rosterHash({"carol", "alice", "alice"});
     statement.treeHash = TreeCommits::treeHash(tinyTree());
     statement.committer = "alice";
     statement.committerPubKey = "APK";
     statement.committerSeat = 0;
     statement.path = {StatementNode{3, 2, "pk3", std::string(32, '\x11')}};
     statement.removed = {"bob"};
-    statement.policyHash = TreeCommits::rules(Poco::Dynamic::Var(), "alice").hash;
     return statement;
 }
 
@@ -130,7 +128,10 @@ CommitStatement statementOf(const Poco::JSON::Object::Ptr& wire) {
     statement.seq = wire->getValue<std::uint64_t>("seq");
     statement.prevDigest = bytesOf(wire->getValue<std::string>("prevDigest"));
     const std::string op = wire->getValue<std::string>("op");
-    statement.op = op == "remove" ? CommitOp::Remove : op == "policy" ? CommitOp::Policy : CommitOp::Create;
+    statement.op = op == "remove" ? CommitOp::Remove :
+        op == "add"               ? CommitOp::Add :
+        op == "reseat"            ? CommitOp::Reseat :
+                                    CommitOp::Create;
     statement.groupId = wire->getValue<std::string>("groupId");
     statement.treeVersion = wire->getValue<std::uint32_t>("treeVersion");
     statement.date = wire->getValue<std::uint64_t>("date");
@@ -139,7 +140,6 @@ CommitStatement statementOf(const Poco::JSON::Object::Ptr& wire) {
     statement.rosterVersion = wire->getValue<std::uint64_t>("rosterVersion");
     statement.rosterHash = bytesOf(wire->getValue<std::string>("rosterHash"));
     statement.treeHash = bytesOf(wire->getValue<std::string>("treeHash"));
-    statement.policyHash = bytesOf(wire->getValue<std::string>("policyHash"));
     statement.committer = wire->getValue<std::string>("committer");
     statement.committerPubKey = wire->getValue<std::string>("committerPubKey");
     statement.committerSeat = wire->getValue<std::uint32_t>("committerSeat");
@@ -152,7 +152,7 @@ CommitStatement statementOf(const Poco::JSON::Object::Ptr& wire) {
         });
     }
     for (const auto& [name, list] : std::vector<std::pair<std::string, std::vector<std::string>*>>{
-             {"addedUsers", &statement.addedUsers}, {"addedManagers", &statement.addedManagers}, {"removed", &statement.removed}
+             {"added", &statement.added}, {"removed", &statement.removed}
          }) {
         const auto values = wire->getArray(name);
         for (std::size_t i = 0; i < values->size(); ++i) {
@@ -192,18 +192,30 @@ TEST(TreeCommitsHashes, AOneSeatTreeHashesItsLeafAsTheRoot) {
 }
 
 TEST(TreeCommitsHashes, ARosterHashesSortedAndDeduplicated) {
+    const auto all = vectors()->getArray("rosterHash");
+    ASSERT_EQ(all->size(), 5u);
+    for (std::size_t i = 0; i < all->size(); ++i) {
+        const auto vector = all->getObject(static_cast<unsigned>(i));
+        std::vector<std::string> members;
+        const auto list = vector->getArray("members");
+        for (std::size_t j = 0; j < list->size(); ++j) {
+            members.push_back(list->getElement<std::string>(static_cast<unsigned>(j)));
+        }
+        EXPECT_EQ(hex(TreeCommits::rosterHash(members)), vector->getValue<std::string>("expectedHex")) << i;
+    }
+    // Pasted from the Bridge's vectors: a change to the generator and its output together still shows.
     EXPECT_EQ(
-        hex(TreeCommits::rosterHash({"carol", "alice", "alice"}, {"bob"})),
-        "d42481d52a260799898e5b45a151ab0cfc6e8ebca9ecc8c87b3f87a7c6783a9d"
+        hex(TreeCommits::rosterHash({"carol", "alice", "bob"})),
+        "e3bbcd6dd6dc6c84c24d0b954068b3fde891cd2393f6aaf695a9a47b60962794"
     );
-    EXPECT_NE(TreeCommits::rosterHash({"alice"}, {"bob"}), TreeCommits::rosterHash({"bob"}, {"alice"}))
-        << "a promotion changes the roster";
+    EXPECT_EQ(TreeCommits::rosterHash({"bob", "alice"}), TreeCommits::rosterHash({"alice", "bob", "bob"}))
+        << "order and repeats do not matter: roles are not in it";
 }
 
 TEST(TreeCommitsHashes, SECURITY_AGroupIdFollowsFromItsContextAndResourceId) {
     // The bridge's CommitStatement.test.ts holds the same vector: a genesis statement passes only for this id.
-    EXPECT_EQ(TreeCommits::groupId("ctx", "res"), "c05bb98afb4dd712d19bfc4c42f84cf213274a8345b6c2d55d3cf941c2fea17f");
-    EXPECT_NE(TreeCommits::groupId("ctxr", "es"), TreeCommits::groupId("ctx", "res"));
+    EXPECT_EQ(TreeCommits::deriveGroupId("ctx", "res"), "c05bb98afb4dd712d19bfc4c42f84cf213274a8345b6c2d55d3cf941c2fea17f");
+    EXPECT_NE(TreeCommits::deriveGroupId("ctxr", "es"), TreeCommits::deriveGroupId("ctx", "res"));
 }
 
 TEST(TreeCommitsHashes, EveryRecordFieldIsInTheHash) {
@@ -250,160 +262,102 @@ TEST(TreeCommitsHashes, AFilledRecordWithoutItsStatementDoesNotHash) {
 
 TEST(TreeCommitsStatement, SignedBytesMatchTheReference) {
     const auto all = vectors()->getArray("signedBytes");
-    ASSERT_EQ(all->size(), 2u);
+    ASSERT_EQ(all->size(), 3u);
     for (std::size_t i = 0; i < all->size(); ++i) {
         const auto vector = all->getObject(static_cast<unsigned>(i));
         const CommitStatement statement = statementOf(vector->getObject("statement"));
         EXPECT_EQ(hex(TreeCommits::signedBytes(statement)), vector->getValue<std::string>("expectedHex")) << i;
     }
-    // The first vector is this file's removal statement; the bytes before `policyHash` are those of the old vector.
+    // The first vector is this file's removal statement.
     EXPECT_EQ(hex(TreeCommits::signedBytes(removalStatement())), all->getObject(0)->getValue<std::string>("expectedHex"));
+    EXPECT_EQ(TreeCommits::signedBytes(removalStatement()).substr(0, 19), std::string("pmx-tree-commit-v2\0", 19));
 }
 
-TEST(TreeCommitsPolicy, APolicyHashesToTheSharedVectors) {
-    const auto all = vectors()->getArray("policyHash");
-    ASSERT_EQ(all->size(), 6u);
-    for (std::size_t i = 0; i < all->size(); ++i) {
-        const auto vector = all->getObject(static_cast<unsigned>(i));
-        EXPECT_EQ(
-            hex(TreeCommits::rules(vector->get("policy"), vector->getValue<std::string>("creator")).hash),
-            vector->getValue<std::string>("expectedHex")
-        ) << i;
+TEST(TreeCommitsPolicy, SECURITY_RulesOutsideTheContractAreRefused) {
+    // Shared with the Bridge: a field missing, an unknown one, a value outside the set, the old grammar.
+    const auto invalid = vectors()->getArray("invalidRules");
+    ASSERT_EQ(invalid->size(), 10u);
+    for (std::size_t i = 0; i < invalid->size(); ++i) {
+        EXPECT_THROW(TreeCommits::parseRules(invalid->get(static_cast<unsigned>(i))), std::invalid_argument) << i;
+    }
+    EXPECT_THROW(TreeCommits::parseRules(Poco::Dynamic::Var()), std::invalid_argument) << "no rules at all";
+    EXPECT_THROW(TreeCommits::parseRules(Poco::Dynamic::Var(5)), std::invalid_argument);
+    for (const std::string& field : TreeCommits::ruleFields()) {
+        for (const std::string value : {"managers", "members", "nobody"}) {
+            EXPECT_NO_THROW(TreeCommits::parseRules(policyOf({{field, value}}))) << field << " " << value;
+        }
+        for (const std::string value : {"manager", "user", "owner", "all", "none", "managers,members", ""}) {
+            EXPECT_THROW(TreeCommits::parseRules(policyOf({{field, value}})), std::invalid_argument)
+                << field << " '" << value << "'";
+        }
+    }
+    for (const std::string field : {"manage", "history", "trimHistory", "update", "rotateKeys"}) {
+        EXPECT_THROW(TreeCommits::parseRules(policyOf({{field, "managers"}})), std::invalid_argument) << field;
     }
 }
 
-TEST(TreeCommitsPolicy, InheritDefaultAndAbsentResolveToTheV3Defaults) {
-    const GroupRules absent = TreeCommits::rules(Poco::Dynamic::Var(), "alice");
-    EXPECT_EQ(absent.update, "manager");
-    EXPECT_EQ(absent.rotateKeys, "manager");
-    EXPECT_EQ(absent.updatePolicy, "manager");
-    EXPECT_EQ(absent.ownerCanBeRemovedFromManagers, "yes");
-    EXPECT_EQ(absent.creator, "alice");
-    for (const std::string value : {"inherit", "default"}) {
-        const GroupRules resolved = TreeCommits::rules(
-            policyOf({{"update", value}, {"rotateKeys", value}, {"updatePolicy", value}, {"ownerCanBeRemovedFromManagers", value}}),
-            "alice"
-        );
-        EXPECT_EQ(resolved.hash, absent.hash) << value;
+TEST(TreeCommitsPolicy, EveryRuleIsRead) {
+    GroupRules base = TreeCommits::parseRules(policyOf({}));
+    for (const std::string& field : TreeCommits::ruleFields()) {
+        EXPECT_EQ(TreeCommits::ruleOf(base, field), "managers") << field;
+        GroupRules one = TreeCommits::parseRules(policyOf({{field, "nobody"}}));
+        EXPECT_EQ(TreeCommits::ruleOf(one, field), "nobody") << field;
     }
-    EXPECT_EQ(TreeCommits::rules(policyOf({}), "alice").hash, absent.hash) << "{} is no policy";
-    EXPECT_NE(TreeCommits::rules(policyOf({{"update", "manager"}}), "bob").hash, absent.hash) << "the creator is signed";
-    EXPECT_THROW(TreeCommits::rules(Poco::Dynamic::Var(5), "alice"), std::invalid_argument);
-    Poco::JSON::Object::Ptr numeric = new Poco::JSON::Object();
-    numeric->set("update", 5);
-    EXPECT_THROW(TreeCommits::rules(numeric, "alice"), std::invalid_argument);
 }
 
-TEST(TreeCommitsPolicy, FieldsTheStatementsDoNotSignDoNotChangeTheHash) {
-    const auto base = TreeCommits::rules(policyOf({{"update", "user"}}), "alice").hash;
-    Poco::JSON::Object::Ptr wider = policyOf({{"update", "user"}, {"get", "all"}, {"delete", "none"}}).extract<Poco::JSON::Object::Ptr>();
-    Poco::JSON::Object::Ptr item = new Poco::JSON::Object();
-    item->set("get", "all");
-    wider->set("item", item);
-    EXPECT_EQ(TreeCommits::rules(wider, "alice").hash, base);
-    EXPECT_NE(TreeCommits::rules(policyOf({{"update", "user,manager"}}), "alice").hash, base) << "verbatim";
-}
-
-TEST(TreeCommitsPolicy, RulesAreEvaluatedAsTheBridgeEvaluatesThem) {
-    // (rule, member, manager, owner) -> allowed, as PolicyService.userMeetsPolicy answers it.
-    struct Case {
-        std::string rule;
-        bool member, manager, owner, allowed;
-    };
-    for (const Case& c : std::vector<Case>{
-             {"manager", true, true, false, true},     {"manager", true, false, false, false},
-             {"user", true, false, false, true},       {"user", false, false, false, false},
-             {"owner", false, false, true, true},      {"owner", true, true, false, false},
-             {"manager,owner", true, false, true, true}, {"manager,owner", true, false, false, false},
-             {"owner&user", true, false, true, true},  {"owner&user", false, false, true, false},
-             {"none", true, true, true, false},        {"all", false, false, false, true},
-             {"itemOwner", true, true, true, false},   {"admin", true, true, true, false},
-             {"", true, true, true, false},            {"user,", true, false, false, true},
-             // Fail closed: an empty alternative or atom admits nobody.
-             {",manager", true, false, false, false},  {"manager,,user", false, false, false, false},
-             {"manager,", true, false, false, false},  {"&manager", true, true, false, false},
-             {"manager&", true, true, false, false},   {" manager", true, true, false, false},
+TEST(TreeCommitsPolicy, RulesAreEvaluatedOnTheRole) {
+    for (const auto& [rule, member, manager, allowed] : std::vector<std::tuple<std::string, bool, bool, bool>>{
+             {"managers", true, true, true},  {"managers", true, false, false}, {"members", true, false, true},
+             {"members", false, false, false}, {"nobody", true, true, false},   {"manager", true, true, false},
+             {"", true, true, false},
          }) {
-        EXPECT_EQ(TreeCommits::allows(c.rule, c.member, c.manager, c.owner), c.allowed)
-            << "'" << c.rule << "' " << c.member << c.manager << c.owner;
+        EXPECT_EQ(TreeCommits::allows(rule, member, manager), allowed) << "'" << rule << "' " << member << manager;
     }
 }
 
-TEST(TreeCommitsPolicy, SECURITY_ARuleOutsideTheGroupGrammarIsRefused) {
-    // The bridge's validator grammar; a rule outside it is never signed and, served, never evaluated.
-    for (const std::string field : {"update", "rotateKeys", "updatePolicy"}) {
-        for (const std::string rule : {",manager", "manager,,user", "manager,", "&manager", "manager&", " manager",
-                                       "admin", "itemOwner", "manager&manager", "user&manager,manager&user",
-                                       "all&manager", "none,user", ""}) {
-            EXPECT_THROW(TreeCommits::rules(policyOf({{field, rule}}), "alice"), std::invalid_argument)
-                << field << " '" << rule << "'";
-        }
-        for (const std::string rule : {"none", "all", "owner&user,manager", "manager,owner"}) {
-            EXPECT_NO_THROW(TreeCommits::rules(policyOf({{field, rule}}), "alice")) << field << " '" << rule << "'";
-        }
-    }
-    EXPECT_THROW(TreeCommits::rules(policyOf({{"ownerCanBeRemovedFromManagers", "maybe"}}), "alice"), std::invalid_argument);
-}
-
-TEST(TreeCommitsPolicy, TheOwnerLeavesTheManagersOnlyIfThePolicySaysSo) {
-    CommitStatement removal = removalStatement(); // alice removes bob
-    removal.removed = {"carol"};
-    const std::set<std::string> users{"alice"};
-    const std::set<std::string> managers{"carol", "bob"};
-    for (const auto& [rule, allowed] : std::vector<std::pair<std::string, bool>>{{"yes", true}, {"no", false}}) {
-        const GroupRules rules =
-            TreeCommits::rules(policyOf({{"update", "user"}, {"ownerCanBeRemovedFromManagers", rule}}), "carol");
-        EXPECT_EQ(TreeCommits::permits(rules, removal, users, managers), allowed) << rule;
-    }
-    removal.removed = {"bob"}; // not the owner
-    const GroupRules no = TreeCommits::rules(policyOf({{"update", "user"}, {"ownerCanBeRemovedFromManagers", "no"}}), "carol");
-    EXPECT_TRUE(TreeCommits::permits(no, removal, users, managers));
-}
-
-TEST(TreeCommitsPolicy, AnOpWithoutARowIsNotPermitted) {
+TEST(TreeCommitsPolicy, AnOpWithoutARowHasADeltasProblem) {
     CommitStatement statement = removalStatement();
-    statement.op = static_cast<CommitOp>(7);
-    const GroupRules open = TreeCommits::rules(policyOf({{"update", "all"}, {"rotateKeys", "all"}, {"updatePolicy", "all"}}), "alice");
-    EXPECT_FALSE(TreeCommits::permits(open, statement, {"alice"}, {"alice"}));
-    EXPECT_TRUE(TreeCommits::deltasProblem(statement, {"alice"}, {}).has_value());
+    statement.op = static_cast<CommitOp>(9);
+    EXPECT_TRUE(TreeCommits::deltasProblem(statement, {"alice"}).has_value());
+    statement.op = static_cast<CommitOp>(6); // the retired signed `policy` op
+    EXPECT_TRUE(TreeCommits::deltasProblem(statement, {"alice"}).has_value());
 }
 
 TEST(TreeCommitsPolicy, DeltasProblemNamesWhatTheRowRefuses) {
-    const std::set<std::string> users{"alice", "bob"};
-    const std::set<std::string> managers{"carol"};
+    const std::set<std::string> members{"alice", "bob", "carol"};
     CommitStatement add = removalStatement();
     add.op = CommitOp::Add;
     add.removed.clear();
-    add.addedUsers = {"dave"};
-    EXPECT_FALSE(TreeCommits::deltasProblem(add, users, managers).has_value());
-    add.addedManagers = {"bob"};
-    EXPECT_EQ(TreeCommits::deltasProblem(add, users, managers), std::optional<std::string>("user 'bob' is already a member"));
-    add.addedManagers = {"dave"};
-    EXPECT_TRUE(TreeCommits::deltasProblem(add, users, managers).has_value()) << "the added lists not disjoint";
-    add.addedManagers.clear();
-    add.addedUsers = {"dave", "dave"};
-    EXPECT_TRUE(TreeCommits::deltasProblem(add, users, managers).has_value()) << "a user listed twice";
-    add.addedUsers = {"dave"};
+    add.added = {"dave"};
+    EXPECT_FALSE(TreeCommits::deltasProblem(add, members).has_value());
+    add.added = {"bob"};
+    EXPECT_EQ(TreeCommits::deltasProblem(add, members), std::optional<std::string>("user 'bob' is already a member"));
+    add.added = {"dave", "dave"};
+    EXPECT_TRUE(TreeCommits::deltasProblem(add, members).has_value()) << "a user listed twice";
+    add.added = {"dave"};
     add.removed = {"bob"};
-    EXPECT_TRUE(TreeCommits::deltasProblem(add, users, managers).has_value()) << "an add that removes";
+    EXPECT_TRUE(TreeCommits::deltasProblem(add, members).has_value()) << "an add that removes";
+    add.removed.clear();
+    add.added.clear();
+    EXPECT_TRUE(TreeCommits::deltasProblem(add, members).has_value()) << "an add that adds nobody";
 
     CommitStatement removal = removalStatement(); // alice removes bob
-    EXPECT_FALSE(TreeCommits::deltasProblem(removal, users, managers).has_value());
+    EXPECT_FALSE(TreeCommits::deltasProblem(removal, members).has_value());
     removal.removed = {"mallory"};
-    EXPECT_TRUE(TreeCommits::deltasProblem(removal, users, managers).has_value()) << "a non-member";
+    EXPECT_TRUE(TreeCommits::deltasProblem(removal, members).has_value()) << "a non-member";
     removal.removed = {"alice"};
-    EXPECT_TRUE(TreeCommits::deltasProblem(removal, users, managers).has_value()) << "the committer itself";
+    EXPECT_TRUE(TreeCommits::deltasProblem(removal, members).has_value()) << "the committer itself";
     removal.removed.clear();
-    EXPECT_TRUE(TreeCommits::deltasProblem(removal, users, managers).has_value()) << "nobody";
+    EXPECT_TRUE(TreeCommits::deltasProblem(removal, members).has_value()) << "nobody";
 
-    for (const CommitOp op : {CommitOp::SelfUpdate, CommitOp::Policy, CommitOp::Rotate, CommitOp::Create}) {
+    for (const CommitOp op : {CommitOp::SelfUpdate, CommitOp::Rotate, CommitOp::Create}) {
         CommitStatement other = removalStatement();
         other.op = op;
-        EXPECT_TRUE(TreeCommits::deltasProblem(other, users, managers).has_value()) << "removed on op " << int(op);
+        EXPECT_TRUE(TreeCommits::deltasProblem(other, members).has_value()) << "removed on op " << int(op);
         other.removed.clear();
-        EXPECT_FALSE(TreeCommits::deltasProblem(other, users, managers).has_value());
-        other.addedUsers = {"dave"};
-        EXPECT_TRUE(TreeCommits::deltasProblem(other, users, managers).has_value()) << "added on op " << int(op);
+        EXPECT_FALSE(TreeCommits::deltasProblem(other, members).has_value());
+        other.added = {"dave"};
+        EXPECT_TRUE(TreeCommits::deltasProblem(other, members).has_value()) << "added on op " << int(op);
     }
 }
 
@@ -432,7 +386,6 @@ TEST(TreeCommitsStatement, ASignatureCoversEveryField) {
         [](CommitStatement& s) { s.rosterVersion += 1; },
         [](CommitStatement& s) { s.rosterHash[0] ^= 1; },
         [](CommitStatement& s) { s.treeHash[31] ^= 1; },
-        [](CommitStatement& s) { s.policyHash[0] ^= 1; },
         [](CommitStatement& s) { s.committer = "mallory"; },
         [](CommitStatement& s) { s.committerPubKey = "MPK"; },
         [](CommitStatement& s) { s.committerSeat = 1; },
@@ -440,8 +393,7 @@ TEST(TreeCommitsStatement, ASignatureCoversEveryField) {
         [](CommitStatement& s) { s.path[0].publicKey = "pk4"; },
         [](CommitStatement& s) { s.path[0].subtreeHash[0] ^= 1; },
         [](CommitStatement& s) { s.path.clear(); },
-        [](CommitStatement& s) { s.addedUsers = {"mallory"}; },
-        [](CommitStatement& s) { s.addedManagers = {"mallory"}; },
+        [](CommitStatement& s) { s.added = {"mallory"}; },
         [](CommitStatement& s) { s.removed.clear(); },
     };
     for (std::size_t i = 0; i < tampering.size(); ++i) {
@@ -457,24 +409,10 @@ TEST(TreeCommitsStatement, RoundTripsThroughTheWire) {
     const server::GroupTreeCommit wire = TreeCommits::toWire(statement);
     EXPECT_EQ(wire.op, "remove");
     EXPECT_EQ(wire.treeHash, "b4db5638b91886d6a97283612ab5a836890e362e279f43dc77f8e059dc17598d") << "lowercase hex";
-    EXPECT_FALSE(wire.toJSON()->has("policy")) << "only a creation and a policy statement carry the policy";
+    EXPECT_FALSE(wire.toJSON()->has("policy")) << "no statement carries the rules";
+    EXPECT_FALSE(wire.toJSON()->has("policyHash"));
     const CommitStatement back = TreeCommits::fromWire(server::GroupTreeCommit::fromJSON(wire.toJSON()));
     EXPECT_EQ(TreeCommits::digest(back), TreeCommits::digest(statement));
-
-    CommitStatement change = removalStatement();
-    change.op = CommitOp::Policy;
-    change.removed.clear();
-    change.path.clear();
-    change.policy = policyOf({{"update", "user"}, {"get", "all"}});
-    change.policyHash = TreeCommits::rules(change.policy.value(), "alice").hash;
-    TreeCommits::sign(change, PrivateKey::generateRandom());
-    const server::GroupTreeCommit changeWire = TreeCommits::toWire(change);
-    EXPECT_EQ(changeWire.op, "policy");
-    const CommitStatement changeBack = TreeCommits::fromWire(server::GroupTreeCommit::deserialize(changeWire.serialize()));
-    EXPECT_EQ(changeBack.op, CommitOp::Policy);
-    EXPECT_EQ(TreeCommits::digest(changeBack), TreeCommits::digest(change));
-    ASSERT_TRUE(changeBack.policy.has_value());
-    EXPECT_EQ(TreeCommits::rules(changeBack.policy.value(), "alice").hash, change.policyHash);
 }
 
 TEST(TreeCommitsStatement, RefusesWhatDoesNotDecode) {
@@ -491,9 +429,8 @@ TEST(TreeCommitsStatement, RefusesWhatDoesNotDecode) {
         }
     };
     EXPECT_TRUE(refused([](server::GroupTreeCommit& w) { w.op = "merge"; }));
-    EXPECT_TRUE(refused([](server::GroupTreeCommit& w) { w.op = "policyX"; }));
-    EXPECT_TRUE(refused([](server::GroupTreeCommit& w) { w.policyHash = ""; })) << "missing";
-    EXPECT_TRUE(refused([](server::GroupTreeCommit& w) { w.policyHash = w.policyHash.substr(2); })) << "short";
+    EXPECT_TRUE(refused([](server::GroupTreeCommit& w) { w.op = "policy"; })) << "a retired op";
+    EXPECT_TRUE(refused([](server::GroupTreeCommit& w) { w.op = "roles"; })) << "a retired op";
     EXPECT_TRUE(refused([](server::GroupTreeCommit& w) { w.seq = -1; }));
     EXPECT_TRUE(refused([](server::GroupTreeCommit& w) { w.seq = 0; }));
     EXPECT_TRUE(refused([](server::GroupTreeCommit& w) { w.keyVersion = 0; }));
@@ -517,17 +454,15 @@ TEST(TreeCommitsStatement, AStatementForAPlanDescribesThePostState) {
     TreeKeys keys(cache);
     const CommitPlan plan = keys.planCreate(members, "u1", PrivateKey::generateRandom());
     const CommitStatement statement = TreeCommits::statementFor(
-        plan, CommitOp::Create, "res", 5, 1, "GPK", 1, {"u2", "u0"}, {"u1"}, "u1", {"u2", "u0", "u2"}, {"u1"}, {},
-        std::string(32, '\x33')
+        plan, CommitOp::Create, "res", 5, 1, "GPK", 1, {"u2", "u0", "u1"}, "u1", {"u2", "u0", "u2"}, {}
     );
-    EXPECT_EQ(statement.policyHash, std::string(32, '\x33'));
     EXPECT_EQ(statement.seq, 1u);
     EXPECT_EQ(statement.committerSeat, 1u);
     ASSERT_EQ(statement.path.size(), 1u);
     EXPECT_EQ(statement.path[0].nodeIndex, 3u);
-    EXPECT_EQ(statement.addedUsers, (std::vector<std::string>{"u0", "u2"}))
+    EXPECT_EQ(statement.added, (std::vector<std::string>{"u0", "u2"}))
         << "deltas sorted and deduplicated, as the bridge expects them";
-    EXPECT_EQ(statement.rosterHash, TreeCommits::rosterHash({"u0", "u2"}, {"u1"}));
+    EXPECT_EQ(statement.rosterHash, TreeCommits::rosterHash({"u0", "u1", "u2"}));
     TreeGroupState post;
     post.numLeaves = 3;
     post.leafAssignment = {ids[0], ids[1], ids[2]};
@@ -546,4 +481,17 @@ TEST(TreeCommits, SECURITY_OpKeysOfDifferentOperationsNeverCollide) {
     EXPECT_NE(TreeCommits::opKey("ab"), TreeCommits::opKey("a", {"b"}));
     EXPECT_NE(TreeCommits::opKey("remove", {}), TreeCommits::opKey("remove", {""}));
     EXPECT_EQ(TreeCommits::opKey("remove", {"a", "b"}), TreeCommits::opKey("remove", {"a", "b"}));
+}
+
+TEST(TreeCommitsRoster, DeltasOfAReseat) {
+    const std::set<std::string> members{"alice", "bob", "carol"};
+    CommitStatement reseat = removalStatement(); // alice names bob
+    reseat.op = CommitOp::Reseat;
+    EXPECT_FALSE(TreeCommits::deltasProblem(reseat, members).has_value());
+    reseat.removed = {"alice"};
+    EXPECT_TRUE(TreeCommits::deltasProblem(reseat, members).has_value()) << "its own committer";
+    reseat.removed = {"dave"};
+    EXPECT_TRUE(TreeCommits::deltasProblem(reseat, members).has_value()) << "not a member";
+    reseat.removed.clear();
+    EXPECT_TRUE(TreeCommits::deltasProblem(reseat, members).has_value()) << "names nobody";
 }

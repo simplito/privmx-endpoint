@@ -35,6 +35,22 @@ search::IndexMode VarDeserializer::deserialize<search::IndexMode>(
 }
 
 template<>
+search::IndexDetail VarDeserializer::deserialize<search::IndexDetail>(
+    const Poco::Dynamic::Var& val,
+    const std::string& name
+) {
+    switch (val.convert<int64_t>()) {
+    case static_cast<int64_t>(search::IndexDetail::FULL):
+        return search::IndexDetail::FULL;
+    case static_cast<int64_t>(search::IndexDetail::NONE):
+        return search::IndexDetail::NONE;
+    }
+    throw InvalidParamsException(
+        name + " | " + ("Unknown search::IndexDetail value, received " + std::to_string(val.convert<int64_t>()))
+    );
+}
+
+template<>
 search::Document VarDeserializer::deserialize<search::Document>(
     const Poco::Dynamic::Var& val,
     const std::string& name

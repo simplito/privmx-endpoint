@@ -32,6 +32,10 @@ namespace store {
  *
  * Calling both is not supported: setChunksCache() takes precedence and
  * setChunksCacheEnabled() will have no effect once an instance is set.
+ *
+ * The cache is called from many threads at once. The built-in caches are thread-safe and call a
+ * backend set with setChunksCacheBackend() from one thread at a time. A CacheInterface passed to
+ * setChunksCache() is called concurrently and has to synchronize itself.
  * After the first connect(), the cache instance is frozen and further calls
  * to either method have no effect.
  */
@@ -53,6 +57,26 @@ public:
      * @param cache custom CacheInterface implementation (e.g. disk-backed or Redis cache)
      */
     static void setChunksCache(std::shared_ptr<CacheInterface> cache);
+
+    /**
+     * Sets the size limit of the built-in in-memory cache (default: CacheBackendInterface::DEFAULT_MAX_BYTES).
+     * Must be called before Connection::connect(). Set it on runtimes with a fixed memory budget, such as
+     * WebAssembly without memory growth, where the default can exceed the whole heap.
+     * To turn the cache off, use setChunksCacheEnabled(false); a limit of 0 still keeps the latest chunk.
+     *
+     * @param maxBytes maximum total size of cached chunk data before SLRU eviction kicks in
+     */
+    static void setChunksCacheMaxBytes(size_t maxBytes);
+
+    /**
+     * Creates a new, thread-safe in-memory SLRU cache, the same kind the runtime uses by default.
+     * Does not touch the global instance. For building a custom cache from it, for example a
+     * small in-memory tier in front of persistent storage passed to setChunksCache().
+     *
+     * @param maxBytes maximum total size of cached chunk data before SLRU eviction kicks in
+     * @return a cache that is safe to call from many threads at once
+     */
+    static std::shared_ptr<CacheInterface> createMemoryCache(size_t maxBytes);
 
     /**
      * Configures the built-in SLRU cache backed by the given persistent backend.

@@ -370,7 +370,6 @@ void Executer::exec_help() {
         ss << ConsoleStatusColor::ok << item << ConsoleStatusColor::normal << " - " << ConsoleStatusColor::info << functions_internal_help_short_description.at(functions_internal.at(item)) << endl;
     }
     ss << endl;
-    // All Endpoint Functions:
     ss << _endpoint.get_all_function_help_printable_string() << endl;
     ss << _bridge.get_all_function_help_printable_string() << endl;
 

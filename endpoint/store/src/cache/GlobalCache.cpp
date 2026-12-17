@@ -12,7 +12,7 @@ limitations under the License.
 #include <privmx/endpoint/store/cache/CacheBackendInMemory.hpp>
 #include <privmx/endpoint/store/cache/CacheNoOp.hpp>
 #include <privmx/endpoint/store/cache/GlobalCache.hpp>
-#include <privmx/endpoint/store/cache/SlruBackedCache.hpp>
+#include <privmx/endpoint/store/cache/LockedSlruCache.hpp>
 
 using namespace privmx::endpoint::store;
 
@@ -36,18 +36,24 @@ void GlobalCache::setChunksCacheBackend(std::shared_ptr<CacheBackendInterface> b
     _chunksCacheMaxBytes = maxBytes;
 }
 
+void GlobalCache::setChunksCacheMaxBytes(size_t maxBytes) {
+    _chunksCacheMaxBytes = maxBytes;
+}
+
+std::shared_ptr<CacheInterface> GlobalCache::createMemoryCache(size_t maxBytes) {
+    return std::make_shared<LockedSlruCache>(std::make_shared<CacheBackendInMemory>(), maxBytes);
+}
+
 std::shared_ptr<CacheInterface> GlobalCache::getChunksCacheInstance() {
     std::call_once(_chunksCacheInitFlag, []() {
         if (_chunksCacheImpl)
             return;
         if (_chunksCacheBackend) {
-            _chunksCacheImpl = std::make_shared<SlruBackedCache>(*_chunksCacheBackend, _chunksCacheMaxBytes);
+            _chunksCacheImpl = std::make_shared<LockedSlruCache>(_chunksCacheBackend, _chunksCacheMaxBytes);
             return;
         }
         if (_isChunksCacheEnabled) {
-            auto backend = std::make_shared<CacheBackendInMemory>();
-            _chunksCacheBackend = backend;
-            _chunksCacheImpl = std::make_shared<SlruBackedCache>(*backend, _chunksCacheMaxBytes);
+            _chunksCacheImpl = createMemoryCache(_chunksCacheMaxBytes);
         } else {
             _chunksCacheImpl = std::make_shared<CacheNoOp>();
         }
