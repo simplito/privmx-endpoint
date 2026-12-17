@@ -88,9 +88,13 @@ TEST(Ed25519Capabilities, TheRegistryCoversItAsAComposedIdentity) {
     EXPECT_TRUE(keyAlgorithmNeedsAgreementKey(cs::AsymAlg::ED25519));
     EXPECT_EQ(cs::AsymAlg::X25519, agreementAlgorithmFor(cs::AsymAlg::ED25519));
 
-    // secp256k1 does both jobs with one key, so it has no second half.
-    EXPECT_FALSE(keyAlgorithmNeedsAgreementKey(cs::AsymAlg::PrivmxSecp256k1));
-    EXPECT_THROW(agreementAlgorithmFor(cs::AsymAlg::PrivmxSecp256k1), UnsupportedKeyAlgorithmException);
+    // secp256k1 is composed too, and for the same reason: the wrap encapsulates, and OpenSSL will
+    // not encapsulate to secp256k1 any more than Ed25519 can agree a key. One shape for everything.
+    EXPECT_TRUE(keyAlgorithmNeedsAgreementKey(cs::AsymAlg::secp256k1));
+    EXPECT_EQ(cs::AsymAlg::X25519, agreementAlgorithmFor(cs::AsymAlg::secp256k1));
+    // The halves differ in what signs, not in what agrees.
+    EXPECT_EQ(cs::AsymAlg::secp256k1, signingAlgorithmFor(cs::AsymAlg::secp256k1));
+    EXPECT_EQ(cs::AsymAlg::ED25519, signingAlgorithmFor(cs::AsymAlg::ED25519));
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -296,26 +300,35 @@ TEST(Ed25519Composed, APostQuantumWrapFromSomeoneElseIsAlsoRefused) {
 /**
  * Mixing algorithms across one shared secret is refused by name, in both directions.
  *
- * It cannot be made to work — Diffie-Hellman needs both ends on one curve — so the only question is
- * how it fails. Left to the providers it fails twice over: with a composed recipient OpenSSL trips an
- * assertion and **aborts the process**, and with two plain keys pmx-crypto says "Wrong type of
- * private key", which names neither key and reads like corruption rather than a pairing that was
- * never possible. That message cost real time to trace back to a group whose members were simply of
- * two algorithms.
+ * It used to be impossible — Diffie-Hellman needs both ends on one curve, and the two identities
+ * were on different ones. That is no longer so: **every identity agrees on X25519**, whatever it
+ * signs with, so a wrap across algorithms is cryptographically fine and `Ecies` performs it.
+ *
+ * The refusal belongs one level up and is still there: a *group* requires one algorithm of all its
+ * members, checked by equality in `TreeKeys` (`keyAlgorithmsAreTheSame`, not `keyAlgorithmsCanAgree`
+ * — see the comment at its call site) and by the bridge. This test now pins that split, because
+ * putting the check back into `Ecies` would forbid a pairing that works.
  */
-TEST(Ed25519Composed, MixingAlgorithmsIsRefusedByNameNotByTheProvider) {
+TEST(Ed25519Composed, WrappingAcrossAlgorithmsWorksBecauseEveryIdentityAgreesOnX25519) {
     const PrivateKey composed = composedIdentity(std::string(32, 'a'));
-    const PrivateKey plain = PrivateKey::generateRandom(cs::AsymAlg::PrivmxSecp256k1);
+    const PrivateKey plain = PrivateKey::generateRandom(cs::AsymAlg::secp256k1);
     const std::string containerKey(32, 'k');
 
-    EXPECT_THROW(Ecies::encrypt(composed.getPublicKey(), containerKey, plain), MalformedEncryptionKeyException);
-    EXPECT_THROW(Ecies::encrypt(plain.getPublicKey(), containerKey, composed), MalformedEncryptionKeyException);
-    // Same on the way back, where a sender key is named to be verified against.
-    const std::string wrapped = Ecies::encrypt(plain.getPublicKey(), containerKey, plain);
-    EXPECT_THROW(Ecies::decrypt(composed, wrapped, plain.getPublicKey()), MalformedEncryptionKeyException);
+    EXPECT_TRUE(keyAlgorithmsCanAgree(composed.algorithm(), plain.algorithm()));
+    EXPECT_FALSE(keyAlgorithmsAreTheSame(composed.algorithm(), plain.algorithm()));
 
-    // Matching ends still work, so the check rejects only what was impossible anyway.
-    EXPECT_EQ(containerKey, Ecies::decrypt(plain, wrapped, plain.getPublicKey()));
+    const std::string across = Ecies::encryptToBase64(composed.getPublicKey(), containerKey, plain);
+    EXPECT_EQ(containerKey, Ecies::decryptFromBase64(composed, across, plain.getPublicKey()));
+    const std::string back = Ecies::encryptToBase64(plain.getPublicKey(), containerKey, composed);
+    EXPECT_EQ(containerKey, Ecies::decryptFromBase64(plain, back, composed.getPublicKey()));
+
+    // And the signature really is the signer's, across algorithms.
+    EXPECT_TRUE(Ecies::sealedBy(across, plain.getPublicKey().toBase58DER()));
+    EXPECT_FALSE(Ecies::sealedBy(across, composed.getPublicKey().toBase58DER()));
+
+    // Matching ends still work, unchanged.
+    const std::string same = Ecies::encryptToBase64(plain.getPublicKey(), containerKey, plain);
+    EXPECT_EQ(containerKey, Ecies::decryptFromBase64(plain, same, plain.getPublicKey()));
 }
 
 // ---------------------------------------------------------------------------------------------

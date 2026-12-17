@@ -231,7 +231,7 @@ protected:
     // bridge refuses a user whose key is not what the context is made of, and rightly so.
     core::PrivateKey registerOutsider(const std::string& userId) {
         const auto key = core::PrivateKey::generateRandomLike(
-            core::PrivateKey::fromWIF(privKeyOf(1)).getPublicKey()
+            core::PrivateKey::fromBase58(privKeyOf(1)).getPublicKey()
         );
         const std::string params = "{\"contextId\": \"" + contextId() + "\", \"userId\": \"" + userId +
             "\", \"userPubKey\": \"" + key.getPublicKey().toBase58DER() + "\"}";
@@ -1099,10 +1099,10 @@ TEST_F(GroupKeyTreeTest, SECURITY_a_context_refuses_an_identity_of_another_algor
     // way. Without this a client built for one algorithm would seat a key the context cannot wrap to, and
     // the mistake would only surface later, at the first group that tried to include it — blaming the user
     // rather than the build that minted them.
-    const auto contextAlgorithm = core::PrivateKey::fromWIF(privKeyOf(1)).algorithm();
-    const auto otherAlgorithm = contextAlgorithm == privmx::cryptoservice::AsymAlg::PrivmxSecp256k1
+    const auto contextAlgorithm = core::PrivateKey::fromBase58(privKeyOf(1)).algorithm();
+    const auto otherAlgorithm = contextAlgorithm == privmx::cryptoservice::AsymAlg::secp256k1
         ? privmx::cryptoservice::AsymAlg::ED25519
-        : privmx::cryptoservice::AsymAlg::PrivmxSecp256k1;
+        : privmx::cryptoservice::AsymAlg::secp256k1;
 
     const std::string refusal = registerKeyOfAlgorithm("algorithm_outsider", otherAlgorithm);
     EXPECT_NE(refusal.find("\"error\""), std::string::npos)
@@ -1168,7 +1168,7 @@ TEST_F(GroupKeyTreeTest, SECURITY_repairRung_from_outside_the_group_is_refused) 
     EXPECT_EQ(refused->first, ACCESS_DENIED) << refused->second;
     disconnect();
     const auto outsider = registerOutsider("never_seated_" + privmx::utils::Utils::getNowTimestampStr());
-    connection = connectWith(outsider.toWIF());
+    connection = connectWith(outsider.toBase58());
     groupApi = std::make_shared<group::GroupApi>(group::GroupApi::create(*connection));
     setUpModuleApis();
     refused = refusalOf([&] { repair(groupId, garbageRung(2, 1)); });

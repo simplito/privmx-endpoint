@@ -110,7 +110,7 @@ inline const std::unordered_map<std::string, func_enum> functions_endpoint = {
     {"crypto.generateKeySymmetric", crypto_generateKeySymmetric},
     {"crypto.encryptDataSymmetric", crypto_encryptDataSymmetric},
     {"crypto.decryptDataSymmetric", crypto_decryptDataSymmetric},
-    {"crypto.convertPEMKeytoWIFKey", crypto_convertPEMKeytoWIFKey},
+    {"crypto.convertPEMKeyToPrivateKey", crypto_convertPEMKeyToPrivateKey},
     {"extkey.fromSeed", extkey_fromSeed},
     {"extkey.fromBase58", extkey_fromBase58},
     {"extkey.generateRandom", extkey_generateRandom},

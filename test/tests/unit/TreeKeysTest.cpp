@@ -299,7 +299,7 @@ TEST_F(TreeKeysPrimitives, WrapRoundTripsThroughRealEcies) {
 
     ASSERT_TRUE(recovered.has_value());
     EXPECT_EQ(recovered->getPublicKey(), secret.getPublicKey());
-    EXPECT_EQ(recovered->toWIF(), secret.toWIF());
+    EXPECT_EQ(recovered->toBase58(), secret.toBase58());
 }
 
 TEST_F(TreeKeysPrimitives, WrapDoesNotOpenWithTheWrongKey) {
@@ -328,7 +328,7 @@ TEST_F(TreeKeysPrimitives, AnEdgeOpensWithoutRegardToWhoSignedIt) {
     ASSERT_TRUE(byStranger.has_value())
         << "an edge from an unexpected author was refused: authorship is checked now, so this boundary moved — "
            "widen the test to say who is accepted rather than deleting it";
-    EXPECT_EQ(byManager->toWIF(), byStranger->toWIF());
+    EXPECT_EQ(byManager->toBase58(), byStranger->toBase58());
 }
 
 TEST_F(TreeKeysPrimitives, GarbageBlobIsRejectedNotCrashed) {
@@ -436,7 +436,7 @@ TEST_F(TreeKeysCreate, EveryMemberClimbs) {
  */
 TEST_F(TreeKeysCreate, TreeKeysTakeTheCommittersAlgorithmNotTheBuilds) {
     for (const auto algorithm :
-         {privmx::cryptoservice::AsymAlg::PrivmxSecp256k1, privmx::cryptoservice::AsymAlg::ED25519,
+         {privmx::cryptoservice::AsymAlg::secp256k1, privmx::cryptoservice::AsymAlg::ED25519,
           privmx::cryptoservice::AsymAlg::X25519MLKEM768}) {
         std::vector<TestMember> members;
         for (std::uint32_t i = 0; i < 4; ++i) {
@@ -478,11 +478,11 @@ TEST_F(TreeKeysCreate, TreeKeysTakeTheCommittersAlgorithmNotTheBuilds) {
  */
 TEST_F(TreeKeysCreate, RefusesAMemberWhoseKeyAlgorithmIsNotTheGroups) {
     const std::vector<std::pair<privmx::cryptoservice::AsymAlg, privmx::cryptoservice::AsymAlg>> pairs = {
-        {privmx::cryptoservice::AsymAlg::PrivmxSecp256k1, privmx::cryptoservice::AsymAlg::ED25519},
-        {privmx::cryptoservice::AsymAlg::ED25519, privmx::cryptoservice::AsymAlg::PrivmxSecp256k1},
+        {privmx::cryptoservice::AsymAlg::secp256k1, privmx::cryptoservice::AsymAlg::ED25519},
+        {privmx::cryptoservice::AsymAlg::ED25519, privmx::cryptoservice::AsymAlg::secp256k1},
         {privmx::cryptoservice::AsymAlg::X25519MLKEM768, privmx::cryptoservice::AsymAlg::ED25519},
         {privmx::cryptoservice::AsymAlg::ED25519, privmx::cryptoservice::AsymAlg::X25519MLKEM768},
-        {privmx::cryptoservice::AsymAlg::X25519MLKEM768, privmx::cryptoservice::AsymAlg::PrivmxSecp256k1},
+        {privmx::cryptoservice::AsymAlg::X25519MLKEM768, privmx::cryptoservice::AsymAlg::secp256k1},
     };
     for (const auto& [committerAlgorithm, strangerAlgorithm] : pairs) {
         std::vector<TestMember> members;
@@ -503,13 +503,12 @@ TEST_F(TreeKeysCreate, RefusesAMemberWhoseKeyAlgorithmIsNotTheGroups) {
 /**
  * The same group, all of one algorithm, still plans — the check must not refuse the ordinary case.
  *
- * Worth its own test because the two algorithms secp256k1 bears in the registry (`secp256k1` and
- * `PrivmxSecp256k1`) are one curve under two names, kept apart only because their data formats differ.
- * Reading them as two would refuse every group on the build's own default.
+ * Worth its own test because the check compares algorithms for equality, and a bug there would
+ * refuse every group on the build's own default rather than only a mixed one.
  */
 TEST_F(TreeKeysCreate, AcceptsAGroupWhoseMembersShareOneAlgorithm) {
     for (const auto algorithm :
-         {privmx::cryptoservice::AsymAlg::PrivmxSecp256k1, privmx::cryptoservice::AsymAlg::ED25519,
+         {privmx::cryptoservice::AsymAlg::secp256k1, privmx::cryptoservice::AsymAlg::ED25519,
           privmx::cryptoservice::AsymAlg::X25519MLKEM768}) {
         std::vector<TestMember> members;
         for (std::uint32_t i = 0; i < 4; ++i) {
@@ -1262,13 +1261,13 @@ TEST_F(TreeKeysCommit, SECURITY_NoMintedKeyIsAFunctionOfTheStateItReplaces) {
         const CommitPlan second = planBy(group, 1, operation);
         ASSERT_EQ(refreshedOf(first), refreshedOf(second));
         for (std::size_t i = 0; i < first.refreshed.size(); ++i) {
-            EXPECT_NE(first.refreshed[i].key.toWIF(), second.refreshed[i].key.toWIF())
+            EXPECT_NE(first.refreshed[i].key.toBase58(), second.refreshed[i].key.toBase58())
                 << "node " << first.refreshed[i].nodeIndex << " is a function of the state it replaces";
         }
     }
     const CommitPlan a = planBy(group, 1, operations[0]);
     const CommitPlan b = planBy(group, 1, operations[0]);
-    EXPECT_NE(a.grantKey.toWIF(), b.grantKey.toWIF()) << "the new epoch's grant key is a function of the old state";
+    EXPECT_NE(a.grantKey.toBase58(), b.grantKey.toBase58()) << "the new epoch's grant key is a function of the old state";
 }
 
 // TreeKeyCache — the cache itself
@@ -1283,7 +1282,7 @@ TEST_F(TreeKeyCacheBasics, PutOverwritesInPlace) {
     store.putGrantKey(1, first);
     store.putGrantKey(1, second);
     ASSERT_TRUE(store.getGrantKey(1).has_value());
-    EXPECT_EQ(store.getGrantKey(1)->toWIF(), second.toWIF());
+    EXPECT_EQ(store.getGrantKey(1)->toBase58(), second.toBase58());
 }
 
 TEST_F(TreeKeyCacheBasics, ForgetGrantKeyRemovesOnlyThatEpoch) {
@@ -1318,7 +1317,7 @@ TEST_F(TreeKeyCacheBasics, ConcurrentReadersAndWritersDoNotRace) {
         thread.join();
     }
     ASSERT_TRUE(store.getGrantKey(99).has_value()) << "another epoch's writes must never touch it";
-    EXPECT_EQ(store.getGrantKey(99)->toWIF(), anchor.toWIF());
+    EXPECT_EQ(store.getGrantKey(99)->toBase58(), anchor.toBase58());
 }
 
 // GroupSessions — one tree key cache per group
@@ -1342,9 +1341,9 @@ TEST_F(GroupSessionsTest, SECURITY_GivesEachGroupItsOwnStore) {
     sessions.of("groupA")->treeKeys()->putGrantKey(1, keyA);
     sessions.of("groupB")->treeKeys()->putGrantKey(1, keyB);
 
-    EXPECT_EQ(sessions.of("groupA")->treeKeys()->getGrantKey(1)->toWIF(), keyA.toWIF());
-    EXPECT_EQ(sessions.of("groupB")->treeKeys()->getGrantKey(1)->toWIF(), keyB.toWIF());
-    EXPECT_NE(sessions.of("groupA")->treeKeys()->getGrantKey(1)->toWIF(), keyB.toWIF());
+    EXPECT_EQ(sessions.of("groupA")->treeKeys()->getGrantKey(1)->toBase58(), keyA.toBase58());
+    EXPECT_EQ(sessions.of("groupB")->treeKeys()->getGrantKey(1)->toBase58(), keyB.toBase58());
+    EXPECT_NE(sessions.of("groupA")->treeKeys()->getGrantKey(1)->toBase58(), keyB.toBase58());
 }
 
 TEST_F(GroupSessionsTest, ReturnsTheSameStoreForTheSameGroup) {

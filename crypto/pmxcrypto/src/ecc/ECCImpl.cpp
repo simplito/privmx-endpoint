@@ -79,7 +79,7 @@ pmximpl::ECCImpl::ECCImpl(shared_ptr<cs::IPrivateKey> priv, shared_ptr<cs::IPubl
 
 pmximpl::ECCImpl::Ptr pmximpl::ECCImpl::genPair() {
     return mapped("eccGenPair", [&]() -> pmximpl::ECCImpl::Ptr {
-        auto priv = cryptoProvider().generatePrivateKey(cs::AsymAlg::PrivmxSecp256k1);
+        auto priv = cryptoProvider().generatePrivateKey(cs::AsymAlg::secp256k1);
         return new pmximpl::ECCImpl(priv, priv->publicKey());
     });
 }
@@ -95,7 +95,8 @@ pmximpl::ECCImpl::Ptr pmximpl::ECCImpl::fromPrivateKey(const string& private_key
         scalar.insert(0, SCALAR_LENGTH - scalar.size(), '\0');
     }
     return mapped("eccFromPrivateKey", [&]() -> pmximpl::ECCImpl::Ptr {
-        auto priv = cryptoProvider().importPrivateKey(view(scalar), cs::KeyFormat::Raw, cs::AsymAlg::PrivmxSecp256k1);
+        // `Seed` is the bare 32-byte scalar; secp256k1's `Raw` is the 97-byte point-and-scalar pair.
+        auto priv = cryptoProvider().importPrivateKey(view(scalar), cs::KeyFormat::Seed, cs::AsymAlg::secp256k1);
         return new pmximpl::ECCImpl(priv, priv->publicKey());
     });
 }
@@ -104,7 +105,7 @@ pmximpl::ECCImpl::Ptr pmximpl::ECCImpl::fromPublicKey(const string& public_key) 
     return mapped("eccFromPublicKey", [&]() -> pmximpl::ECCImpl::Ptr {
         // `Der` here is the bare EC point, compressed or not, which is what the driver's
         // eccFromPublicKey accepted too.
-        auto pub = cryptoProvider().importPublicKey(view(public_key), cs::KeyFormat::Der, cs::AsymAlg::PrivmxSecp256k1);
+        auto pub = cryptoProvider().importPublicKey(view(public_key), cs::KeyFormat::Der, cs::AsymAlg::secp256k1);
         return new pmximpl::ECCImpl(nullptr, pub);
     });
 }
@@ -134,14 +135,10 @@ string pmximpl::ECCImpl::getPublicKey(bool compact) const {
         if (compact) {
             return compressed;
         }
-        // PrivmxSecp256k1 always exports compressed - in pmx-crypto's terms the uncompressed form
-        // is a separate algorithm on the same curve, so the point is re-read as plain `secp256k1`,
-        // whose raw export is the 65-byte form. Only the compressed form is used in production;
-        // this path serves key-import tests, which is why the extra import costs nothing that
-        // matters.
-        auto asPlainCurve =
-            cryptoProvider().importPublicKey(view(compressed), cs::KeyFormat::Der, cs::AsymAlg::secp256k1);
-        return str(asPlainCurve->export_(cs::KeyFormat::Raw));
+        // The two SEC1 point encodings are two `KeyFormat`s of one algorithm: `Der` is the 33-byte
+        // compressed form, `Raw` the 65-byte uncompressed one. No re-import is needed — ask the same
+        // key for the other format.
+        return str(_pub->export_(cs::KeyFormat::Raw));
     });
 }
 
@@ -153,7 +150,9 @@ string pmximpl::ECCImpl::getPrivateKey() const {
         return string();
     }
     return mapped("eccGetPrivateKey", [&] {
-        string scalar = str(_priv->export_(cs::KeyFormat::Raw));
+        // `Seed` is the bare 32-byte scalar. secp256k1's `Raw` is `uncompressed point || scalar`,
+        // which is not what any caller of this function means by "the private key".
+        string scalar = str(_priv->export_(cs::KeyFormat::Seed));
         // Leading zeros are stripped, because the driver returned a *big number* here and that is
         // what callers were built against. It is load-bearing, not cosmetic:
         // `ExtKey::derive` chooses between `fillTo32(key)` and the bare `key` depending on whether

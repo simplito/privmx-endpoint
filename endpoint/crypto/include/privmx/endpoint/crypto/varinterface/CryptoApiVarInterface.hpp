@@ -36,11 +36,11 @@ public:
         GenerateKeySymmetric = 6,
         EncryptDataSymmetric = 7,
         DecryptDataSymmetric = 8,
-        ConvertPEMKeytoWIFKey = 9,
-        VerifySignature = 10,
-        // 11..16 held the BIP-39 methods. The numbers stay retired rather than reused: a wrapper
-        // built against an older header would otherwise dispatch to a different method entirely.
-        ConvertPGPAsn1KeyToBase58DERKey = 17
+        ConvertPEMKeyToPrivateKey = 9,
+        VerifySignature = 10
+        // 11..16 held the BIP-39 methods and 17 `convertPGPAsn1KeyToBase58DERKey`. The numbers stay
+        // retired rather than reused: a wrapper built against an older header would otherwise
+        // dispatch to a different method entirely.
     };
 
     CryptoApiVarInterface(const core::VarSerializer& serializer) : _serializer(serializer) {}
@@ -55,9 +55,8 @@ public:
     Poco::Dynamic::Var generateKeySymmetric(const Poco::Dynamic::Var& args);
     Poco::Dynamic::Var encryptDataSymmetric(const Poco::Dynamic::Var& args);
     Poco::Dynamic::Var decryptDataSymmetric(const Poco::Dynamic::Var& args);
-    Poco::Dynamic::Var convertPEMKeytoWIFKey(const Poco::Dynamic::Var& args);
+    Poco::Dynamic::Var convertPEMKeyToPrivateKey(const Poco::Dynamic::Var& args);
 
-    Poco::Dynamic::Var convertPGPAsn1KeyToBase58DERKey(const Poco::Dynamic::Var& args);
 
     Poco::Dynamic::Var exec(METHOD method, const Poco::Dynamic::Var& args);
 

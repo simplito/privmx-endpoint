@@ -33,6 +33,7 @@ limitations under the License.
 
 #include <privmx/crypto/pmxcrypto/ProviderAccess.hpp>
 #include <privmx/endpoint/core/Exception.hpp>
+#include <privmx/endpoint/core/crypto/KeyFormats.hpp>
 
 namespace cs = privmx::cryptoservice;
 
@@ -53,7 +54,7 @@ cs::ICryptoProvider& provider() {
 }
 
 /// The curve and formats the old stack used, which this type is still specified in terms of.
-constexpr cs::AsymAlg ALG = cs::AsymAlg::PrivmxSecp256k1;
+constexpr cs::AsymAlg ALG = cs::AsymAlg::secp256k1;
 
 /**
  * Runs an operation, turning pmx-crypto's failures into the exception type callers expect.
@@ -141,7 +142,13 @@ std::string ExtKey::getPrivateKey() const {
         if (!_isPrivate) {
             throw core::Exception("ExtKey: no private part");
         }
-        return str(_impl->privateKey(cs::KeyUsageScheme::Sign)->export_(cs::KeyFormat::Wif));
+        // `Base58Check(tag || seed)`, the one private-key encoding — not a WIF, despite the method's
+        // name. A WIF can only hold an elliptic curve scalar, so it has nothing to say about an
+        // algorithm and nothing at all to say about a post-quantum key. `Seed` is the 32 bytes the
+        // tagged form carries. See `core::PrivateKey::toBase58`.
+        return core::encodePrivateKey(
+            str(_impl->privateKey(cs::KeyUsageScheme::Sign)->export_(cs::KeyFormat::Seed)), ALG
+        );
     });
 }
 
@@ -158,8 +165,12 @@ privmx::endpoint::core::Buffer ExtKey::getPrivateEncKey() const {
         }
         // The key-agreement half, which for a composed identity is a different key from the signing
         // one — hence the usage scheme rather than a second accessor.
+        //
+        // `Seed` for the same reason as `core::PrivateKey::getPrivateEncKey`, which this has to
+        // agree with byte for byte: these are the 32 secret bytes, while secp256k1's `Raw` is the
+        // 97-byte `uncompressed point || scalar` pair.
         return core::Buffer::from(
-            str(_impl->privateKey(cs::KeyUsageScheme::DerEnc)->export_(cs::KeyFormat::Raw))
+            str(_impl->privateKey(cs::KeyUsageScheme::DerEnc)->export_(cs::KeyFormat::Seed))
         );
     });
 }

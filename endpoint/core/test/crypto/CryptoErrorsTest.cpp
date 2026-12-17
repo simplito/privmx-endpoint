@@ -30,7 +30,9 @@ namespace epcrypto = privmx::crypto;
 
 namespace {
 
-const std::string WIF{"L1YwTwAr8dQCBzfmXBzh6ggBkYbLuu15Tc7s4bajrRNDbsogs9a5"};
+/// A private key in the one encoding there is: `Base58Check(tag || secret)`. WIF is gone at 3.0.0,
+/// see `decodePrivateKey`.
+const std::string IDENTITY{"5SaBbLrGNMQWFHhkDM4urUesEtHyvbgeQeXDkpa75P4e6X4hnCY"};
 const std::string KEY32(32, 'k');
 
 std::string someFrame() {
@@ -47,10 +49,10 @@ std::string someFrame() {
 
 TEST(CryptoErrors, EveryFailurePathProducesCoreException) {
     const std::vector<std::pair<const char*, std::function<void()>>> cases{
-        {"fromWIF/garbage", [] { PrivateKey::fromWIF("this-is-not-a-wif"); }},
-        {"fromWIF/short", [] { PrivateKey::fromWIF("5"); }},
-        {"fromWIF/bad checksum",
-         [] { PrivateKey::fromWIF("L1YwTwAr8dQCBzfmXBzh6ggBkYbLuu15Tc7s4bajrRNDbsogs9a6"); }},
+        {"fromBase58/garbage", [] { PrivateKey::fromBase58("this-is-not-a-wif"); }},
+        {"fromBase58/short", [] { PrivateKey::fromBase58("5"); }},
+        {"fromBase58/bad checksum",
+         [] { PrivateKey::fromBase58("L1YwTwAr8dQCBzfmXBzh6ggBkYbLuu15Tc7s4bajrRNDbsogs9a6"); }},
         {"fromBase58DER/garbage", [] { PublicKey::fromBase58DER("this-is-not-a-key"); }},
         {"fromBase58DER/empty", [] { PublicKey::fromBase58DER(""); }},
         {"fromDER/wrong length", [] { PublicKey::fromDER(std::string(10, '\0')); }},
@@ -59,7 +61,7 @@ TEST(CryptoErrors, EveryFailurePathProducesCoreException) {
         {"decrypt/wrong key", [] { CryptoSuite::decrypt(std::string(32, 'z'), someFrame()); }},
         {"decrypt/empty frame", [] { CryptoSuite::decrypt(KEY32, ""); }},
         {"ecies/wrong key", [] {
-             const auto a = PrivateKey::fromWIF(WIF);
+             const auto a = PrivateKey::fromBase58(IDENTITY);
              Ecies::decrypt(PrivateKey::generateRandom(), Ecies::encrypt(a.getPublicKey(), "content", a));
          }},
     };
@@ -77,7 +79,7 @@ TEST(CryptoErrors, EveryFailurePathProducesCoreException) {
     // algorithm: secp256k1 throws out of the ECC driver, Ed25519 just reports a mismatch. What has to
     // hold either way is that garbage is not accepted, so that is what this asserts.
     try {
-        EXPECT_FALSE(PrivateKey::fromWIF(WIF).getPublicKey().verifyCompactSignatureWithHash("m", "xx"))
+        EXPECT_FALSE(PrivateKey::fromBase58(IDENTITY).getPublicKey().verifyCompactSignatureWithHash("m", "xx"))
             << "verify/garbage as a signature: garbage accepted as a signature";
     } catch (const Exception& e) {
         EXPECT_NE(0u, e.getCode()) << "verify/garbage as a signature";
@@ -103,7 +105,7 @@ TEST(CryptoErrors, AuthenticationFailureKeepsItsOwnCode) {
 
 TEST(CryptoErrors, WifChecksumFailureKeepsItsOwnCode) {
     EXPECT_THROW(
-        PrivateKey::fromWIF("L1YwTwAr8dQCBzfmXBzh6ggBkYbLuu15Tc7s4bajrRNDbsogs9a6"), epcrypto::InvalidChecksumException
+        PrivateKey::fromBase58("L1YwTwAr8dQCBzfmXBzh6ggBkYbLuu15Tc7s4bajrRNDbsogs9a6"), epcrypto::InvalidChecksumException
     );
 }
 
@@ -116,8 +118,8 @@ TEST(CryptoErrors, UnknownSuiteTagIsReportedAsSuchNotAsCipherFailure) {
 /// The wrappers' own exceptions must pass through the mapper without their code changing.
 TEST(CryptoErrors, EndpointOwnExceptionsPassThroughUnchanged) {
     EXPECT_THROW(PublicKey().toBase58DER(), MalformedEncryptionKeyException);
-    EXPECT_THROW(PrivateKey().toWIF(), MalformedEncryptionKeyException);
-    EXPECT_THROW(PrivateKey::fromWIF(WIF).derive(PublicKey()), MalformedEncryptionKeyException);
+    EXPECT_THROW(PrivateKey().toBase58(), MalformedEncryptionKeyException);
+    EXPECT_THROW(PrivateKey::fromBase58(IDENTITY).derive(PublicKey()), MalformedEncryptionKeyException);
     EXPECT_THROW(CryptoSuite::decrypt(KEY32, ""), MalformedCryptoFrameException);
 }
 

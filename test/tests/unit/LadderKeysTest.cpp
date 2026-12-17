@@ -325,7 +325,7 @@ TEST_F(LadderKeysDescend, RecoversEveryOlderEpochKey) {
         const DescentResult result = ladder.descend(16, target, history.rungs, history.registry);
         ASSERT_EQ(result.failure, DescentFailure::None) << "target " << target;
         ASSERT_TRUE(result.key.has_value());
-        EXPECT_EQ(result.key->toWIF(), keyOf(history, target, 1).toWIF()) << "target " << target;
+        EXPECT_EQ(result.key->toBase58(), keyOf(history, target, 1).toBase58()) << "target " << target;
     }
 }
 
@@ -336,7 +336,7 @@ TEST_F(LadderKeysDescend, ReturnsTheHeldKeyWhenAlreadyAtTheTarget) {
     store.putGrantKey(4, keyOf(history, 4, 1));
     const DescentResult result = ladder.descend(4, 4, history.rungs, history.registry);
     ASSERT_EQ(result.failure, DescentFailure::None);
-    EXPECT_EQ(result.key->toWIF(), keyOf(history, 4, 1).toWIF());
+    EXPECT_EQ(result.key->toBase58(), keyOf(history, 4, 1).toBase58());
 }
 
 TEST_F(LadderKeysDescend, CachesEveryKeyRecoveredOnTheWay) {
@@ -488,7 +488,7 @@ TEST_F(LadderKeysDescend, SECURITY_RoutesAroundACorruptedUnitRungViaASkip) {
     // Epoch 8 also publishes skips to 6 and 4, so a descent to 4 need not touch the broken rung.
     const DescentResult result = ladder.descend(8, 4, history.rungs, history.registry);
     ASSERT_EQ(result.failure, DescentFailure::None) << "the skip rung should carry the walk";
-    EXPECT_EQ(result.key->toWIF(), keyOf(history, 4, 1).toWIF());
+    EXPECT_EQ(result.key->toBase58(), keyOf(history, 4, 1).toBase58());
 }
 
 TEST_F(LadderKeysDescend, SECURITY_AForgedSkipRungIsPassedOverForTheNextRoute) {
@@ -508,7 +508,7 @@ TEST_F(LadderKeysDescend, SECURITY_AForgedSkipRungIsPassedOverForTheNextRoute) {
     store.putGrantKey(8, keyOf(history, 8, 1));
     const DescentResult result = ladder.descend(8, 4, history.rungs, history.registry);
     ASSERT_EQ(result.failure, DescentFailure::None);
-    EXPECT_EQ(result.key->toWIF(), keyOf(history, 4, 1).toWIF());
+    EXPECT_EQ(result.key->toBase58(), keyOf(history, 4, 1).toBase58());
 }
 
 TEST_F(LadderKeysDescend, SECURITY_AnHonestRungRelabelledByTheBridgeBlamesNobody) {
@@ -591,7 +591,7 @@ TEST_F(LadderKeysDescend, ANewcomerReachesOldEpochsWithNothingWrappedToThem) {
 
     const DescentResult result = ladder.descend(12, 5, history.rungs, history.registry);
     ASSERT_EQ(result.failure, DescentFailure::None);
-    EXPECT_EQ(result.key->toWIF(), keyOf(history, 5, 1).toWIF());
+    EXPECT_EQ(result.key->toBase58(), keyOf(history, 5, 1).toBase58());
 
     // Nothing in the archive is addressed to an individual: every rung opens with an epoch's grant key.
     for (const ArchiveRung& rung : history.rungs) {
@@ -628,7 +628,7 @@ TEST_F(LadderKeysDescend, SECURITY_ABrokenUnitRungIsCrossedOnARepairRungBesideIt
     store.putGrantKey(8, keyOf(history, 8, 1));
     const DescentResult result = ladder.descend(8, 7, served, history.registry);
     ASSERT_EQ(result.failure, DescentFailure::None);
-    EXPECT_EQ(result.key->toWIF(), keyOf(history, 7, 1).toWIF());
+    EXPECT_EQ(result.key->toBase58(), keyOf(history, 7, 1).toBase58());
     EXPECT_FALSE(result.blame.has_value());
     EXPECT_EQ(result.hops, 1u);
 }
@@ -694,7 +694,7 @@ TEST_F(LadderKeysDescend, GarbageDuplicatesCostAttemptsNotHops) {
     store.putGrantKey(32, keyOf(history, 32, 1));
     const DescentResult result = ladder.descend(32, 3, served, history.registry);
     ASSERT_EQ(result.failure, DescentFailure::None);
-    EXPECT_EQ(result.key->toWIF(), keyOf(history, 3, 1).toWIF());
+    EXPECT_EQ(result.key->toBase58(), keyOf(history, 3, 1).toBase58());
     EXPECT_EQ(result.hops, expected.hops);
     EXPECT_TRUE(result.brokenSpans.empty()) << "a span with a good rung in it is not broken";
 }

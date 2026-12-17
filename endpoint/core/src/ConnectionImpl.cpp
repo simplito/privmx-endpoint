@@ -65,27 +65,22 @@ void ConnectionImpl::connect(
         .pubKey = verificationOptions.bridgePubKey,
         .instanceId = verificationOptions.bridgeInstanceId
     };
-    auto key = core::PrivateKey::fromWIF(userPrivKey);
+    auto key = core::PrivateKey::fromBase58(userPrivKey);
     // The boundary with the network layer: `privfs`/`rpc` still work on `privmx::crypto`, because
-    // migrating them is a separate task. Converting through a WIF costs one parse per connection.
-    // To be removed once the network layer moves to pmx-crypto.
+    // migrating them is a separate task. To be removed once the network layer moves to pmx-crypto.
     //
-    // An identity that cannot agree keys cannot be the key the channel runs on, so the two roles come
-    // apart: a throwaway secp256k1 key carries the channel, and the identity only signs. The signature
-    // then has to name the transport key — `SplitIdentity` says why.
-    const bool identityCanCarryTheChannel = !keyAlgorithmNeedsAgreementKey(key.algorithm());
-    auto legacyKey = identityCanCarryTheChannel ? privmx::crypto::PrivateKey::fromWIF(key.toWIF()) :
-                                                  privmx::crypto::PrivateKey::generateRandom();
-    std::optional<rpc::SplitIdentity> splitIdentity;
-    if (!identityCanCarryTheChannel) {
-        splitIdentity = rpc::SplitIdentity{
-            .identityKey = key.getPublicKey().toBase58DER(),
-            // Spelled the way the bridge spells the transport key it derives from the handshake, or the
-            // signature covers a different string on each side.
-            .transportKey = core::PublicKey::fromDER(legacyKey.getPublicKey().toDER()).toBase58DER(),
-            .sign = [key](const std::string& message) { return key.signToCompactSignatureWithHash(message); },
-        };
-    }
+    // An identity cannot be the key the channel runs on: every identity is composed, so its signing
+    // half is not what agrees keys, and the legacy stack below knows only a bare secp256k1 scalar.
+    // The two roles therefore come apart — a throwaway secp256k1 key carries the channel and the
+    // identity only signs — and the signature has to name the transport key, see `SplitIdentity`.
+    auto legacyKey = privmx::crypto::PrivateKey::generateRandom();
+    std::optional<rpc::SplitIdentity> splitIdentity = rpc::SplitIdentity{
+        .identityKey = key.getPublicKey().toBase58DER(),
+        // Spelled the way the bridge spells the transport key it derives from the handshake, or the
+        // signature covers a different string on each side.
+        .transportKey = core::PublicKey::fromDER(legacyKey.getPublicKey().toDER()).toBase58DER(),
+        .sign = [key](const std::string& message) { return key.signToCompactSignatureWithHash(message); },
+    };
     if (verificationOptions.bridgePubKey.has_value()) {
         _gateway = privfs::RpcGateway::createGatewayFromEcdhexConnection(
             legacyKey, options, solutionId,
@@ -184,14 +179,11 @@ void ConnectionImpl::connectPublic(
     );
     // The boundary with the network layer — see the note at `createGatewayFromEcdhexConnection`.
     //
-    // The same split of roles as in `connect()`: an identity that cannot agree keys cannot be the key
-    // the channel runs on. Here the identity is throwaway anyway and there is nobody to prove it to,
-    // so the channel simply gets its own secp256k1 key with no tie back to it. Passing the identity's
-    // own encoding would not work either — a composed identity spells itself with an algorithm tag,
-    // which the secp256k1-only WIF parser below cannot read.
-    auto transportKey = keyAlgorithmNeedsAgreementKey(key.algorithm()) ?
-        privmx::crypto::PrivateKey::generateRandom() :
-        privmx::crypto::PrivateKey::fromWIF(key.toWIF());
+    // The same split of roles as in `connect()`, except that here the identity is throwaway anyway and
+    // there is nobody to prove it to, so the channel simply gets its own secp256k1 key with no tie back
+    // to it. Passing the identity's own encoding would not work either — a composed identity spells
+    // itself with an algorithm tag, which the secp256k1-only legacy parser cannot read.
+    auto transportKey = privmx::crypto::PrivateKey::generateRandom();
     _gateway = privfs::RpcGateway::createGatewayFromEcdheConnection(transportKey, options, solutionId);
     _serverApi.emplace(_gateway);
     _serverConfig = _gateway->getInfo().cast<rpc::EcdheConnectionInfo>()->serverConfig;

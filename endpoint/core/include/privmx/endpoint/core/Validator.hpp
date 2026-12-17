@@ -110,7 +110,7 @@ public:
     }
 
     static void validateId(const std::string& value, const std::string& stack_trace = "");
-    static void validatePrivKeyWIF(const std::string& value, const std::string& stack_trace = "");
+    static void validatePrivKey(const std::string& value, const std::string& stack_trace = "");
     static void validatePubKeyBase58DER(const std::string& value, const std::string& stack_trace = "");
 
     /**

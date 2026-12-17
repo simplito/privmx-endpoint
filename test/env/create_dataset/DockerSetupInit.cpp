@@ -148,10 +148,10 @@ Identity identityFor(size_t index) {
     const core::PrivateKey priv = core::PrivateKey::fromRaw(secret);
     return Identity{
         .id = "user_" + to_string(index + 1),
-        // Both halves are self-describing: a secp256k1 private key spells itself as a WIF, any other
-        // as `Base58Check(algTag || secret)`, and a public key always carries its tag. So a dataset
-        // can be read by a build configured for a different algorithm than the one that wrote it.
-        .privKey = priv.toWIF(),
+        // Both halves are self-describing: a private key spells itself as `Base58Check(algTag || secret)`
+        // and a public key always carries its tag. So a dataset can be read by a build configured for a
+        // different algorithm than the one that wrote it.
+        .privKey = priv.toBase58(),
         .pubKey = priv.getPublicKey().toBase58DER(),
     };
 }

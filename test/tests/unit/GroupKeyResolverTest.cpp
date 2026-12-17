@@ -421,7 +421,7 @@ TEST_F(ResolverCurrentEpoch, EpochZeroAndTheCurrentEpochAreEquivalent) {
     const ResolveResult byOne = resolver.resolve(fixture.group, 1, fixture.members[1].priv, fixture.archive);
     ASSERT_TRUE(byZero.key.has_value());
     ASSERT_TRUE(byOne.key.has_value());
-    EXPECT_EQ(byZero.key->toWIF(), byOne.key->toWIF());
+    EXPECT_EQ(byZero.key->toBase58(), byOne.key->toBase58());
 }
 
 TEST_F(ResolverCurrentEpoch, SECURITY_AnEpochPastTheCurrentOneHasNoKey) {
@@ -642,7 +642,7 @@ TEST_F(ResolverOldEpoch, ClimbsThenDescendsToReachAnOlderEpoch) {
         );
         ASSERT_EQ(result.failure, ResolveFailure::None) << "target epoch " << target;
         ASSERT_TRUE(result.key.has_value());
-        EXPECT_EQ(result.key->toWIF(), epochKeys[target - 1].toWIF()) << "target epoch " << target;
+        EXPECT_EQ(result.key->toBase58(), epochKeys[target - 1].toBase58()) << "target epoch " << target;
     }
 }
 
@@ -692,7 +692,7 @@ TEST_F(ResolverOldEpoch, ANewcomerReachesTheOldestEpochWithNothingWrappedToThem)
     GroupKeyResolver resolver(store);
     const ResolveResult result = resolver.resolve(fixture.group, 1, newcomer.priv, fixture.archive);
     ASSERT_EQ(result.failure, ResolveFailure::None);
-    EXPECT_EQ(result.key->toWIF(), epochKeys[0].toWIF()) << "the newcomer reads epoch 1";
+    EXPECT_EQ(result.key->toBase58(), epochKeys[0].toBase58()) << "the newcomer reads epoch 1";
 
     // Nothing in the archive is addressed to an individual — every rung opens with an epoch's grant key.
     for (const ArchiveRung& rung : GroupKeyResolver::toDownwardRungs(fixture.archive)) {
@@ -817,7 +817,7 @@ TEST_F(ResolverOldEpoch, SECURITY_TheLadderIsTakenOnlyAsTheStatementsVouchForIt)
     };
     const ResolveResult taken = resolve7(forged);
     ASSERT_TRUE(taken.key.has_value());
-    EXPECT_EQ(taken.key->toWIF(), planted.toWIF()) << "the attack, against the archive as served";
+    EXPECT_EQ(taken.key->toBase58(), planted.toBase58()) << "the attack, against the archive as served";
 
     // The planted rung is kept (any member may append a repair rung), but unattributed, and it fails the registry
     // check: the statement names epoch 7's real key, so the planted one is never taken.
@@ -830,7 +830,7 @@ TEST_F(ResolverOldEpoch, SECURITY_TheLadderIsTakenOnlyAsTheStatementsVouchForIt)
     }
     const ResolveResult reached = resolve7(honest);
     ASSERT_TRUE(reached.key.has_value());
-    EXPECT_EQ(reached.key->toWIF(), epochKeys[6].toWIF());
+    EXPECT_EQ(reached.key->toBase58(), epochKeys[6].toBase58());
 }
 
 // Openers of epochs 1..upTo, each naming `committer` (sealing with `sealer`) and the epoch's real grant key.
@@ -875,7 +875,7 @@ TEST_F(ResolverOldEpoch, SECURITY_ARungSealedByAnotherMemberIsKeptButAttributedT
     GroupKeyResolver resolver(store);
     const ResolveResult result = resolver.resolve(fixture.group, 7, fixture.members[1].priv, authenticated);
     ASSERT_TRUE(result.key.has_value());
-    EXPECT_EQ(result.key->toWIF(), epochKeys[6].toWIF()) << "crossed on the repair";
+    EXPECT_EQ(result.key->toBase58(), epochKeys[6].toBase58()) << "crossed on the repair";
 }
 
 TEST_F(ResolverOldEpoch, SECURITY_AtMostEightRungsPerSpanPerAttributionAreKeptOpenerSealedFirst) {
@@ -955,7 +955,7 @@ TEST_F(ResolverOldEpoch, SECURITY_AClaimedAuthorCannotEvictUnattributedRungsFrom
     GroupKeyResolver resolver(store);
     const ResolveResult result = resolver.resolve(fixture.group, 7, fixture.members[1].priv, authenticated);
     ASSERT_TRUE(result.key.has_value()) << "the repair survived the flood of claimed authors";
-    EXPECT_EQ(result.key->toWIF(), epochKeys[6].toWIF()) << "crossed on the repair";
+    EXPECT_EQ(result.key->toBase58(), epochKeys[6].toBase58()) << "crossed on the repair";
 }
 
 // caching — the seam GroupApiImpl::resolveGroupPrivKey actually calls on every read
@@ -980,5 +980,5 @@ TEST_F(ResolverCurrentEpoch, ASecondResolveIsServedFromTheCacheWithoutClimbing) 
         << "resolve() tried to re-climb instead of using the cached grant key, and there was nothing left to "
            "climb with";
     ASSERT_TRUE(second.key.has_value());
-    EXPECT_EQ(second.key->toWIF(), first.key->toWIF());
+    EXPECT_EQ(second.key->toBase58(), first.key->toBase58());
 }

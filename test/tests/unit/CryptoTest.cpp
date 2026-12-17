@@ -9,6 +9,11 @@
 #include <privmx/endpoint/core/crypto/PublicKey.hpp>
 #include <privmx/endpoint/core/Exception.hpp>
 #include <privmx/utils/Utils.hpp>
+// The legacy stack, for `ExtKey_verifyCompactSignatureWithHash`: an extended key's signing half is
+// the scalar its WIF names, which is what a `privmx::crypto::PrivateKey` is and what a
+// `core::PrivateKey` is no longer. See the comment on that test.
+#include <privmx/crypto/ecc/ECC.hpp>
+#include <privmx/crypto/ecc/PrivateKey.hpp>
 
 using namespace privmx::endpoint;
 
@@ -22,7 +27,7 @@ protected:
      * that pin a vector say so by skipping rather than by quietly asserting the wrong build's answer.
      */
     static bool isSecp256k1Build() {
-        return privmx::endpoint::core::defaultKeyAlgorithm() == privmx::cryptoservice::AsymAlg::PrivmxSecp256k1;
+        return privmx::endpoint::core::defaultKeyAlgorithm() == privmx::cryptoservice::AsymAlg::secp256k1;
     }
 
     void SetUp() override {
@@ -35,12 +40,6 @@ protected:
     }
     std::shared_ptr<crypto::CryptoApi> cryptoApi;
     // Keys
-    std::string _PGPkey =
-    "-----BEGIN PGP PUBLIC KEY BLOCK-----\n"
-    "xk8EZ/jEchMFK4EEAAoCAwSEyo++5XMwfoPCwDUOEIsHtjS9uG1oSb+9cR0/nyJZ\n"
-    "cwm8oTdBqHcksITfIiKdyhGLPP3MvGGlpu4uevoM7cVZ\n"
-    "=LRYU\n"
-    "-----END PGP PUBLIC KEY BLOCK-----\n";
     // Seed material, named after the BIP-39 vector it came from. BIP-39 itself is gone - it cannot
     // express a post-quantum identity - but the seeds it produced are still useful fixed inputs to
     // the extended-key cases below, which is all they are used for now.
@@ -48,10 +47,22 @@ protected:
     // the algorithms and can hold a composed identity. BIP-32's own format has one key slot and no
     // algorithm field, so it cannot express that. The derivation is unchanged and still pinned
     // against the specification's numbers - see ExtKeyBip32VectorsTest.
+    // Both were re-pinned when the endpoint dropped pmx-crypto's `PrivmxSecp256k1` flavour for the
+    // standard `secp256k1`. That is a format change here, deliberately, for two reasons:
+    //
+    //  - the envelope records the algorithms in bytes 14 and 15 (`ExtKey::export_`), so naming a
+    //    different `AsymAlg` changes those bytes. The key material either side of them is identical
+    //    — same seed, same chain code, same derived keys, same WIF.
+    //  - the **public** part also grew by 32 bytes. That envelope stores the key as
+    //    `KeyFormat::Raw`, which for the PrivMX flavour was the 33-byte compressed point and for the
+    //    standard algorithm is the 65-byte uncompressed one. pmx-crypto picks that format, not us.
+    //
+    // Nothing is weaker — it is the same key written longer. If the size matters, the fix belongs in
+    // pmx-crypto's `ExtKey`, which could store the compressed point for EC algorithms.
     const std::string _ExtKey_privatePartAsBase58_withPassword =
-        "11157uBnWSDsKThuemijkbHRDg6b33U7mmePe7breLbiWU6xEWTaynVobtB6kYd9ygTiE8hDJw8vBbZc7g8cLmVeUHFm2rTwvm4JyhPLhhBeGpbYiWWj8XiyZ7FK";
+        "11157uBnWSDsKThuemkdKBBEMEcZdZineUPMHMGv9jDLSUfG34vKJVhaoWzskcnonT82opSLz8Fp7HVmdDUozffHbVQYg5avfcw4YEEERXMXLCjbG6A1wJR8Wx3z";
     const std::string _ExtKey_publicPartAsBase58_withPassword =
-        "11124CcKRXpzuMZCJbC7nrHrqmaXQyT25eNdR6hdVUWErPX7NUyX83Yeu1EtFKb1taetJScyUPRsUYjJNX";
+        "111KBTLbrvKo6UsZMpZAZ1nuSs68dLv9n2Davj9bzU2ND7xQt2BgpoC9mkah4qik5rNorA8LnnxkPAuZGa17S1Rs5TA6XJFLv8gjGZ9rVZi2oVYVxp3pLb2YvATrd";
     const std::string _BIP39_seed_withoutPassword = privmx::utils::Hex::toString(
         "69aee18924f7e6724a7598d49813cfa4eadd31b7671367c7f6de784479d75e1aa4904a498b75e9bcde322bd1011d205d3051ba43c3b4c3a3296451b1a36044f7"
     );
@@ -64,7 +75,11 @@ protected:
     const std::string _BIP39_publicKeyBase58DER_withPassword_untaggedExtKey =
         "67r77s6cs14ErtuLqCv4cgsHUm7dQTvGKx3Mb5DxSXCAUuPygY";
     const std::string _BIP39_publicKeyBase58DERAddress_withPassword = "1NbGbcmEVw8nUsRmfeN6m1GQtJX62BwRyS";
-    const std::string _BIP39_privateKeyWIF_withPassword = "L4eMAP7f7PSGCY8fNVMv66JDczN6wDnGv4ZL2nwf4kTZxvmtp8D6";
+    // The same key as the WIF this vector used to carry
+    // ("L4eMAP7f7PSGCY8fNVMv66JDczN6wDnGv4ZL2nwf4kTZxvmtp8D6"), in the one private-key encoding the
+    // endpoint has since 3.0.0: `Base58Check(tag || secret)`. WIF is gone because it can only hold a
+    // bare curve scalar — see `core::PrivateKey::toBase58`.
+    const std::string _BIP39_privateKey_withPassword = "5TGq8i8m8vwnZY5hTgrxLtao8eCGF2L5CyCXCEttfSUxkqxDveQ";
     const std::string _BIP39_chainCode_withPassword = privmx::utils::Hex::toString(
         "acfe0e248220d8879beb8c2ba570098b118a5e3b20912cbcdb073422ca96fbd3"
     );
@@ -83,77 +98,92 @@ TEST_F(CryptoTest, verifySignature) {
     EXPECT_THROW({
         cryptoApi->verifySignature(core::Buffer::from("data"), sign, "8Qsc1FF9xQp3ziWLEVpAoAp4RcpBpiQ4E9oBbuKfwdqRC5KpHq");
     }, core::Exception);
-    bool status;
-    EXPECT_NO_THROW({
-       status = cryptoApi->verifySignature(core::Buffer::from("data"), sign, "L5vkdRVHpz99Wohor79hWczzv7LmWAoVQ3axynJ7fQATA7szwGWe");
-    });
-    EXPECT_EQ(status, true);
+
+    // The positive case is generated rather than pinned. It used to be a fixed 0x81 key and its
+    // signature, but 0x81 named a *bare* secp256k1 key and that tag is retired — an identity now
+    // carries an X25519 half as well, so no such pair can be written down any more. The byte
+    // formats are pinned where they belong, in EccVectorsTest; what this test is for is the API
+    // plumbing, which a freshly minted key exercises just as well.
+    const std::string priv = cryptoApi->generatePrivateKey(std::nullopt);
+    const std::string pub = cryptoApi->derivePublicKey(priv);
+    const core::Buffer freshSign = cryptoApi->signData(core::Buffer::from("data"), priv);
+
+    bool status = false;
+    EXPECT_NO_THROW({ status = cryptoApi->verifySignature(core::Buffer::from("data"), freshSign, pub); });
+    EXPECT_TRUE(status);
+    EXPECT_FALSE(cryptoApi->verifySignature(core::Buffer::from("other data"), freshSign, pub));
 }
 
 TEST_F(CryptoTest, signData) {
-    if (!isSecp256k1Build()) GTEST_SKIP() << "fixed secp256k1 vector; this build generates other keys";
+    // No longer guarded to a secp256k1 build, and no longer pinned to a key written down here. The
+    // fixtures were a 0x81 public key and the private key matching it; 0x81 is retired, and an
+    // identity's signing half is now derived from its secret rather than being the secret's own
+    // scalar, so no such pair can be written down. This is an API-plumbing test — the byte formats
+    // are pinned in EccVectorsTest — so it mints what it needs and works on every build.
     EXPECT_THROW({
-        cryptoApi->signData(core::Buffer::from("data"), "L5vkdRVHpz99Wohor79hWczzv7LmWAoVQ3axynJ7fQATA7szwGWe");
+        cryptoApi->signData(core::Buffer::from("data"), "not-a-private-key");
     }, core::Exception);
+
+    const std::string priv = cryptoApi->generatePrivateKey(std::nullopt);
+    const std::string pub = cryptoApi->derivePublicKey(priv);
+
     core::Buffer sign;
-    EXPECT_NO_THROW({
-        sign = cryptoApi->signData(core::Buffer::from("data"), "L2TUveYrXgohLcLVcvrYd48Nwy25cZNGEuGYjxwWnai2uW9KNpPb");
-    });
-    bool status;
-    EXPECT_NO_THROW({
-       status = cryptoApi->verifySignature(core::Buffer::from("data"), sign, "L5vkdRVHpz99Wohor79hWczzv7LmWAoVQ3axynJ7fQATA7szwGWe");
-    });
-    EXPECT_EQ(status, true);
-} 
+    EXPECT_NO_THROW({ sign = cryptoApi->signData(core::Buffer::from("data"), priv); });
+    bool status = false;
+    EXPECT_NO_THROW({ status = cryptoApi->verifySignature(core::Buffer::from("data"), sign, pub); });
+    EXPECT_TRUE(status);
+    EXPECT_FALSE(cryptoApi->verifySignature(core::Buffer::from("other"), sign, pub));
+}
 
 TEST_F(CryptoTest, generatePrivateKey) {
-    std::string keyInWIF;
+    std::string privKey;
     EXPECT_NO_THROW({
-        keyInWIF = cryptoApi->generatePrivateKey(std::nullopt);
+        privKey = cryptoApi->generatePrivateKey(std::nullopt);
     });
     EXPECT_NO_THROW({
-        privmx::endpoint::core::PrivateKey::fromWIF(keyInWIF);
+        privmx::endpoint::core::PrivateKey::fromBase58(privKey);
     });
 }
 
 TEST_F(CryptoTest, derivePrivateKey) {
-    std::string keyInWIF;
+    std::string privKey;
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wdeprecated-declarations"
     EXPECT_NO_THROW({
-        keyInWIF = cryptoApi->derivePrivateKey("pass","salt");
+        privKey = cryptoApi->derivePrivateKey("pass","salt");
     });
 #pragma GCC diagnostic pop
     EXPECT_NO_THROW({
-        privmx::endpoint::core::PrivateKey::fromWIF(keyInWIF);
+        privmx::endpoint::core::PrivateKey::fromBase58(privKey);
     });
-    EXPECT_EQ(keyInWIF, "L2TUveYrXgohLcLVcvrYd48Nwy25cZNGEuGYjxwWnai2uW9KNpPb");
+    // Re-pinned at 3.0.0: the same key, in the tagged encoding that replaced WIF. The derivation
+    // from password and salt is unchanged — only how the result is spelled.
+    EXPECT_EQ(privKey, "5Sn62syWxaQqzUW8SRo269x8TtqsHbKAVUMrqfN3fQGqGNNm6BH");
 }
 
 TEST_F(CryptoTest, derivePrivateKey2) {
-    std::string keyInWIF;
+    std::string privKey;
     EXPECT_NO_THROW({
-        keyInWIF = cryptoApi->derivePrivateKey2("pass","salt");
+        privKey = cryptoApi->derivePrivateKey2("pass","salt");
     });
     EXPECT_NO_THROW({
-        privmx::endpoint::core::PrivateKey::fromWIF(keyInWIF);
+        privmx::endpoint::core::PrivateKey::fromBase58(privKey);
     });
-    EXPECT_EQ(keyInWIF, "L1PtGzD2iLGT3vPQkDGqKhrYCxjBQzfnVzG1D4cTuGnPvPqZEtTP");
+    // Re-pinned at 3.0.0, as in `derivePrivateKey` above.
+    EXPECT_EQ(privKey, "5SY8c2xehmcoD1Kv1LuRozNdkS3SmnV2PpyXuzKYTn3KbBtFPok");
 }
 
 TEST_F(CryptoTest, derivePublicKey) {
-    if (!isSecp256k1Build()) GTEST_SKIP() << "fixed secp256k1 vector; this build generates other keys";
-    EXPECT_THROW({
-        cryptoApi->derivePublicKey("L5vkdRVHpz99Wohor79hWczzv7LmWAoVQ3axynJ7fQATA7szwGWe");
-    }, core::Exception);
+    // A public key is not a private key, whatever its encoding.
+    EXPECT_THROW({ cryptoApi->derivePublicKey("not-a-private-key"); }, core::Exception);
+
+    const std::string priv = cryptoApi->generatePrivateKey(std::nullopt);
     std::string keyInBase58DER;
-    EXPECT_NO_THROW({
-        keyInBase58DER = cryptoApi->derivePublicKey("L2TUveYrXgohLcLVcvrYd48Nwy25cZNGEuGYjxwWnai2uW9KNpPb");
-    });
-    EXPECT_NO_THROW({
-        privmx::endpoint::core::PublicKey::fromBase58DER(keyInBase58DER);
-    });
-    EXPECT_EQ(keyInBase58DER, "L5vkdRVHpz99Wohor79hWczzv7LmWAoVQ3axynJ7fQATA7szwGWe");
+    EXPECT_NO_THROW({ keyInBase58DER = cryptoApi->derivePublicKey(priv); });
+    EXPECT_NO_THROW({ privmx::endpoint::core::PublicKey::fromBase58DER(keyInBase58DER); });
+    // Deriving twice from the same private key gives the same public key — the property that makes
+    // this a function. The value itself is not pinned here; see EccVectorsTest for the byte formats.
+    EXPECT_EQ(keyInBase58DER, cryptoApi->derivePublicKey(priv));
 }
 
 TEST_F(CryptoTest, generateKeySymmetric) {
@@ -196,33 +226,28 @@ TEST_F(CryptoTest, decryptDataSymmetric_refusesA2xBlob) {
     );
 }
 
-TEST_F(CryptoTest, convertPEMKeytoWIFKey) {
+TEST_F(CryptoTest, convertPEMKeyToPrivateKey) {
     std::string PEMkey;
     PEMkey += "-----BEGIN EC PRIVATE KEY-----\n";
     PEMkey += "MHcCAQEEIDn+OxAnJ2hpn6DvIKPd7pZP7+icpLeob5rgkfqhhvvgoAoGCCqGSM49\n";
     PEMkey += "AwEHoUQDQgAEpjMTeBBo5FaUueJ2xdkVNDaxYYnl3PGkUMvlel20gGLuQJ8PubAd\n";
     PEMkey += "UEgv4yQFIxwLTNp7QlYqdaQTRbGjAblu9g==\n";
     PEMkey += "-----END EC PRIVATE KEY-----\n";
-    std::string keyInWIF;
+    std::string privKey;
     EXPECT_NO_THROW({
-        keyInWIF = cryptoApi->convertPEMKeytoWIFKey(PEMkey);
+        privKey = cryptoApi->convertPEMKeyToPrivateKey(PEMkey);
     });
     EXPECT_NO_THROW({
-        privmx::endpoint::core::PrivateKey::fromWIF(keyInWIF);
+        privmx::endpoint::core::PrivateKey::fromBase58(privKey);
     });
-    EXPECT_EQ(keyInWIF, "KyASahKYZjCyKJBB7ixVQbrQ7o56Vxo2PJgCuTL3YLFGBqxfPFAC");
+    // Tagged, not a WIF, despite the name: the conversion yields an identity, and an identity is a
+    // signing key plus an X25519 key, which a WIF cannot express. See `PrivateKey::toBase58`.
+    EXPECT_EQ(privKey, "5S2oeEYJHAVDHPwCrd9Q1yU3HtQGbajMQ8HhpBozfLzoHq6gd3d");
 }
 
-TEST_F(CryptoTest, convertPGPAsn1KeyToBase58DERKey) {
-    std::string keyInBase58DER;
-    EXPECT_NO_THROW({
-        keyInBase58DER = cryptoApi->convertPGPAsn1KeyToBase58DERKey(_PGPkey);
-    });
-    EXPECT_NO_THROW({
-        privmx::endpoint::core::PublicKey::fromBase58DER(keyInBase58DER);
-    });
-    EXPECT_EQ(keyInBase58DER, "L5vBUKhJ9qrxwTwuHd7AYiaVRRQJVKsbYFpbkF6KsrF1wzq3tQbQ");
-}
+// `convertPGPAsn1KeyToBase58DERKey` was removed at 3.0.0, so there is nothing left to test here.
+// A PGP block holds a bare signing key, and an identity now needs an X25519 agreement half that no
+// public key can yield — see the note left in `KeyConverter.cpp`.
 
 TEST_F(CryptoTest, ExtKey_fromSeed) {
     privmx::endpoint::crypto::ExtKey ext_key;
@@ -321,7 +346,7 @@ TEST_F(CryptoTest, ExtKey_getPrivateKey) {
     EXPECT_NO_THROW({
         privateKey = ext_key.getPrivateKey();
     });
-    EXPECT_EQ(privateKey, _BIP39_privateKeyWIF_withPassword);
+    EXPECT_EQ(privateKey, _BIP39_privateKey_withPassword);
 }
 
 TEST_F(CryptoTest, ExtKey_getPublicKey) {
@@ -345,7 +370,7 @@ TEST_F(CryptoTest, ExtKey_getPrivateEncKey) {
     EXPECT_NO_THROW({
         privateEncKey = ext_key.getPrivateEncKey();
     });
-    privmx::endpoint::core::PrivateKey key = privmx::endpoint::core::PrivateKey::fromWIF(_BIP39_privateKeyWIF_withPassword);
+    privmx::endpoint::core::PrivateKey key = privmx::endpoint::core::PrivateKey::fromBase58(_BIP39_privateKey_withPassword);
     EXPECT_EQ(privateEncKey.stdString(),key.getPrivateEncKey());
 }
 
@@ -375,14 +400,21 @@ TEST_F(CryptoTest, ExtKey_getChainCode) {
 }
 
 TEST_F(CryptoTest, ExtKey_verifyCompactSignatureWithHash) {
-    if (!isSecp256k1Build()) GTEST_SKIP() << "fixed secp256k1 vector; this build generates other keys";
     privmx::endpoint::crypto::ExtKey ext_key;
     EXPECT_NO_THROW({
         ext_key =  privmx::endpoint::crypto::ExtKey::fromSeed(core::Buffer::from(_BIP39_seed_withPassword));
     });
-    auto privateKey = privmx::endpoint::core::PrivateKey::fromWIF(ext_key.getPrivateKey());
-    auto sign = privateKey.signToCompactSignatureWithHash("test");
+    // Signed through the legacy key type, not `core::PrivateKey`. `getPrivateKey()` hands out the
+    // signing half as a WIF, i.e. that half's own scalar — which is exactly what a
+    // `privmx::crypto::PrivateKey` is. A `core::PrivateKey` built from the same WIF would *derive* a
+    // fresh identity from the secret instead, and its public key would not be the one this ext key
+    // verifies with. What is under test is that signing and verifying agree over one key.
+    const std::string secret = core::decodePrivateKey(ext_key.getPrivateKey()).secret;
+    const auto signingHalf = privmx::crypto::PrivateKey(privmx::crypto::ECC::fromPrivateKey(secret));
+    const std::string sign = signingHalf.signToCompactSignatureWithHash("test");
+
     EXPECT_TRUE(ext_key.verifyCompactSignatureWithHash(core::Buffer::from("test"), core::Buffer::from(sign)));
+    EXPECT_FALSE(ext_key.verifyCompactSignatureWithHash(core::Buffer::from("other"), core::Buffer::from(sign)));
 }
 
 TEST_F(CryptoTest, ExtKey_isPrivate) {

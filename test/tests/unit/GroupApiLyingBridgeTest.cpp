@@ -2396,7 +2396,7 @@ TEST_F(GroupApiLyingBridge, SECURITY_ARenewalIsSignedWithTheNewKeyAndClimbsWithT
     const PrivateKey previous = changeKeyOf(bridge, clients, "bob");
     EXPECT_THROW(client("bob").resolveGroupPrivKey(groupId), core::EncryptionKeyValidationException);
 
-    EXPECT_TRUE(client("bob").renewLeaf(groupId, previous.toWIF()));
+    EXPECT_TRUE(client("bob").renewLeaf(groupId, previous.toBase58()));
     ASSERT_EQ(sent(bridge), 1u);
     const CommitStatement renewal = TreeCommits::fromWire(bridge.received.back());
     EXPECT_EQ(renewal.op, CommitOp::SelfUpdate);
@@ -2415,7 +2415,7 @@ TEST_F(GroupApiLyingBridge, SECURITY_AfterRenewalThePreviousKeyOpensNoCurrentEdg
     quiet = true;
     const std::string groupId = createGroup({"alice", "bob", "carol"});
     const PrivateKey previous = changeKeyOf(bridge, clients, "bob");
-    ASSERT_TRUE(client("bob").renewLeaf(groupId, previous.toWIF()));
+    ASSERT_TRUE(client("bob").renewLeaf(groupId, previous.toBase58()));
     TreeKeyCache cache;
     TreeKeys keys(cache);
     const TreeGroupState served = GroupKeyResolver::toTreeState(bridge.serve("bob", true));
@@ -2541,7 +2541,7 @@ TEST_F(GroupApiLyingBridge, SECURITY_AManagerWhoChangedKeyAndAdoptedCannotRemove
     expectRefusedUntilRenewal(alice, bridge, groupId, "bob");
     expectRefusedUntilRenewal(alice, bridge, groupId, "carol");
 
-    ASSERT_TRUE(alice.renewLeaf(groupId, previous.toWIF()));
+    ASSERT_TRUE(alice.renewLeaf(groupId, previous.toBase58()));
     EXPECT_NO_THROW(alice.removeGroupMembers(groupId, {"bob"}));
     expectRemoved(bridge, "bob");
     EXPECT_NO_THROW(client("carol").resolveGroupPrivKey(groupId, 1)) << "the removal after renewing cut the history";
@@ -2576,7 +2576,7 @@ TEST_F(GroupApiLyingBridge, SECURITY_AGarblerCannotBlockItsRemovalByAManagerThat
     const std::string groupId = createGroup({"alice", "bob", "carol"});
     const PrivateKey previous = changeKeyOf(bridge, clients, "alice");
     GroupApiImpl& alice = clientAdopting("alice", previous);
-    ASSERT_TRUE(alice.renewLeaf(groupId, previous.toWIF()));
+    ASSERT_TRUE(alice.renewLeaf(groupId, previous.toBase58()));
     selfUpdateBy("bob");
     garbleLeafEdgeOf(bridge, "alice", "bob");
     EXPECT_NO_THROW(alice.removeGroupMembers(groupId, {"bob"}));
@@ -2592,7 +2592,7 @@ TEST_F(GroupApiLyingBridge, SECURITY_AMemberCannotBlockItsRemovalByWrappingARene
     const std::string groupId = createGroup({"alice", "bob", "carol"});
     const PrivateKey previous = changeKeyOf(bridge, clients, "alice");
     GroupApiImpl& alice = clientAdopting("alice", previous);
-    ASSERT_TRUE(alice.renewLeaf(groupId, previous.toWIF()));
+    ASSERT_TRUE(alice.renewLeaf(groupId, previous.toBase58()));
     selfUpdateBy("bob");
     rewrapLeafEdgeOf(bridge, "alice", "bob", previous.getPublicKey());
     {
@@ -2612,7 +2612,7 @@ TEST_F(GroupApiLyingBridge, SECURITY_ARenewalWithAKeyThatDoesNotOpenTheLeafCommi
     const std::string groupId = createGroup({"alice", "bob", "carol"});
     changeKeyOf(bridge, clients, "bob");
     EXPECT_THROW(
-        client("bob").renewLeaf(groupId, PrivateKey::generateRandom().toWIF()), core::EncryptionKeyValidationException
+        client("bob").renewLeaf(groupId, PrivateKey::generateRandom().toBase58()), core::EncryptionKeyValidationException
     );
     EXPECT_EQ(sent(bridge), 0u);
     try {
@@ -2630,7 +2630,7 @@ TEST_F(GroupApiLyingBridge, SECURITY_AFailedRenewalLeavesNoGrantKeyCached) {
     const std::string groupId = createGroup({"alice", "bob", "carol"});
     const PrivateKey previous = changeKeyOf(bridge, clients, "bob");
     bridge.listedKeys.emplace("carol", PrivateKey::generateRandom());
-    EXPECT_THROW(client("bob").renewLeaf(groupId, previous.toWIF()), core::UserVerificationFailureException);
+    EXPECT_THROW(client("bob").renewLeaf(groupId, previous.toBase58()), core::UserVerificationFailureException);
     EXPECT_EQ(sent(bridge), 0u);
     EXPECT_THROW(client("bob").resolveGroupPrivKey(groupId, 1), core::EncryptionKeyValidationException);
     EXPECT_THROW(client("bob").resolveGroupPrivKey(groupId), core::EncryptionKeyValidationException);
@@ -2643,10 +2643,10 @@ TEST_F(GroupApiLyingBridge, SECURITY_ARenewalWrapsOthersOnlyToKeysTheVerifierVou
     const std::string groupId = createGroup({"alice", "bob", "carol"});
     const PrivateKey previous = changeKeyOf(bridge, clients, "bob");
     bridge.listedKeys.emplace("carol", PrivateKey::generateRandom());
-    EXPECT_THROW(client("bob").renewLeaf(groupId, previous.toWIF()), core::UserVerificationFailureException);
+    EXPECT_THROW(client("bob").renewLeaf(groupId, previous.toBase58()), core::UserVerificationFailureException);
     EXPECT_EQ(bridge.tree.commits.size(), 1u) << "nothing committed";
     bridge.listedKeys.clear();
-    EXPECT_TRUE(client("bob").renewLeaf(groupId, previous.toWIF()));
+    EXPECT_TRUE(client("bob").renewLeaf(groupId, previous.toBase58()));
 }
 
 TEST_F(GroupApiLyingBridge, ARenewalOfALeafThatAlreadyOpensCommitsNothing) {
@@ -2655,7 +2655,7 @@ TEST_F(GroupApiLyingBridge, ARenewalOfALeafThatAlreadyOpensCommitsNothing) {
     const std::string groupId = createGroup({"alice", "bob", "carol"});
     const PrivateKey previous = changeKeyOf(bridge, clients, "bob");
     selfUpdateBy("carol");
-    EXPECT_FALSE(client("bob").renewLeaf(groupId, previous.toWIF()));
+    EXPECT_FALSE(client("bob").renewLeaf(groupId, previous.toBase58()));
     EXPECT_EQ(sent(bridge), 0u);
     EXPECT_EQ(bridge.tree.commits.size(), 2u);
 }
@@ -2665,7 +2665,7 @@ TEST_F(GroupApiLyingBridge, ACommitBeforeTheDirectoryChangeIsOpenedByThePrevious
     const std::string groupId = createGroup({"alice", "bob", "carol"});
     selfUpdateBy("carol"); // wraps bob's leaf to the key he holds now
     const PrivateKey previous = changeKeyOf(bridge, clients, "bob");
-    EXPECT_TRUE(client("bob").renewLeaf(groupId, previous.toWIF()));
+    EXPECT_TRUE(client("bob").renewLeaf(groupId, previous.toBase58()));
     clients.erase("bob");
     EXPECT_NO_THROW(client("bob").resolveGroupPrivKey(groupId));
 }
@@ -2675,9 +2675,9 @@ TEST_F(GroupApiLyingBridge, SECURITY_ARenewalRefusesAStateRolledBackBelowThePin)
     const std::string groupId = createGroup({"alice", "bob", "carol"});
     const PrivateKey previous = changeKeyOf(bridge, clients, "bob");
     const Bridge beforeRenewal = bridge;
-    ASSERT_TRUE(client("bob").renewLeaf(groupId, previous.toWIF())); // pins the renewal
+    ASSERT_TRUE(client("bob").renewLeaf(groupId, previous.toBase58())); // pins the renewal
     rollBackTo(beforeRenewal);
-    EXPECT_THROW(client("bob").renewLeaf(groupId, previous.toWIF()), GroupHistoryForkException);
+    EXPECT_THROW(client("bob").renewLeaf(groupId, previous.toBase58()), GroupHistoryForkException);
     EXPECT_EQ(sent(bridge), 1u) << "nothing committed on the rolled-back state";
 }
 
@@ -2688,10 +2688,10 @@ TEST_F(GroupApiLyingBridge, SECURITY_AnOldKeySessionCannotRenewAfterTheDirectory
     const std::unique_ptr<Client> oldSession = std::move(clients.at("bob"));
     const PrivateKey previous = bridge.users.at("bob");
     bridge.changeUserKey("bob", PrivateKey::generateRandom());
-    EXPECT_ANY_THROW(oldSession->api->renewLeaf(groupId, PrivateKey::generateRandom().toWIF()));
+    EXPECT_ANY_THROW(oldSession->api->renewLeaf(groupId, PrivateKey::generateRandom().toBase58()));
     EXPECT_ANY_THROW(oldSession->api->rotateGroupKey(groupId));
     EXPECT_EQ(sent(bridge), 0u) << "the bridge refused the old key's session before any commit";
-    EXPECT_THROW(oldSession->api->renewLeaf(groupId, previous.toWIF()), core::InvalidParamsException)
+    EXPECT_THROW(oldSession->api->renewLeaf(groupId, previous.toBase58()), core::InvalidParamsException)
         << "the previous key is the session's own";
 }
 
@@ -2702,10 +2702,10 @@ TEST_F(GroupApiLyingBridge, AOneMemberGroupRenews) {
     );
     const PrivateKey grant = client("bob").resolveGroupPrivKey(groupId);
     const PrivateKey previous = changeKeyOf(bridge, clients, "bob");
-    EXPECT_TRUE(client("bob").renewLeaf(groupId, previous.toWIF()));
+    EXPECT_TRUE(client("bob").renewLeaf(groupId, previous.toBase58()));
     clients.erase("bob");
     EXPECT_EQ(client("bob").resolveGroupPrivKey(groupId).getPublicKey(), grant.getPublicKey());
-    EXPECT_FALSE(client("bob").renewLeaf(groupId, previous.toWIF())) << "renewed already";
+    EXPECT_FALSE(client("bob").renewLeaf(groupId, previous.toBase58())) << "renewed already";
 }
 
 // Pins that outlive a GroupApi, through the application's PinStore
@@ -3386,7 +3386,7 @@ TEST_F(GroupApiLyingBridge, SECURITY_ARenewalAdoptsThePreviousKeysPinsFirst) {
     clients.erase("bob");
     const PrivateKey previous = changeKeyOf(bridge, clients, "bob");
     rollBackTo(atSeq1);
-    EXPECT_THROW(client("bob").renewLeaf(groupId, previous.toWIF()), GroupHistoryForkException);
+    EXPECT_THROW(client("bob").renewLeaf(groupId, previous.toBase58()), GroupHistoryForkException);
     EXPECT_EQ(sent(bridge), 0u);
 }
 
@@ -3408,7 +3408,7 @@ TEST_F(GroupApiLyingBridge, SECURITY_AdoptionNeverLowersAFirstContactToTheOlderR
     ASSERT_EQ(GroupApiImplTestAccess::pinnedSeq(client("bob"), groupId), 3u);
     rollBackTo(beforeRemoval);
     const std::size_t before = sent(bridge);
-    EXPECT_ANY_THROW(client("bob").renewLeaf(groupId, previous.toWIF()));
+    EXPECT_ANY_THROW(client("bob").renewLeaf(groupId, previous.toBase58()));
     EXPECT_EQ(sent(bridge), before) << "nothing planned on the pre-removal state";
     EXPECT_EQ(GroupApiImplTestAccess::pinnedSeq(client("bob"), groupId), 3u);
     const auto stored = storedPin(groupId, bridge.users.at("bob"));
@@ -3427,7 +3427,7 @@ TEST_F(GroupApiLyingBridge, AFirstContactAboveThePreviousKeysRecordStaysUsable) 
     selfUpdateBy("carol");
     client("alice").removeGroupMembers(groupId, {"carol"});
     client("bob").getGroup(groupId);
-    EXPECT_NO_THROW(client("bob").renewLeaf(groupId, previous.toWIF()));
+    EXPECT_NO_THROW(client("bob").renewLeaf(groupId, previous.toBase58()));
     EXPECT_EQ(GroupApiImplTestAccess::pinnedSeq(client("bob"), groupId), 3u);
     EXPECT_EQ(client("bob").getGroup(groupId).statusCode, 0);
     ASSERT_TRUE(GroupApiImplTestAccess::savePins(client("bob")));

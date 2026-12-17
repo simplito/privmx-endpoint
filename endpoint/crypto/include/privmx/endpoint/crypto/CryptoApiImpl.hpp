@@ -34,11 +34,10 @@ public:
     core::Buffer generateKeySymmetric();
     core::Buffer encryptDataSymmetric(const core::Buffer& data, const core::Buffer& key);
     core::Buffer decryptDataSymmetric(const core::Buffer& data, const core::Buffer& key);
-    std::string convertPEMKeytoWIFKey(const std::string& keyPEM);
-    std::string convertPGPAsn1KeyToBase58DERKey(const std::string& keyPGP);
+    std::string convertPEMKeyToPrivateKey(const std::string& keyPEM);
 
 private:
-    /// Returns the key in WIF format — the reasoning is at the definition.
+    /// Returns the key as `Base58Check(tag || secret)` — the reasoning is at the definition.
     std::string getPrivKeyFromSeed(const std::string& seed, size_t rounds);
 };
 

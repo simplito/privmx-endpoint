@@ -105,10 +105,10 @@ protected:
     // bridge rightly refusing an identity the context is not made of.
     Identity newIdentity(const std::string& userId) {
         const core::PrivateKey key = core::PrivateKey::generateRandomLike(
-            core::PrivateKey::fromWIF(privKeyOf(1)).getPublicKey()
+            core::PrivateKey::fromBase58(privKeyOf(1)).getPublicKey()
         );
         return Identity{
-            .userId = userId, .privKey = key.toWIF(), .pubKey = key.getPublicKey().toBase58DER()
+            .userId = userId, .privKey = key.toBase58(), .pubKey = key.getPublicKey().toBase58DER()
         };
     }
     static core::UserWithPubKey asMember(const Identity& identity) {

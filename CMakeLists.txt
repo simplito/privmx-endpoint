@@ -50,17 +50,22 @@ message(STATUS "Crypto suite for writing - PRIVMX_DEFAULT_CRYPTO_SUITE=${PRIVMX_
 # Algorithm new identity keys are generated with. A third axis, independent of the two below: those
 # pick how container data is written, this picks what a user *is*.
 #
-# "ed25519" is really Ed25519 for signatures plus X25519 for key agreement, carried as one tagged key —
-# Ed25519 alone cannot be an identity here, because container keys reach a member by Diffie-Hellman.
-# It keeps the short name it was introduced under; "ed25519x25519mlkem768" names all three of its
-# algorithms because there the composition is the point.
+# **Every identity is a signing key plus an X25519 key.** A container key reaches a member by being
+# wrapped to their public key, that wrap encapsulates, and X25519 is the only curve here that can —
+# Ed25519 has no Diffie-Hellman at all, and OpenSSL refuses to encapsulate to secp256k1. So each name
+# below is shorthand for a composition: "secp256k1" is secp256k1 signing plus X25519 agreement, and
+# "ed25519" likewise. "ed25519x25519mlkem768" spells all three out because there the composition is
+# the point.
 # Reading is unaffected: a key says which algorithm it is, so a client built one way still reads keys
 # made the other way.
 set(PRIVMX_DEFAULT_KEY_ALGORITHM "secp256k1" CACHE STRING "Algorithm used for new identity keys")
 set_property(CACHE PRIVMX_DEFAULT_KEY_ALGORITHM PROPERTY STRINGS "secp256k1" "ed25519" "ed25519x25519mlkem768")
 
 if(PRIVMX_DEFAULT_KEY_ALGORITHM STREQUAL "secp256k1")
-    set(PRIVMX_DEFAULT_KEY_ALGORITHM_TAG 0x81)
+    # 0x84, not 0x81: that tag named a *bare* secp256k1 key, the one shape a wrap cannot be addressed
+    # to. It is retired rather than redefined, so a key written under it fails as unknown instead of
+    # being read as a composed identity. See KEY_ALGORITHMS in KeyFormats.cpp.
+    set(PRIVMX_DEFAULT_KEY_ALGORITHM_TAG 0x84)
 elseif(PRIVMX_DEFAULT_KEY_ALGORITHM STREQUAL "ed25519")
     set(PRIVMX_DEFAULT_KEY_ALGORITHM_TAG 0x82)
 elseif(PRIVMX_DEFAULT_KEY_ALGORITHM STREQUAL "ed25519x25519mlkem768")

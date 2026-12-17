@@ -105,7 +105,7 @@ enum func_enum {
     crypto_generateKeySymmetric,
     crypto_encryptDataSymmetric,
     crypto_decryptDataSymmetric,
-    crypto_convertPEMKeytoWIFKey,
+    crypto_convertPEMKeyToPrivateKey,
     //  crypto extKey
     extkey_fromSeed,
     extkey_fromBase58,

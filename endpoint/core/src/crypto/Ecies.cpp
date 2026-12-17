@@ -31,15 +31,20 @@ namespace {
  * Wrapping to an identity whose agreement half is a 25519 key.
  *
  * This used to be built here by hand — a Diffie-Hellman, an ML-KEM encapsulation concatenated onto
- * it, a KDF and a `CryptoSuite` frame — because pmx-crypto's `seal` could not take an X25519 key at
- * all. That is fixed, and `seal(SealParams, ...)` turns out to be the better construction anyway:
- * it encapsulates to **both** halves of a composed identity, draws a random IV instead of deriving
- * one from the plaintext, and signs the message rather than leaving authentication implicit in the
- * agreement.
+ * it, a KDF and a `CryptoSuite` frame. Not because pmx-crypto was broken: `seal` had only the
+ * backward-compatible overload then, which is key *derivation* and documented as working on
+ * classical Elliptic Curve algorithms alone, so an X25519 key had no path through it at all.
+ *
+ * `seal(SealParams, ...)` is that path, and it is the better construction besides: it encapsulates
+ * to **both** halves of a composed identity, draws a random IV instead of deriving one from the
+ * plaintext, and signs the message rather than leaving authentication implicit in the agreement.
  *
  * So this file no longer composes anything. What is left is choosing the key the wrap is addressed
  * to, which is the one thing pmx-crypto cannot do for us: the endpoint keeps a composed identity as
  * separate halves, and a hybrid wrap wants them as one key.
+ *
+ * The one branch that stays on the old overload is secp256k1, which cannot encapsulate at all —
+ * see `legacySeal` below for why, and for what would have to change to retire it.
  */
 
 /**
@@ -130,7 +135,6 @@ void assertSameCurve(const PublicKey& pub, const PrivateKey& sender, const std::
     }
 }
 
-
 } // namespace
 
 std::string Ecies::encrypt(const PublicKey& pub, const std::string& data, const PrivateKey& privForSignature) {
@@ -139,14 +143,10 @@ std::string Ecies::encrypt(const PublicKey& pub, const std::string& data, const 
             throw MalformedEncryptionKeyException("ecies encrypt with an empty key");
         }
         assertSameCurve(pub, privForSignature, "ecies encrypt");
-        if (keyAlgorithmNeedsAgreementKey(pub.algorithm())) {
-            // Signed with the identity's **signing** half, not the agreement one: X25519 cannot
-            // sign, and it is the signature that lets `sealedBy` attribute a wrap without opening it.
-            return keyString(
-                sealTarget(pub)->seal(wrapParams(), keyBytes(data), privForSignature.impl())
-            );
-        }
-        return keyString(pub.agreementImpl()->seal(keyBytes(data), privForSignature.agreementImpl()));
+        // One construction for every identity. Signed with the identity's **signing** half, not the
+        // agreement one: X25519 cannot sign, and it is the signature that lets `sealedBy` attribute
+        // a wrap without opening it.
+        return keyString(sealTarget(pub)->seal(wrapParams(), keyBytes(data), privForSignature.impl()));
     });
 }
 
@@ -165,17 +165,11 @@ std::string Ecies::decrypt(
         if (pubOfSignature.has_value()) {
             assertSameCurve(pubOfSignature.value(), priv, "ecies decrypt");
         }
-        if (keyAlgorithmNeedsAgreementKey(priv.algorithm())) {
-            // `open` verifies the signature when a sender is named, and skips it when none is —
-            // `EncKeyEncryptorV1` has no sender to hand, and the wrap still opens for its recipient.
-            return keyString(openTarget(priv)->open(
-                wrapParams(), keyBytes(cipher), pubOfSignature.has_value() ? pubOfSignature->impl() : nullptr
-            ));
-        }
-        const std::shared_ptr<cs::IPublicKey> expectedSender = pubOfSignature.has_value() ?
-            pubOfSignature->agreementImpl() :
-            nullptr;
-        return keyString(priv.agreementImpl()->open(keyBytes(cipher), expectedSender));
+        // `open` verifies the signature when a sender is named, and skips it when none is —
+        // `EncKeyEncryptorV1` has no sender to hand, and the wrap still opens for its recipient.
+        return keyString(openTarget(priv)->open(
+            wrapParams(), keyBytes(cipher), pubOfSignature.has_value() ? pubOfSignature->impl() : nullptr
+        ));
     });
 }
 
@@ -214,14 +208,10 @@ bool Ecies::sealedBy(const std::string& cipherBase64, const std::string& senderB
             return false;
         }
         const std::string cipher = privmx::utils::Base64::toString(cipherBase64);
-        if (keyAlgorithmNeedsAgreementKey(sender.algorithm())) {
-            // Checks the signature, not just the sender field — so this answers "X sealed it",
-            // where the branch below only answers "the frame says X". The asymmetry is the two
-            // formats, not a decision: the legacy one carries no signature to check.
-            return sender.impl()->sealedBy(wrapParams(), keyBytes(cipher));
-        }
-        // The pmx-crypto frame: 'e' || sender DER || recipient DER || iv || ciphertext || tag.
-        const std::string der = sender.toDER();
-        return cipher.size() > 1 + der.size() && cipher.front() == 'e' && cipher.compare(1, der.size(), der) == 0;
+        // Checks the signature, not a sender field — so this answers "X sealed it", not "the frame
+        // says X". There is one wrap construction and it is signed, so that holds for every
+        // identity; the unsigned reading that used to live here for bare secp256k1 is gone with the
+        // bare secp256k1 identity itself.
+        return sender.impl()->sealedBy(wrapParams(), keyBytes(cipher));
     } catch (...) { return false; }
 }

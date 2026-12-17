@@ -108,7 +108,7 @@ TEST_F(GroupEnvelope, LadderRungIsNotAnEnvelope) {
     // took it, it would return a past epoch's private key as content, past every era-floor and pruning check.
     PrivateKey pastEpochKey = PrivateKey::generateRandom();
     std::string rung = core::Ecies::encrypt(
-        grantKey.getPublicKey(), pastEpochKey.toWIF(), PrivateKey::generateRandom()
+        grantKey.getPublicKey(), pastEpochKey.toBase58(), PrivateKey::generateRandom()
     );
 
     std::string forged;
@@ -479,7 +479,7 @@ TEST_F(GroupEnvelope, AnonymousFileIsNotALadderRungOracleEither) {
     // it needs the same domain separation — otherwise closing the hole for messages just moved it to files.
     PrivateKey pastEpochKey = PrivateKey::generateRandom();
     std::string rung = core::Ecies::encrypt(
-        grantKey.getPublicKey(), pastEpochKey.toWIF(), PrivateKey::generateRandom()
+        grantKey.getPublicKey(), pastEpochKey.toBase58(), PrivateKey::generateRandom()
     );
 
     std::string forged;

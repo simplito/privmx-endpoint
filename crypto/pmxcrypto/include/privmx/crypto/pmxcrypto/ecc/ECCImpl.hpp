@@ -26,8 +26,10 @@ namespace pmximpl {
 /**
  * @brief `privmx::crypto::ECCImpl` backed by pmx-crypto.
  *
- * The curve is secp256k1 in PrivMX's data formats — `AsymAlg::PrivmxSecp256k1`. That is not a
- * choice made here: the old stack knows one curve and never had a parameter for it.
+ * The curve is `AsymAlg::secp256k1`. That is not a choice made here: the old stack knows one curve
+ * and never had a parameter for it. The byte formats it expects — a bare 32 B scalar, a 33 B
+ * compressed point — are `KeyFormat::Seed` and `KeyFormat::Der`, which is why the calls name them
+ * rather than taking `Raw`.
  *
  * Keys are held as pmx-crypto's immutable handles, so copying shares them rather than duplicating
  * the underlying key — which is all `ECC` needs, since it only ever shared its impl pointer.

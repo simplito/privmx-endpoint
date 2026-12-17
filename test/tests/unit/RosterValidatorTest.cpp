@@ -117,7 +117,7 @@ TEST(RosterValidator, WhatItDeliberatelyDoesNotDo) {
     // but not a point on the curve, and "not a point" is a notion this curve has. Under another
     // identity algorithm the same gap exists but is reached differently, so this case describes the
     // build it was written for rather than asserting something false about the other.
-    if (privmx::endpoint::core::defaultKeyAlgorithm() != privmx::cryptoservice::AsymAlg::PrivmxSecp256k1) {
+    if (privmx::endpoint::core::defaultKeyAlgorithm() != privmx::cryptoservice::AsymAlg::secp256k1) {
         GTEST_SKIP() << "describes the secp256k1 curve check";
     }
     std::string der(33, '\0');
@@ -125,8 +125,12 @@ TEST(RosterValidator, WhatItDeliberatelyDoesNotDo) {
     for (std::size_t i = 1; i < der.size(); ++i) {
         der[i] = static_cast<char>(0xFF);   // x = 2^256-1 > p, so no point exists
     }
+    // An identity is two keys, so the encoding needs an agreement half as well. Any 32 bytes are a
+    // well-formed X25519 public key, which is the point: the failure has to come from the signing
+    // half's curve check, not from a malformed second half.
+    const std::string agreement(32, '\x01');
     const std::string encoded = privmx::endpoint::core::encodeTaggedPublicKey(
-        der, privmx::endpoint::core::defaultKeyAlgorithm()
+        der, privmx::endpoint::core::defaultKeyAlgorithm(), agreement
     );
     EXPECT_NO_THROW(Validator::validatePubKeyFormat(encoded, "field:pubKey"));
     EXPECT_THROW(Validator::validatePubKeyBase58DER(encoded, "field:pubKey"), privmx::endpoint::core::Exception);

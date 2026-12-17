@@ -117,7 +117,7 @@ public:
         const std::vector<EpochRegistryEntry>& registry
     );
 
-    // A rung's blob carries its span inside the ciphertext, `"pmx-rung\0" || u32(at) || u32(target) || WIF(key)`, so
+    // A rung's blob carries its span inside the ciphertext, `"pmx-rung\0" || u32(at) || u32(target) || base58(key)`, so
     // a rung relabelled by the bridge does not open and its sealer is not blamed for the relabelling.
     static std::string sealRung(
         const core::PrivateKey& key,

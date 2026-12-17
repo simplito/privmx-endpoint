@@ -28,9 +28,11 @@ namespace core {
  * `PrivateKey::algorithm()`) and operations on it follow **that**, not this constant — because
  * users' keys may be of any algorithm, not only the one we happen to generate with.
  *
- * `PrivmxSecp256k1` is secp256k1 with PrivMX's data formats: the private part as a bare 32 B, the
- * public key as 33 B compressed. Plain `secp256k1` uses different, longer forms, so it is not a
- * drop-in replacement.
+ * secp256k1 here is the standard `AsymAlg::secp256k1`. pmx-crypto also carries a `PrivmxSecp256k1`
+ * flavour of the same curve, differing only in what `KeyFormat::Raw` means — a bare 32 B scalar and
+ * a 33 B compressed point there, 97 B and 65 B here. Addressed as `KeyFormat::Seed` and
+ * `KeyFormat::Der` the two are byte-identical, so the endpoint names the formats explicitly and uses
+ * the standard algorithm. Nothing here should mention the flavour again.
  *
  * Chosen at build configuration time by `PRIVMX_DEFAULT_KEY_ALGORITHM`, expressed as the algorithm's
  * wire tag so that the build option and the encoding cannot drift apart. It affects **generation
@@ -77,12 +79,13 @@ bool isSupportedKeyAlgorithm(privmx::cryptoservice::AsymAlg algorithm);
 std::string messageToSignFor(privmx::cryptoservice::AsymAlg algorithm, const std::string& message);
 
 /// @brief A private key as it travels: the algorithm the encoding named, and the secret itself.
+///
+/// There is one encoding and it always carries a tag, so there is nothing else to report. The
+/// `wasWif` flag that used to be here went with WIF support — see `decodePrivateKey`.
 struct TaggedPrivateKey {
     privmx::cryptoservice::AsymAlg algorithm;
     /// The 32 secret bytes the identity is built from.
     std::string secret;
-    /// True when it arrived as a WIF, which names secp256k1 by being one.
-    bool wasWif;
 };
 
 /**
@@ -104,8 +107,8 @@ std::string encodePrivateKey(const std::string& secret, privmx::cryptoservice::A
 /**
  * @brief Reads a private key, taking the algorithm from the key rather than from this build.
  *
- * Accepts both the tagged encoding and a plain WIF. A WIF needs no tag: it *is* a secp256k1 private
- * key, so it reads the same on every build.
+ * Accepts the tagged encoding and nothing else. A WIF was accepted until 3.0.0 and no longer is: it
+ * holds a bare elliptic curve scalar, which names no algorithm and cannot spell a composed identity.
  *
  * @throws MalformedEncryptionKeyException when the encoding names no algorithm this build can read
  */
@@ -157,6 +160,18 @@ bool keyAlgorithmNeedsKemKey(privmx::cryptoservice::AsymAlg algorithm);
 privmx::cryptoservice::AsymAlg signingAlgorithmFor(privmx::cryptoservice::AsymAlg algorithm);
 
 /**
+ * @brief The `KeyFormat` an identity's signing half is written and read in.
+ *
+ * Not a constant: `Raw` means different things per algorithm. Ed25519's is its 32-byte key, while
+ * secp256k1's is the 65-byte uncompressed SEC1 point and `Der` is the 33-byte compressed one. The
+ * tagged encoding carries the compressed point, so every import and export of a signing half must
+ * ask here rather than assume.
+ *
+ * @throws UnsupportedKeyAlgorithmException when the algorithm is not in the registry
+ */
+privmx::cryptoservice::KeyFormat signingKeyFormatFor(privmx::cryptoservice::AsymAlg algorithm);
+
+/**
  * @brief The algorithm of the key-encapsulation half.
  * @throws UnsupportedKeyAlgorithmException when the algorithm has no such half
  */
@@ -165,9 +180,7 @@ privmx::cryptoservice::AsymAlg kemAlgorithmFor(privmx::cryptoservice::AsymAlg al
 /**
  * @brief The curve a key of this algorithm actually agrees secrets on.
  *
- * A composed identity agrees on its second half; everything else agrees on itself. `secp256k1` and
- * `PrivmxSecp256k1` are one curve in two spellings — the registry keeps them apart only because their
- * data formats differ — so they must not be read as two.
+ * A composed identity agrees on its second half; everything else agrees on itself.
  */
 privmx::cryptoservice::AsymAlg agreementCurveOf(privmx::cryptoservice::AsymAlg algorithm);
 
@@ -196,8 +209,7 @@ bool keyAlgorithmsCanAgree(privmx::cryptoservice::AsymAlg a, privmx::cryptoservi
  * property it exists for. A group is exactly such a place: one node key serves a whole subtree, so a
  * single member of the weaker algorithm downgrades every wrap of that key.
  *
- * The only difference tolerated is spelling: `secp256k1` and `PrivmxSecp256k1` are one algorithm in
- * two data formats, and the registry keeps them apart for that reason alone.
+ * One `AsymAlg` per identity algorithm, so this is equality and nothing more.
  *
  * This is also what the bridge enforces — `GroupService.assertMembersMatchTheGroupsAlgorithm`
  * compares tags for equality — so matching here keeps the client from planning a commit the server

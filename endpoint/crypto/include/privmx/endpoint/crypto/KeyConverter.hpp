@@ -20,8 +20,7 @@ namespace crypto {
 
 class KeyConverter {
 public:
-    static std::string cryptoKeyConvertPEMToWIF(const std::string& keyPEM);
-    static std::string cryptoKeyConvertPGPToBase58DER(const std::string& keyPGP);
+    static std::string cryptoKeyConvertPEMToPrivateKey(const std::string& keyPEM);
 };
 
 } // namespace crypto

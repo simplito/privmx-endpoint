@@ -50,20 +50,34 @@ struct KeyAlgorithmSpec {
      * The algorithm's byte in the tagged public-key encoding, or `UNTAGGED` when the algorithm has no
      * encoding of its own.
      *
-     * `secp256k1` gets `UNTAGGED` rather than a second tag: it is the same curve as `PrivmxSecp256k1`,
-     * reached only by importing an uncompressed point, and an export always comes back compressed. One
-     * curve, one tag — or a key would have two spellings and no longer compare equal to itself.
+     * Every row carries a tag today. `UNTAGGED` is kept for an algorithm the endpoint can read keys of
+     * but has no encoding for — and as the value `findSpecByTag` refuses, so a zero first byte can
+     * never match a row by accident.
      */
     std::uint8_t keyTag;
-    /** Length of the raw signing key behind the tag, in bytes. */
+    /**
+     * The `KeyFormat` the signing half is written and read in, and the one `publicKeyLength` counts.
+     *
+     * Not a constant, because the two algorithms disagree about what `Raw` means. For Ed25519 it is
+     * the 32-byte key. For secp256k1 it is the 65-byte uncompressed SEC1 point, while `Der` is the
+     * 33-byte compressed one — and the compressed point is what belongs in an encoding every member
+     * of every group carries.
+     */
+    cs::KeyFormat signingKeyFormat;
+    /** Length of the signing key behind the tag, in `signingKeyFormat`, in bytes. */
     std::size_t publicKeyLength;
     /**
-     * The algorithm the identity agrees keys with, when that is not the signing algorithm itself.
+     * The algorithm the identity agrees keys with.
      *
-     * Ed25519 signs and cannot do Diffie-Hellman, but an identity here has to do both: a container
-     * key reaches a member by being wrapped to their public key (`EncKeyEncryptorV2` → ECIES). So an
-     * Ed25519 identity is really two keys, and its tagged encoding carries both — signing half first,
-     * agreement half second. `NoAlg` means the one key does both jobs, as secp256k1 does.
+     * **Every identity has one, and it is always X25519.** A container key reaches a member by being
+     * wrapped to their public key, and that wrap is `seal(SealParams, ...)`, which encapsulates. Of
+     * the curves here only X25519 can: Ed25519 has no Diffie-Hellman at all, and OpenSSL's
+     * `EVP_PKEY_encapsulate` refuses secp256k1 outright (DHKEM is P-256/P-384/P-521/X25519/X448).
+     * So an identity is a signing key plus an X25519 key, and its tagged encoding carries both —
+     * signing half first, agreement half second.
+     *
+     * `NoAlg` is still accepted by the accessors, for an algorithm that could one day sign and
+     * encapsulate with one key, but no row uses it.
      */
     cs::AsymAlg agreementAlgorithm;
     /** Length of the raw agreement key, or 0 when there is none. */
@@ -108,21 +122,34 @@ constexpr std::size_t IDENTITY_SECRET_LENGTH = 32;
  * Users' keys may be of any algorithm, so this is a registry of **support**, not of choice: an entry
  * here means "we can sign and verify with such a key". Adding Ed25519 will be one more row.
  *
- * `PrivmxSecp256k1` and `secp256k1` are the same curve in two data formats — both sign identically.
- * The second one only shows up when importing an uncompressed public key.
+ * secp256k1 is the plain `AsymAlg::secp256k1`, never pmx-crypto's `PrivmxSecp256k1`. Those two are one
+ * curve differing only in how pmx-crypto serialises a key in `KeyFormat::Raw` — the PrivMX flavour as a
+ * bare 32 B scalar and a 33 B compressed point, the standard one as 97 B and 65 B. Addressed through
+ * `KeyFormat::Seed` (32 B) and `KeyFormat::Der` (33 B) the two are **byte-identical**: same public key,
+ * same seed, same WIF, signatures cross-verify and ECDH agrees. So the flavour buys nothing and the
+ * standard algorithm is what the endpoint uses.
+ *
+ * **Every identity here is composed**: a signing key plus an X25519 key. See `agreementAlgorithm` for
+ * why there is no other shape — the wrap encapsulates, and X25519 is the only curve in this table that
+ * can. That uniformity is the point: one wrap construction, `seal(SealParams, ...)`, for every member
+ * of every group, signed and therefore attributable.
  *
  * The tags are shared wire format with the bridge (`src/utils/crypto/VerifyKey.ts`) and must not drift.
  * They sit at 0x81 and above, where a SEC1 point prefix cannot be (0x02/0x03 compressed, 0x04/0x06/0x07
  * uncompressed), so a key in the old untagged encoding fails as an unknown tag instead of being misread.
  * 0x80 is excluded deliberately — it is the WIF network byte; see `noAlgorithmClaimsTheWifByte`.
+ *
+ * **0x81 is retired and must not be reissued.** It named a bare secp256k1 key, which is the one shape
+ * that cannot be wrapped to with `seal(SealParams, ...)`. Such an identity now carries an X25519 half
+ * and a tag of its own, 0x84; a key under the old tag is refused as unknown rather than read as the
+ * new thing, for the same reason the retired `cipherType`s are (see `store::FileCipher`).
  */
-constexpr std::array<KeyAlgorithmSpec, 4> KEY_ALGORITHMS{{
-    {cs::AsymAlg::PrivmxSecp256k1, cs::AsymAlg::PrivmxSecp256k1, cs::SigScheme::Compact, 0x81, 33, cs::AsymAlg::NoAlg,
-     0, cs::AsymAlg::NoAlg, 0, true},
-    {cs::AsymAlg::secp256k1, cs::AsymAlg::secp256k1, cs::SigScheme::Compact, UNTAGGED, 33, cs::AsymAlg::NoAlg, 0,
-     cs::AsymAlg::NoAlg, 0, true},
-    {cs::AsymAlg::ED25519, cs::AsymAlg::ED25519, cs::SigScheme::Default, 0x82, 32, cs::AsymAlg::X25519, 32,
-     cs::AsymAlg::NoAlg, 0, false},
+constexpr std::array<KeyAlgorithmSpec, 3> KEY_ALGORITHMS{{
+    // secp256k1 signs, X25519 agrees. The signing half is the 33-byte compressed point, hence `Der`.
+    {cs::AsymAlg::secp256k1, cs::AsymAlg::secp256k1, cs::SigScheme::Compact, 0x84, cs::KeyFormat::Der, 33,
+     cs::AsymAlg::X25519, 32, cs::AsymAlg::NoAlg, 0, true},
+    {cs::AsymAlg::ED25519, cs::AsymAlg::ED25519, cs::SigScheme::Default, 0x82, cs::KeyFormat::Raw, 32,
+     cs::AsymAlg::X25519, 32, cs::AsymAlg::NoAlg, 0, false},
     // The same identity as 0x82 with an ML-KEM-768 half added, so container keys reach it through a
     // secret that an adversary must break both X25519 and ML-KEM-768 to recover.
     //
@@ -141,7 +168,8 @@ constexpr std::array<KeyAlgorithmSpec, 4> KEY_ALGORITHMS{{
     // That is not redundancy: an identity has to expose its signing half on its own (X25519 cannot
     // sign), the tagged encoding carries three fixed-length pieces, and the agreement half has to
     // stay usable alone when the peer is a plain 0x82 identity with no ML-KEM half to meet.
-    {cs::AsymAlg::X25519MLKEM768, cs::AsymAlg::ED25519, cs::SigScheme::Default, 0x83, 32, cs::AsymAlg::X25519, 32,
+    {cs::AsymAlg::X25519MLKEM768, cs::AsymAlg::ED25519, cs::SigScheme::Default, 0x83, cs::KeyFormat::Raw, 32,
+     cs::AsymAlg::X25519, 32,
      cs::AsymAlg::MLKEM768, 1184, false},
 }};
 
@@ -195,16 +223,6 @@ const KeyAlgorithmSpec* findSpec(cs::AsymAlg algorithm) {
     return nullptr;
 }
 
-/**
- * One name per algorithm, so two spellings of one thing never compare unequal.
- *
- * `secp256k1` is an import-only spelling of `PrivmxSecp256k1` — the same curve, differing only in the
- * data formats the provider reads and writes. Two keys of those two rows are the same identity
- * algorithm, and anything comparing algorithms has to say so.
- */
-constexpr cs::AsymAlg canonicalKeyAlgorithm(cs::AsymAlg algorithm) {
-    return algorithm == cs::AsymAlg::secp256k1 ? cs::AsymAlg::PrivmxSecp256k1 : algorithm;
-}
 
 /**
  * The algorithm new identity keys are generated with (level 1 of the choice).
@@ -287,6 +305,14 @@ cs::AsymAlg signingAlgorithmFor(cs::AsymAlg algorithm) {
     return spec->signingAlgorithm;
 }
 
+cs::KeyFormat signingKeyFormatFor(cs::AsymAlg algorithm) {
+    const KeyAlgorithmSpec* spec = findSpec(algorithm);
+    if (spec == nullptr) {
+        throw UnsupportedKeyAlgorithmException("asymmetric algorithm: " + std::to_string(static_cast<int>(algorithm)));
+    }
+    return spec->signingKeyFormat;
+}
+
 bool keyAlgorithmNeedsKemKey(cs::AsymAlg algorithm) {
     const KeyAlgorithmSpec* spec = findSpec(algorithm);
     return spec != nullptr && spec->kemAlgorithm != cs::AsymAlg::NoAlg;
@@ -306,15 +332,18 @@ cs::AsymAlg agreementCurveOf(cs::AsymAlg algorithm) {
     if (keyAlgorithmNeedsAgreementKey(algorithm)) {
         return agreementAlgorithmFor(algorithm);
     }
-    return canonicalKeyAlgorithm(algorithm);
+    return algorithm;
 }
 
 bool keyAlgorithmsCanAgree(cs::AsymAlg a, cs::AsymAlg b) {
     return agreementCurveOf(a) == agreementCurveOf(b);
 }
 
+// One `AsymAlg` per identity algorithm now that `PrivmxSecp256k1` is gone, so this is plain equality.
+// It stays a named function because the callers are asking a question about *identity*, not about an
+// enum, and because an algorithm that needs canonicalising could appear again.
 bool keyAlgorithmsAreTheSame(cs::AsymAlg a, cs::AsymAlg b) {
-    return canonicalKeyAlgorithm(a) == canonicalKeyAlgorithm(b);
+    return a == b;
 }
 
 std::string encodeTaggedPublicKey(
@@ -325,8 +354,6 @@ std::string encodeTaggedPublicKey(
 ) {
     const KeyAlgorithmSpec* spec = findSpec(algorithm);
     if (spec == nullptr || spec->keyTag == UNTAGGED) {
-        // `secp256k1` lands here: it is an import-only spelling of `PrivmxSecp256k1`, and the caller is
-        // expected to have normalised it before asking for an encoding.
         throw UnsupportedKeyAlgorithmException(
             "no tagged encoding for asymmetric algorithm: " + std::to_string(static_cast<int>(algorithm))
         );
@@ -393,21 +420,17 @@ TaggedPrivateKey decodePrivateKey(const std::string& base58) {
         throw MalformedEncryptionKeyException("private key is empty");
     }
     const auto first = static_cast<std::uint8_t>(payload[0]);
-    // A WIF: network byte, the secret, and an optional compression flag. It names secp256k1 by being
-    // a WIF, so it is read as one on every build — the build's default has no say here.
-    if (first == WIF_NETWORK_BYTE &&
-        (payload.size() == 1 + IDENTITY_SECRET_LENGTH || payload.size() == 2 + IDENTITY_SECRET_LENGTH)) {
-        return TaggedPrivateKey{
-            .algorithm = cs::AsymAlg::PrivmxSecp256k1,
-            .secret = payload.substr(1, IDENTITY_SECRET_LENGTH),
-            .wasWif = true,
-        };
-    }
+    // A WIF used to be accepted here — network byte 0x80, the secret, an optional compression flag —
+    // and is not any more. It can only ever have named a bare elliptic curve scalar, which is no
+    // longer what a private key is: every identity is composed, and a post-quantum one has no curve
+    // scalar at all. One tagged encoding covers all three, so there is nothing a WIF could say that
+    // this cannot, and accepting both would mean two spellings of one key. 0x80 stays reserved
+    // rather than reused, so an old WIF fails as an unknown algorithm instead of being misread.
     const KeyAlgorithmSpec* spec = findSpecByTag(first);
     if (spec == nullptr || payload.size() != 1 + IDENTITY_SECRET_LENGTH) {
         throw MalformedEncryptionKeyException("private key carries no algorithm this build can read");
     }
-    return TaggedPrivateKey{.algorithm = spec->algorithm, .secret = payload.substr(1), .wasWif = false};
+    return TaggedPrivateKey{.algorithm = spec->algorithm, .secret = payload.substr(1)};
 }
 
 TaggedPublicKey decodeTaggedPublicKey(const std::string& base58) {

@@ -37,8 +37,12 @@ constexpr std::size_t IDENTITY_SECRET_LENGTH = 32;
 
 PrivateKey identityFromSecret(const std::string& secret, cs::AsymAlg algorithm) {
     if (!keyAlgorithmNeedsAgreementKey(algorithm)) {
+        // `Seed`, not `Raw`. For secp256k1 pmx-crypto's `Raw` is the 97-byte `uncompressed point ||
+        // scalar` pair and refuses a bare scalar outright ("fromRawP256: Incorrect input data size");
+        // `Seed` is the 32 bytes this whole identity model is built on. The retired `PrivmxSecp256k1`
+        // flavour took the scalar under `Raw`, which is the only reason that spelling existed.
         return PrivateKey(
-            cryptoProvider().importPrivateKey(keyBytes(secret), cs::KeyFormat::Raw, algorithm), algorithm
+            cryptoProvider().importPrivateKey(keyBytes(secret), cs::KeyFormat::Seed, algorithm), algorithm
         );
     }
     // Checked rather than left to the key derivation, which hashes whatever it is given into a seed,
@@ -102,17 +106,17 @@ PrivateKey identityFromSecret(const std::string& secret, cs::AsymAlg algorithm) 
 // The algorithm comes from the key, never from this build. A build option picks what *new* keys are
 // made of; it must not decide whether an existing key can be used at all, or the same private key
 // would be a different identity — or none — depending on how the library happened to be configured.
-PrivateKey PrivateKey::fromWIF(const std::string& wif) {
-    return mapCryptoErrors("PrivateKey::fromWIF", [&] {
+PrivateKey PrivateKey::fromBase58(const std::string& wif) {
+    return mapCryptoErrors("PrivateKey::fromBase58", [&] {
+        // Both spellings go through `identityFromSecret`, because both carry the same thing: the
+        // 32-byte secret an identity is built from. A WIF used to be imported through the provider
+        // instead, so that it round-tripped to the exact string it came from, compression flag and
+        // all. That cannot hold any more and should not: importing a WIF as a key yields a **bare**
+        // secp256k1 key, with no X25519 half, and such a key is no longer an identity — nothing can
+        // be wrapped to it and it has no tagged encoding. Reading a WIF has to produce the same
+        // identity its secret would under any other spelling, so `toBase58` now answers with the tagged
+        // encoding for it as for every other identity.
         const TaggedPrivateKey decoded = decodePrivateKey(wif);
-        if (decoded.wasWif) {
-            // Imported through the provider rather than from the decoded secret, so a WIF keeps
-            // round-tripping to exactly the string it came from, compression flag and all.
-            return PrivateKey(
-                cryptoProvider().importPrivateKey(keyBytes(wif), cs::KeyFormat::Wif, decoded.algorithm),
-                decoded.algorithm
-            );
-        }
         return identityFromSecret(decoded.secret, decoded.algorithm);
     });
 }
@@ -129,7 +133,7 @@ PrivateKey PrivateKey::generateRandom() {
     return generateRandom(defaultKeyAlgorithm());
 }
 
-// Takes the algorithm from the key rather than from this build, for the same reason `fromWIF` does: what
+// Takes the algorithm from the key rather than from this build, for the same reason `fromBase58` does: what
 // an identity is, is decided where it lives, not by how the client minting it happened to be configured.
 PrivateKey PrivateKey::generateRandomLike(const PublicKey& identity) {
     return generateRandom(identity.algorithm());
@@ -141,7 +145,7 @@ PrivateKey PrivateKey::generateRandom(cs::AsymAlg algorithm) {
             return PrivateKey(cryptoProvider().generatePrivateKey(algorithm), algorithm);
         }
         // Generated through a secret rather than two independent keys, so the identity stays
-        // reconstructible from one value — the property `toWIF` depends on.
+        // reconstructible from one value — the property `toBase58` depends on.
         return identityFromSecret(keyString(cryptoProvider().randomBytes(32)), algorithm);
     });
 }
@@ -151,6 +155,16 @@ const cs::IPrivateKey& PrivateKey::require() const {
         throw MalformedEncryptionKeyException("operation on an empty private key");
     }
     return *_key;
+}
+
+std::shared_ptr<cs::IPrivateKey> PrivateKey::agreementImpl() const {
+    require();
+    if (_agreementKey == nullptr) {
+        throw MalformedEncryptionKeyException(
+            "private key carries no key-agreement half, so no shared secret can be agreed with it"
+        );
+    }
+    return _agreementKey;
 }
 
 PublicKey PrivateKey::getPublicKey() const {
@@ -173,22 +187,34 @@ std::string PrivateKey::getPrivateEncKey() const {
             require();
             return _secret;
         }
-        return keyString(require().export_(cs::KeyFormat::Raw));
+        // `Seed` for the same reason `identityFromSecret` imports by it: these 32 bytes are the
+        // secret, while secp256k1's `Raw` export is the 97-byte point-and-scalar pair.
+        return keyString(require().export_(cs::KeyFormat::Seed));
     });
 }
 
-std::string PrivateKey::toWIF() const {
-    return mapCryptoErrors("PrivateKey::toWIF", [&] {
-        if (!_secret.empty()) {
-            // A composed identity has no single key to export, and pmx-crypto's WIF is EC-only, so it
-            // goes out in the tagged encoding instead. That is also what makes it readable anywhere:
-            // the tag says which algorithm the secret is for, so any build can rebuild this identity.
-            require();
-            return encodePrivateKey(_secret, _algorithm);
+/**
+ * One encoding for every private key: `Base58Check(tag || 32-byte secret)`.
+ *
+ * Despite the name, this has not produced a WIF since 3.0.0, and cannot. A WIF holds an elliptic
+ * curve scalar and says nothing about which algorithm it is for, so it can express neither a
+ * composed identity — which is every identity now — nor a post-quantum one, whose key material is
+ * not a curve scalar at all. pmx-crypto's own `KeyFormat::Wif` is EC-only for the same reason.
+ *
+ * The tagged form has none of those limits: the payload is the secret an identity is built from and
+ * the tag says which algorithm to build. One format for all three, and self-describing, which is
+ * what a WIF was valued for in the first place.
+ */
+std::string PrivateKey::toBase58() const {
+    return mapCryptoErrors("PrivateKey::toBase58", [&] {
+        require();
+        if (_secret.empty()) {
+            // Only a key that was never built from a secret can land here, which an identity never
+            // is — `identityFromSecret` is the one way in. Refused rather than papered over, because
+            // the alternative is handing back something that cannot be read as an identity.
+            throw MalformedEncryptionKeyException("private key carries no secret to encode");
         }
-        // secp256k1 stays a plain WIF. A WIF already names the curve by being one, so it is as
-        // self-describing as a tagged key, and keeping it means existing keys and configs still work.
-        return keyString(require().export_(cs::KeyFormat::Wif));
+        return encodePrivateKey(_secret, _algorithm);
     });
 }
 

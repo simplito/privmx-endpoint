@@ -86,15 +86,17 @@ public:
     std::shared_ptr<privmx::cryptoservice::IPublicKey> impl() const { return _key; }
 
     /**
-     * @brief The half a shared secret is agreed with, which is not always the half that signs.
+     * @brief The half a shared secret is agreed with, which is never the half that signs.
      *
-     * An Ed25519 identity cannot do Diffie-Hellman, so it carries a second X25519 key and this is it.
-     * For an algorithm that does both jobs this is the same handle as `impl()`, so callers that wrap
-     * keys (`Ecies`, `derive`) can use it unconditionally.
+     * Every identity is composed, so the agreement half is always a separate X25519 key. This used
+     * to fall back to `impl()` for an algorithm that did both jobs; there is no such algorithm any
+     * more, and the fallback was reachable only for a key parsed from a *bare* encoding — one with
+     * no agreement half at all. Substituting the signing key there handed an elliptic curve key to
+     * an X25519 agreement, which OpenSSL answers by aborting the process rather than failing.
+     *
+     * @throws MalformedEncryptionKeyException when the key carries no agreement half
      */
-    std::shared_ptr<privmx::cryptoservice::IPublicKey> agreementImpl() const {
-        return _agreementKey != nullptr ? _agreementKey : _key;
-    }
+    std::shared_ptr<privmx::cryptoservice::IPublicKey> agreementImpl() const;
 
     /**
      * @brief The half a sender encapsulates to, or null when the identity has no post-quantum one.

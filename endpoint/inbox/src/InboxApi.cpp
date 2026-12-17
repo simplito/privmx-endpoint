@@ -134,7 +134,7 @@ int64_t /*inboxHandle*/ InboxApi::prepareEntry(
     auto impl = getImpl();
     core::Validator::validateId(inboxId, "field:inboxId ");
     if (userPrivKey.has_value()) {
-        core::Validator::validatePrivKeyWIF(userPrivKey.value());
+        core::Validator::validatePrivKey(userPrivKey.value());
     }
     return impl->prepareEntry(inboxId, data, inboxFileHandles, userPrivKey);
 }

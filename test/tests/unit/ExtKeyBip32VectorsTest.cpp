@@ -37,6 +37,9 @@ limitations under the License.
 #include <gtest/gtest.h>
 
 #include <privmx/endpoint/core/Buffer.hpp>
+#include <privmx/crypto/ecc/PrivateKey.hpp>
+#include <privmx/cryptoservice/base/CoreTypes.hpp>
+#include <privmx/endpoint/core/crypto/KeyFormats.hpp>
 #include <privmx/endpoint/crypto/ExtKey.hpp>
 #include <privmx/utils/Utils.hpp>
 
@@ -53,6 +56,22 @@ string chainCodeHex(const crypto::ExtKey& key) {
     return privmx::utils::Hex::from(key.getChainCode().stdString());
 }
 
+/**
+ * The specification's WIF, in the encoding the endpoint actually speaks.
+ *
+ * BIP-32 gives every key as a WIF, and the vectors below keep those strings verbatim — they are the
+ * thing being tested against. The endpoint stopped reading WIFs at 3.0.0, because a WIF holds a bare
+ * curve scalar and an identity is no longer one, so the comparison needs a bridge.
+ *
+ * It goes through the **legacy** key type on purpose. That one still is a bare scalar, so the secret
+ * here comes out of the specification's own string rather than being re-derived by the code under
+ * test — which would make the vector compare against itself and pin nothing.
+ */
+string asIdentity(const string& specWif) {
+    const string secret = privmx::crypto::PrivateKey::fromWIF(specWif).getPrivateEncKey();
+    return core::encodePrivateKey(secret, privmx::cryptoservice::AsymAlg::secp256k1);
+}
+
 } // namespace
 
 TEST(ExtKeyBip32Vectors, Vector1) {
@@ -60,16 +79,16 @@ TEST(ExtKeyBip32Vectors, Vector1) {
 
     const crypto::ExtKey master = fromSeed(seed);
     EXPECT_EQ("873dff81c02f525623fd1fe5167eac3a55a049de3d314bb42ee227ffed37d508", chainCodeHex(master));
-    EXPECT_EQ("L52XzL2cMkHxqxBXRyEpnPQZGUs3uKiL3R11XbAdHigRzDozKZeW", master.getPrivateKey());
+    EXPECT_EQ(asIdentity("L52XzL2cMkHxqxBXRyEpnPQZGUs3uKiL3R11XbAdHigRzDozKZeW"), master.getPrivateKey());
 
     const crypto::ExtKey hardened0 = master.deriveHardened(0);
     EXPECT_EQ("47fdacbd0f1097043b78c63c20c34ef4ed9a111d980047ad16282c7ae6236141", chainCodeHex(hardened0));
-    EXPECT_EQ("L5BmPijJjrKbiUfG4zbiFKNqkvuJ8usooJmzuD7Z8dkRoTThYnAT", hardened0.getPrivateKey());
+    EXPECT_EQ(asIdentity("L5BmPijJjrKbiUfG4zbiFKNqkvuJ8usooJmzuD7Z8dkRoTThYnAT"), hardened0.getPrivateKey());
 
     // A normal step after a hardened one, which is where the two derivation paths meet.
     const crypto::ExtKey normal1 = hardened0.derive(1);
     EXPECT_EQ("2a7857631386ba23dacac34180dd1983734e444fdbf774041578e9b6adb37c19", chainCodeHex(normal1));
-    EXPECT_EQ("KyFAjQ5rgrKvhXvNMtFB5PCSKUYD1yyPEe3xr3T34TZSUHycXtMM", normal1.getPrivateKey());
+    EXPECT_EQ(asIdentity("KyFAjQ5rgrKvhXvNMtFB5PCSKUYD1yyPEe3xr3T34TZSUHycXtMM"), normal1.getPrivateKey());
 }
 
 /// Master key with a leading zero byte. See the note at the top of the file.
@@ -83,11 +102,11 @@ TEST(ExtKeyBip32Vectors, Vector3) {
 
     const crypto::ExtKey master = fromSeed(seed);
     EXPECT_EQ("01d28a3e53cffa419ec122c968b3259e16b65076495494d97cae10bbfec3c36f", chainCodeHex(master));
-    EXPECT_EQ("KwFPqAq9SKx1sPg15Qk56mqkHwrfGPuywtLUxoWPkiTSBoxCs8am", master.getPrivateKey());
+    EXPECT_EQ(asIdentity("KwFPqAq9SKx1sPg15Qk56mqkHwrfGPuywtLUxoWPkiTSBoxCs8am"), master.getPrivateKey());
 
     const crypto::ExtKey hardened0 = master.deriveHardened(0);
     EXPECT_EQ("e5fea12a97b927fc9dc3d2cb0d1ea1cf50aa5a1fdc1f933e8906bb38df3377bd", chainCodeHex(hardened0));
-    EXPECT_EQ("KyfrPaeirL5yYAoZvfzyoKXSdszeLqg5vb6dNy9ymvjzZrMZY8GW", hardened0.getPrivateKey());
+    EXPECT_EQ(asIdentity("KyfrPaeirL5yYAoZvfzyoKXSdszeLqg5vb6dNy9ymvjzZrMZY8GW"), hardened0.getPrivateKey());
 }
 
 /// The other leading-zero case, over two hardened steps.
@@ -100,13 +119,13 @@ TEST(ExtKeyBip32Vectors, Vector4) {
 
     const crypto::ExtKey master = fromSeed(seed);
     EXPECT_EQ("d0c8a1f6edf2500798c3e0b54f1b56e45f6d03e6076abd36e5e2f54101e44ce6", chainCodeHex(master));
-    EXPECT_EQ("KwrAWXgyy1L75ZBRp1PzHj2aWBoYcddgrEMfF6iBJFuw8adwRNLu", master.getPrivateKey());
+    EXPECT_EQ(asIdentity("KwrAWXgyy1L75ZBRp1PzHj2aWBoYcddgrEMfF6iBJFuw8adwRNLu"), master.getPrivateKey());
 
     const crypto::ExtKey hardened0 = master.deriveHardened(0);
     EXPECT_EQ("cdc0f06456a14876c898790e0b3b1a41c531170aec69da44ff7b7265bfe7743b", chainCodeHex(hardened0));
-    EXPECT_EQ("KwFMsuZ3pmk7ebtbTiPirTpdcPkS6wvnSazU3bvixwiCw1bNQLhG", hardened0.getPrivateKey());
+    EXPECT_EQ(asIdentity("KwFMsuZ3pmk7ebtbTiPirTpdcPkS6wvnSazU3bvixwiCw1bNQLhG"), hardened0.getPrivateKey());
 
     const crypto::ExtKey hardened0_1 = hardened0.deriveHardened(1);
     EXPECT_EQ("a48ee6674c5264a237703fd383bccd9fad4d9378ac98ab05e6e7029b06360c0d", chainCodeHex(hardened0_1));
-    EXPECT_EQ("KyAhgkU6sXTCm3eiHu81ev4jhcnEs6Toppbr8hqcm82jUFxbLX3u", hardened0_1.getPrivateKey());
+    EXPECT_EQ(asIdentity("KyAhgkU6sXTCm3eiHu81ev4jhcnEs6Toppbr8hqcm82jUFxbLX3u"), hardened0_1.getPrivateKey());
 }

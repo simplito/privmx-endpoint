@@ -26,7 +26,7 @@ CryptoApi CryptoApi::create() {
 CryptoApi::CryptoApi(const std::shared_ptr<CryptoApiImpl>& impl) : _impl(impl) {}
 
 core::Buffer CryptoApi::signData(const core::Buffer& data, const std::string& privateKey) {
-    core::Validator::validatePrivKeyWIF(privateKey, "field:privateKey ");
+    core::Validator::validatePrivKey(privateKey, "field:privateKey ");
     return _impl->signData(data, privateKey);
 }
 
@@ -49,7 +49,7 @@ std::string CryptoApi::derivePrivateKey2(const std::string& password, const std:
 }
 
 std::string CryptoApi::derivePublicKey(const std::string& privateKey) {
-    core::Validator::validatePrivKeyWIF(privateKey, "field:privateKey ");
+    core::Validator::validatePrivKey(privateKey, "field:privateKey ");
     return _impl->derivePublicKey(privateKey);
 }
 
@@ -65,13 +65,10 @@ core::Buffer CryptoApi::decryptDataSymmetric(const core::Buffer& data, const cor
     return _impl->decryptDataSymmetric(data, symmetricKey);
 }
 
-std::string CryptoApi::convertPEMKeytoWIFKey(const std::string& pemKey) {
-    return _impl->convertPEMKeytoWIFKey(pemKey);
+std::string CryptoApi::convertPEMKeyToPrivateKey(const std::string& pemKey) {
+    return _impl->convertPEMKeyToPrivateKey(pemKey);
 }
 
-std::string CryptoApi::convertPGPAsn1KeyToBase58DERKey(const std::string& pgpKey) {
-    return _impl->convertPGPAsn1KeyToBase58DERKey(pgpKey);
-}
 
 // BIP-39 is gone with the migration to pmx-crypto, which provides no mnemonic support; the crypto
 // exception codes it used (0x000D..0x000F) were retired with it.

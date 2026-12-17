@@ -146,7 +146,7 @@ public:
      * its key changed, so a removal made before renewing is refused rather than abandoning history). Before the
      * directory change, settle every group commit of the old session (retry each call that failed with an unknown
      * outcome until it returns or fails for good) and disconnect it.
-     * `previousUserPrivKey` (WIF) is the key the leaf was last wrapped to. One commit per group (a self-update: same
+     * `previousUserPrivKey` is the key the leaf was last wrapped to. One commit per group (a self-update: same
      * epoch, nothing to re-key in containers). Keep the previous key until every renewal returned, then discard it.
      *
      * This restores access; it is not compromise recovery. If the previous key may be compromised, also ask a
@@ -154,7 +154,7 @@ public:
      * group history.
      *
      * @param groupId ID of the Group
-     * @param previousUserPrivKey the caller's previous identity private key, in WIF
+     * @param previousUserPrivKey the caller's previous identity private key, as `Base58Check(tag || secret)`
      * @return true if a commit was made, false if the leaf already opens with the current key
      * @throws LocalStateIntegrityException when the previous key's pin slot in the PinStore fails its integrity check.
      * The app may deliberately delete that slot from its PinStore and retry, accepting that groups without a pin

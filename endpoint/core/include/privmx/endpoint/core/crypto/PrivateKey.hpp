@@ -30,8 +30,17 @@ namespace core {
  */
 class PrivateKey {
 public:
-    /// @throws privmx::cryptoservice::Exception when the WIF is invalid
-    static PrivateKey fromWIF(const std::string& wif);
+    /**
+     * @brief Reads a private key from `Base58Check(tag || secret)`, the one encoding there is.
+     *
+     * Named `fromWIF` until 3.0.0, and it no longer reads one: a WIF holds a bare elliptic curve
+     * scalar and names no algorithm, which can express neither a composed identity — every identity
+     * is one now — nor a post-quantum key. A WIF is refused here rather than accepted as a second
+     * spelling; see `decodePrivateKey`.
+     *
+     * @throws privmx::cryptoservice::Exception when the string is not such a key
+     */
+    static PrivateKey fromBase58(const std::string& base58);
 
     /**
      * @brief A key from the raw 32 bytes of the private part.
@@ -98,7 +107,8 @@ public:
     /// @brief The raw 32 bytes of the private part.
     std::string getPrivateEncKey() const;
 
-    std::string toWIF() const;
+    /// @brief The key as `Base58Check(tag || secret)`. Not a WIF — see `fromBase58`.
+    std::string toBase58() const;
 
     /**
      * @brief Signs the message's SHA-256 digest.
@@ -114,14 +124,15 @@ public:
     std::shared_ptr<privmx::cryptoservice::IPrivateKey> impl() const { return _key; }
 
     /**
-     * @brief The half a shared secret is agreed with, which is not always the half that signs.
+     * @brief The half a shared secret is agreed with, which is never the half that signs.
      *
-     * An Ed25519 identity cannot do Diffie-Hellman, so it carries a second X25519 key and this is it.
-     * For an algorithm that does both jobs this is the same handle as `impl()`.
+     * The counterpart of `PublicKey::agreementImpl()`, and it dropped its fallback for the same
+     * reason: every identity is composed, so a missing agreement half means the key was built from
+     * a bare encoding and cannot agree at all.
+     *
+     * @throws MalformedEncryptionKeyException when the key carries no agreement half
      */
-    std::shared_ptr<privmx::cryptoservice::IPrivateKey> agreementImpl() const {
-        return _agreementKey != nullptr ? _agreementKey : _key;
-    }
+    std::shared_ptr<privmx::cryptoservice::IPrivateKey> agreementImpl() const;
 
     /**
      * @brief The half that decapsulates, or null when the identity has no post-quantum one.
@@ -144,7 +155,7 @@ private:
      * The secret both halves of a composed identity were derived from; empty otherwise.
      *
      * A composed identity has no single key to export, and pmx-crypto's WIF is an EC-only format, so
-     * `toWIF` and `getPrivateEncKey` hand back this instead. It is the identity in the sense that
+     * `toBase58` and `getPrivateEncKey` hand back this instead. It is the identity in the sense that
      * matters: feed it back to `fromRaw` and the same two halves come out.
      */
     std::string _secret;

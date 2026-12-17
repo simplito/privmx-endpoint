@@ -74,7 +74,7 @@ void GroupApi::rotateGroupKey(const std::string& groupId) {
 bool GroupApi::renewLeaf(const std::string& groupId, const std::string& previousUserPrivKey) {
     auto impl = getImpl();
     core::Validator::validateId(groupId, "field:groupId ");
-    core::Validator::validatePrivKeyWIF(previousUserPrivKey, "field:previousUserPrivKey ");
+    core::Validator::validatePrivKey(previousUserPrivKey, "field:previousUserPrivKey ");
     return impl->renewLeaf(groupId, previousUserPrivKey);
 }
 

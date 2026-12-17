@@ -37,7 +37,7 @@ Connection Connection::connect(
     const std::string& platformUrl,
     const PKIVerificationOptions& verificationOptions
 ) {
-    Validator::validatePrivKeyWIF(userPrivKey, "field:userPrivKey ");
+    Validator::validatePrivKey(userPrivKey, "field:userPrivKey ");
     Validator::validateId(solutionId, "field:solutionId ");
     Validator::validateClass<PKIVerificationOptions>(verificationOptions, "field:verificationOptions ");
     std::shared_ptr<ConnectionImpl> impl(new ConnectionImpl());
@@ -107,10 +107,10 @@ void Connection::setPinStore(std::shared_ptr<PinStoreInterface> store) {
 void Connection::adoptPreviousIdentity(const std::string& previousUserPrivKey) {
     auto impl = getImpl();
     assertConnection(impl);
-    Validator::validatePrivKeyWIF(previousUserPrivKey, "field:previousUserPrivKey ");
-    // No ExceptionConverter wrapper any more: fromWIF already throws a core::Exception, so there is
+    Validator::validatePrivKey(previousUserPrivKey, "field:previousUserPrivKey ");
+    // No ExceptionConverter wrapper any more: fromBase58 already throws a core::Exception, so there is
     // nothing left to translate.
-    impl->adoptPreviousIdentity(core::PrivateKey::fromWIF(previousUserPrivKey));
+    impl->adoptPreviousIdentity(core::PrivateKey::fromBase58(previousUserPrivKey));
 }
 
 std::vector<std::string> Connection::subscribeFor(const std::vector<std::string>& subscriptionQueries) {

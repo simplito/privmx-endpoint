@@ -58,12 +58,16 @@ public:
  * throws a bare `std::runtime_error` (`PrivmxDriverCryptoException` is an alias for it). Exceptions
  * that already belong to the endpoint's hierarchy pass through unchanged — otherwise the wrappers'
  * own validation (say `MalformedEncryptionKeyException` from an empty key) would lose its code.
+ *
+ * One handler covers that hierarchy, not two: `privmx::utils::PrivmxException` is an alias for
+ * `core::Exception`, so a second clause naming it caught nothing the first had not already taken.
+ * It was dead code, and `-Wexceptions` said so.
  */
 template<typename F>
 decltype(auto) mapCryptoErrors(const char* context, F&& fn) {
     try {
         return fn();
-    } catch (const Exception&) { throw; } catch (const privmx::utils::PrivmxException&) {
+    } catch (const Exception&) {
         throw;
     } catch (const std::exception& e) {
         CryptoErrors::rethrow(e, context);

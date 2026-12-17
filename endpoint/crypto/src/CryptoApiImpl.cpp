@@ -22,7 +22,7 @@ using namespace privmx::endpoint;
 using namespace privmx::endpoint::crypto;
 
 core::Buffer CryptoApiImpl::signData(const core::Buffer& data, const std::string& key) {
-    auto privKey{core::PrivateKey::fromWIF(key)};
+    auto privKey{core::PrivateKey::fromBase58(key)};
     auto sign{privKey.signToCompactSignatureWithHash(data.stdString())};
     return core::Buffer::from(sign);
 }
@@ -37,13 +37,13 @@ std::string CryptoApiImpl::generatePrivateKey(const std::optional<std::string>& 
         return getPrivKeyFromSeed(basestring.value(), 200000);
     }
     auto privKey = core::PrivateKey::generateRandom();
-    return privKey.toWIF();
+    return privKey.toBase58();
 }
 
 std::string CryptoApiImpl::derivePrivateKey_deprecated(const std::string& password, const std::string& salt) {
     auto pbkdf2{privmx::crypto::Crypto::pbkdf2(password, salt, 1000, 32, "SHA512")};
     // Same master key as before: `fromSeed` is BIP-32's HMAC-SHA512 over "Bitcoin seed" either way,
-    // which `ExtKeyBip32VectorsTest` pins against the specification. The WIF a caller derives from a
+    // which `ExtKeyBip32VectorsTest` pins against the specification. The key a caller derives from a
     // password therefore does not change - which matters, because that key is what they log in with.
     return crypto::ExtKey::fromSeed(core::Buffer::from(pbkdf2)).getPrivateKey();
 }
@@ -51,13 +51,13 @@ std::string CryptoApiImpl::derivePrivateKey_deprecated(const std::string& passwo
 std::string CryptoApiImpl::derivePrivateKey(const std::string& password, const std::string& salt) {
     auto pbkdf2{privmx::crypto::Crypto::pbkdf2(password, salt, 200000, 32, "SHA512")};
     // Same master key as before: `fromSeed` is BIP-32's HMAC-SHA512 over "Bitcoin seed" either way,
-    // which `ExtKeyBip32VectorsTest` pins against the specification. The WIF a caller derives from a
+    // which `ExtKeyBip32VectorsTest` pins against the specification. The key a caller derives from a
     // password therefore does not change - which matters, because that key is what they log in with.
     return crypto::ExtKey::fromSeed(core::Buffer::from(pbkdf2)).getPrivateKey();
 }
 
 std::string CryptoApiImpl::derivePublicKey(const std::string& privkey) {
-    auto privKey{core::PrivateKey::fromWIF(privkey.data())};
+    auto privKey{core::PrivateKey::fromBase58(privkey.data())};
     auto pubKey{privKey.getPublicKey()};
     return pubKey.toBase58DER();
 }
@@ -85,22 +85,19 @@ core::Buffer CryptoApiImpl::decryptDataSymmetric(const core::Buffer& data, const
     return core::Buffer::from(core::CryptoSuite::decrypt(key.stdString(), data.stdString()));
 }
 
-// Returns a WIF rather than a key object: the only consumer needs nothing else, and handing back a
-// key would pull its type into the header for no gain.
+// Returns the encoded key rather than a key object: the only consumer needs nothing else, and handing
+// back a key would pull its type into the header for no gain.
 std::string CryptoApiImpl::getPrivKeyFromSeed(const std::string& seed, size_t rounds) {
     auto salt{core::CryptoSuite::randomBytes(16)};
     auto pbkdf2{privmx::crypto::Crypto::pbkdf2(seed, salt, rounds, 32, "SHA512")};
     // Same master key as before: `fromSeed` is BIP-32's HMAC-SHA512 over "Bitcoin seed" either way,
-    // which `ExtKeyBip32VectorsTest` pins against the specification. The WIF a caller derives from a
+    // which `ExtKeyBip32VectorsTest` pins against the specification. The key a caller derives from a
     // password therefore does not change - which matters, because that key is what they log in with.
     return crypto::ExtKey::fromSeed(core::Buffer::from(pbkdf2)).getPrivateKey();
 }
 
-std::string CryptoApiImpl::convertPEMKeytoWIFKey(const std::string& keyPEM) {
-    return KeyConverter::cryptoKeyConvertPEMToWIF(keyPEM);
+std::string CryptoApiImpl::convertPEMKeyToPrivateKey(const std::string& keyPEM) {
+    return KeyConverter::cryptoKeyConvertPEMToPrivateKey(keyPEM);
 }
 
-std::string CryptoApiImpl::convertPGPAsn1KeyToBase58DERKey(const std::string& keyPGP) {
-    return KeyConverter::cryptoKeyConvertPGPToBase58DER(keyPGP);
-}
 

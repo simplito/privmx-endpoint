@@ -92,7 +92,7 @@ public:
     /**
      * Extracts ECC PrivateKey.
      *
-     * @return ECC key in WIF format
+     * @return private key as `Base58Check(tag || secret)`
     */
     std::string getPrivateKey() const;
 

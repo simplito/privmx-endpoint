@@ -236,13 +236,13 @@ void Validator::validateEnumParamString(
     }
 }
 
-void Validator::validatePrivKeyWIF(const string& value, const string& stack_trace) {
+void Validator::validatePrivKey(const string& value, const string& stack_trace) {
     Validator::validateBase58(value, stack_trace);
     try {
-        core::PrivateKey::fromWIF(value);
+        core::PrivateKey::fromBase58(value);
     } catch (const Exception& e) {
-        throw InvalidParamsException(stack_trace + " | " + ("Invalid PrivKeyWIF"), e);
-    } catch (...) { throw InvalidParamsException(stack_trace + " | " + ("Invalid PrivKeyWIF")); }
+        throw InvalidParamsException(stack_trace + " | " + ("Invalid PrivKey"), e);
+    } catch (...) { throw InvalidParamsException(stack_trace + " | " + ("Invalid PrivKey")); }
 }
 
 void Validator::validatePubKeyBase58DER(const string& value, const string& stack_trace) {
@@ -276,7 +276,22 @@ void Validator::validateUserListFormat(const std::vector<UserWithPubKey>& users,
 }
 
 void Validator::validateSignature(const std::string& value, const std::string& stack_trace) {
-    if (value.size() != 65 || value.front() < 27 || value.front() > 42) {
+    // A signature's shape follows the signing algorithm, and there is more than one:
+    //
+    //   65 B, first byte 27..42 — secp256k1 compact, the recovery header `ECC::verify` range-checks
+    //   64 B                    — Ed25519
+    //
+    // This used to accept only the first, which meant `CryptoApi::verifySignature` refused every
+    // Ed25519 signature before looking at it — on an `ed25519` or `ed25519x25519mlkem768` build that
+    // is every signature the library itself produces. It went unnoticed because the test handed it a
+    // hard-coded secp256k1 key whatever the build was.
+    //
+    // The validator never sees the public key, so it cannot tell which algorithm a given signature
+    // is for. It therefore checks only that the bytes are one of the shapes that exist, and leaves
+    // the real decision to verification, which does have the key.
+    const bool compactSecp256k1 = value.size() == 65 && value.front() >= 27 && value.front() <= 42;
+    const bool ed25519 = value.size() == 64;
+    if (!compactSecp256k1 && !ed25519) {
         throw InvalidParamsException(stack_trace + " | " + ("Invalid signature"));
     }
 }

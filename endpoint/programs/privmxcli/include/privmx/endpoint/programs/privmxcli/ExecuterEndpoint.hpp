@@ -246,8 +246,8 @@ private:
         {crypto_decryptDataSymmetric, [](std::shared_ptr<ApiVar> api, const Poco::JSON::Array::Ptr& args) -> Poco::Dynamic::Var{
             return api->crypto->decryptDataSymmetric(args);
         }},
-        {crypto_convertPEMKeytoWIFKey, [](std::shared_ptr<ApiVar> api, const Poco::JSON::Array::Ptr& args) -> Poco::Dynamic::Var{
-            return api->crypto->convertPEMKeytoWIFKey(args);
+        {crypto_convertPEMKeyToPrivateKey, [](std::shared_ptr<ApiVar> api, const Poco::JSON::Array::Ptr& args) -> Poco::Dynamic::Var{
+            return api->crypto->convertPEMKeyToPrivateKey(args);
         }},
         // ExtKey: factory methods return an int64 handle to an ExtKey instance;
         // instance methods take that handle as the first argument.
@@ -652,7 +652,7 @@ private:
         {core_connect, 
             "connect JSON_ARRAY\n"
             "\tjson format - [userPrivKey, solutionId, platformUrl]\n"
-            "\t\tuserPrivKey [STRING] - user's private key in WIF format\n"
+            "\t\tuserPrivKey [STRING] - user's private key, Base58Check(tag || secret)\n"
             "\t\tsolutionId [STRING] - ID of the Solution\n"
             "\t\tplatformUrl [STRING] - Platform's Endpoint URL"
         },
@@ -702,7 +702,7 @@ private:
             "signData JSON_ARRAY\n"
             "\tjson format - [data, privateKey]\n"
             "\t\tdata [BUFFER] - buffer to sign\n"
-            "\t\tprivateKey  [STRING] - key used to sign data in WIF format"
+            "\t\tprivateKey  [STRING] - key used to sign data, Base58Check(tag || secret)"
         },
         {crypto_verifySignature, 
             "verifySignature JSON_ARRAY\n"
@@ -725,7 +725,7 @@ private:
         {crypto_derivePublicKey, 
             "derivePublicKey JSON_ARRAY\n"
             "\tjson format - [privatekey]\n"
-            "\t\tprivatekey [STRING] - private ECC key in WIF format"
+            "\t\tprivatekey [STRING] - private key, Base58Check(tag || secret)"
         },
         {crypto_generateKeySymmetric, 
             "generateKeySymmetric JSON_ARRAY\n"
@@ -743,8 +743,8 @@ private:
             "\t\tdata [BUFFER] - buffer to decrypt\n"
             "\t\tsymmetricKey [STRING] - key used to decrypt data"
         },
-        {crypto_convertPEMKeytoWIFKey, 
-            "convertPEMKeytoWIFKey JSON_ARRAY\n"
+        {crypto_convertPEMKeyToPrivateKey, 
+            "convertPEMKeyToPrivateKey JSON_ARRAY\n"
             "\tjson format - [pemKey]\n"
             "\t\tpemKey [STRING] - private key to convert"
         },
@@ -1314,7 +1314,7 @@ private:
             "getPrivateKey JSON_ARRAY\n"
             "\tjson format - [extKey]\n"
             "\t\textKey [NUMBER] - handle to an ExtKey instance\n"
-            "\treturns the ECC private key in WIF format"
+            "\treturns the private key as Base58Check(tag || secret)"
         },
         {extkey_getPublicKey,
             "getPublicKey JSON_ARRAY\n"
@@ -1784,7 +1784,7 @@ private:
         {crypto_generateKeySymmetric, "Generates a new symmetric key."},
         {crypto_encryptDataSymmetric, "Encrypts buffer with a given key using AES."},
         {crypto_decryptDataSymmetric, "Decrypts buffer with a given key using AES."},
-        {crypto_convertPEMKeytoWIFKey, "Converts given private key in PEM format to its WIF format."},
+        {crypto_convertPEMKeyToPrivateKey, "Converts a private key in PEM format to a PrivMX private key."},
         {thread_createThread, "Creates a new Thread in given Context."},
         {thread_updateThread, "Updates an existing Thread."},
         {thread_rotateThreadKeys, "Re-encrypts the Thread key for its current members and grantee groups."},
@@ -1855,7 +1855,7 @@ private:
         {extkey_deriveHardened, "Derives a hardened child ExtKey using BIP32."},
         {extkey_getPrivatePartAsBase58, "Gets the private part of the ExtKey as a Base58 string."},
         {extkey_getPublicPartAsBase58, "Gets the public part of the ExtKey as a Base58 string."},
-        {extkey_getPrivateKey, "Extracts the ECC private key (WIF) from the ExtKey."},
+        {extkey_getPrivateKey, "Extracts the private key from the ExtKey."},
         {extkey_getPublicKey, "Extracts the ECC public key (BASE58DER) from the ExtKey."},
         {extkey_getPrivateEncKey, "Extracts the raw ECC private key from the ExtKey."},
         {extkey_getPublicKeyAsBase58Address, "Gets the public key as a Base58 address."},
@@ -1938,7 +1938,7 @@ private:
         {crypto_generateKeySymmetric, "Generating symmetric key"},
         {crypto_encryptDataSymmetric, "Encrypt data using symmetric key"},
         {crypto_decryptDataSymmetric, "Decrypting data using symmetric key"},
-        {crypto_convertPEMKeytoWIFKey, "Convert PEM key to WIF key"},
+        {crypto_convertPEMKeyToPrivateKey, "Convert PEM key to a PrivMX private key"},
         {thread_createThread, "Creating thread"},
         {thread_updateThread, "Updating thread"},
         {thread_rotateThreadKeys, "Rotating thread keys"},

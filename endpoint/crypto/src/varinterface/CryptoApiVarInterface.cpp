@@ -28,10 +28,9 @@ std::map<CryptoApiVarInterface::METHOD, Poco::Dynamic::Var (CryptoApiVarInterfac
         {GenerateKeySymmetric, &CryptoApiVarInterface::generateKeySymmetric},
         {EncryptDataSymmetric, &CryptoApiVarInterface::encryptDataSymmetric},
         {DecryptDataSymmetric, &CryptoApiVarInterface::decryptDataSymmetric},
-        {ConvertPEMKeytoWIFKey, &CryptoApiVarInterface::convertPEMKeytoWIFKey},
+        {ConvertPEMKeyToPrivateKey, &CryptoApiVarInterface::convertPEMKeyToPrivateKey},
         {VerifySignature, &CryptoApiVarInterface::verifySignature},
 
-        {ConvertPGPAsn1KeyToBase58DERKey, &CryptoApiVarInterface::convertPGPAsn1KeyToBase58DERKey}
 };
 
 Poco::Dynamic::Var CryptoApiVarInterface::create(const Poco::Dynamic::Var& args) {
@@ -112,17 +111,10 @@ Poco::Dynamic::Var CryptoApiVarInterface::decryptDataSymmetric(const Poco::Dynam
     return _serializer.serialize(result);
 }
 
-Poco::Dynamic::Var CryptoApiVarInterface::convertPEMKeytoWIFKey(const Poco::Dynamic::Var& args) {
+Poco::Dynamic::Var CryptoApiVarInterface::convertPEMKeyToPrivateKey(const Poco::Dynamic::Var& args) {
     auto argsArr = core::VarInterfaceUtil::validateAndExtractArray(args, 1);
     auto keyPEM = _deserializer.deserialize<std::string>(argsArr->get(0), "pemKey");
-    auto result = _cryptoApi.convertPEMKeytoWIFKey(keyPEM);
-    return _serializer.serialize(result);
-}
-
-Poco::Dynamic::Var CryptoApiVarInterface::convertPGPAsn1KeyToBase58DERKey(const Poco::Dynamic::Var& args) {
-    auto argsArr = core::VarInterfaceUtil::validateAndExtractArray(args, 1);
-    auto keyPEM = _deserializer.deserialize<std::string>(argsArr->get(0), "pgpKey");
-    auto result = _cryptoApi.convertPGPAsn1KeyToBase58DERKey(keyPEM);
+    auto result = _cryptoApi.convertPEMKeyToPrivateKey(keyPEM);
     return _serializer.serialize(result);
 }
 

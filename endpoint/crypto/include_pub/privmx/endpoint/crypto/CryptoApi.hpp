@@ -53,7 +53,7 @@ public:
      * Generates a new private ECC key.
      *
      * @param randomSeed optional string used as the base to generate the new key
-     * @return generated ECC key in WIF format
+     * @return generated private key as `Base58Check(tag || secret)`
      */
     std::string generatePrivateKey(const std::optional<std::string>& randomSeed);
 
@@ -63,7 +63,7 @@ public:
      * @param password the password used to generate the new key
      * @param salt random string (additional input for the hashing function)
 
-     * @return generated ECC key in WIF format
+     * @return generated private key as `Base58Check(tag || secret)`
      */
     [[deprecated("Use derivePrivateKey2(const std::string& password, const std::string& salt).")]]
     std::string derivePrivateKey(const std::string& password, const std::string& salt);
@@ -75,13 +75,13 @@ public:
      * @param password the password used to generate the new key
      * @param salt random string (additional input for the hashing function)
      * 
-     * @return generated ECC key in WIF format
+     * @return generated private key as `Base58Check(tag || secret)`
      */
     std::string derivePrivateKey2(const std::string& password, const std::string& salt);
 
     /**
      * Generates a new public ECC key as a pair for an existing private key.
-     * @param privatekey private ECC key in WIF format
+     * @param privatekey private key as `Base58Check(tag || secret)`
      * @return generated ECC key in BASE58DER format
      */
     std::string derivePublicKey(const std::string& privateKey);
@@ -111,20 +111,19 @@ public:
     core::Buffer decryptDataSymmetric(const core::Buffer& data, const core::Buffer& symmetricKey);
 
     /**
-     * Converts given private key in PEM format to its WIF format.
+     * Converts a private key in PEM format to a PrivMX private key.
      *
      * @param pemKey private key to convert
-     * @return private key in WIF format
+     * @return private key as `Base58Check(tag || secret)`
      */
-    std::string convertPEMKeytoWIFKey(const std::string& pemKey);
+    std::string convertPEMKeyToPrivateKey(const std::string& pemKey);
 
-    /**
-     * Converts given public key in PGP format to its base58DER format.
-     *
-     * @param pemKey public key to convert
-     * @return public key in base58DER format
-     */
-    std::string convertPGPAsn1KeyToBase58DERKey(const std::string& pgpKey);
+    // `convertPGPAsn1KeyToBase58DERKey` was removed at 3.0.0 and is not coming back. It turned the
+    // secp256k1 point out of a PGP block into a PrivMX public key, which stopped being possible when
+    // an identity became a signing key **plus** an X25519 agreement key: a PGP signing key carries
+    // no such half and none can be derived from it, so there is nothing to encode. Converting a
+    // private key still works — see `convertPEMKeyToPrivateKey` — because a secret does determine both
+    // halves.
 
 private:
     CryptoApi(const std::shared_ptr<CryptoApiImpl>& impl);

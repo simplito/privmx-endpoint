@@ -66,7 +66,7 @@ std::string TreeKeys::wrapKey(
     const core::PrivateKey& signer,
     const std::string& label
 ) {
-    return core::Ecies::encryptToBase64(to, label + keyToWrap.toWIF(), signer);
+    return core::Ecies::encryptToBase64(to, label + keyToWrap.toBase58(), signer);
 }
 
 std::optional<privmx::endpoint::core::PrivateKey> TreeKeys::unwrapKey(
@@ -79,9 +79,9 @@ std::optional<privmx::endpoint::core::PrivateKey> TreeKeys::unwrapKey(
         if (plain.compare(0, label.size(), label) != 0) {
             return std::nullopt;
         }
-        return core::PrivateKey::fromWIF(plain.substr(label.size()));
+        return core::PrivateKey::fromBase58(plain.substr(label.size()));
     } catch (...) {
-        // A blob that does not open, or does not carry a WIF, is a data problem for the caller to report.
+        // A blob that does not open, or does not carry a key, is a data problem for the caller to report.
         return std::nullopt;
     }
 }

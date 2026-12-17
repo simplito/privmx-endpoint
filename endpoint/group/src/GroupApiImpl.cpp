@@ -193,8 +193,8 @@ void GroupApiImpl::selfUpdate(const std::string& groupId) {
 bool GroupApiImpl::renewLeaf(const std::string& groupId, const std::string& previousUserPrivKey) {
     std::optional<core::PrivateKey> previous;
     try {
-        previous = core::PrivateKey::fromWIF(previousUserPrivKey);
-    } catch (...) { throw core::InvalidParamsException("the previous key is not a private key in WIF"); }
+        previous = core::PrivateKey::fromBase58(previousUserPrivKey);
+    } catch (...) { throw core::InvalidParamsException("the previous key is not a private key"); }
     if (previous->getPublicKey() == _userPrivKey.getPublicKey()) {
         throw core::InvalidParamsException("the previous key is the current key");
     }
