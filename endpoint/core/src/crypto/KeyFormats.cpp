@@ -386,6 +386,20 @@ std::string encodeTaggedPublicKey(
     );
 }
 
+std::string encodeSessionPublicKey(const std::string& der) {
+    constexpr std::uint8_t SESSION_KEY_TAG = 0x81;
+    constexpr std::size_t COMPRESSED_POINT_LENGTH = 33;
+    if (der.size() != COMPRESSED_POINT_LENGTH) {
+        throw MalformedEncryptionKeyException(
+            "session key of " + std::to_string(der.size()) + " bytes, expected " +
+            std::to_string(COMPRESSED_POINT_LENGTH)
+        );
+    }
+    return privmx::utils::Base58::encodeWithChecksum(
+        std::string(1, static_cast<char>(SESSION_KEY_TAG)) + der, FormatHash::sha256
+    );
+}
+
 std::string encodePrivateKey(const std::string& secret, cs::AsymAlg algorithm) {
     const KeyAlgorithmSpec* spec = findSpec(algorithm);
     if (spec == nullptr || spec->keyTag == UNTAGGED) {

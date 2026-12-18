@@ -34,6 +34,9 @@ if(PRIVMX_WERROR)
 endif()
 
 if(PRIVMX_ENABLE_TESTS)
+    # Signing moved here from `privmx::crypto::PrivateKey`, so the counters the cost tests read have to be
+    # bumped here too; `privmxcrypto` defines them either way.
+    target_compile_definitions(privmxendpointcore PRIVATE PRIVMX_SIGNATURE_COUNTERS)
     include(FindGTest)
     include(GoogleTest)
     enable_testing()

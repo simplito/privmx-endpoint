@@ -813,7 +813,7 @@ TEST_F(TreeKeysRemoval, SECURITY_AReseatKeepsTheSeatAndWrapsToTheKeyTheMemberHas
     // epoch, the seat kept, the remover's path wrapped through the blank to the key member 5 holds now.
     Group group = create(40, 0);
     const TestMember before = group.members[5];
-    group.members[5].priv = privmx::crypto::PrivateKey::generateRandom();
+    group.members[5].priv = PrivateKey::generateRandom();
     const std::vector<std::string> ids{group.members[5].userId};
     const CommitPlan plan = planBy(group, 35, [&](TreeKeys& keys, const TestMember& who) {
         return keys.planRemoval(group.state, ids, who.userId, who.priv, true);

@@ -4,8 +4,8 @@
 #include <thread>
 #include <vector>
 
-#include <privmx/crypto/Crypto.hpp>
 #include <privmx/endpoint/store/ChunkDataProvider.hpp>
+#include <privmx/endpoint/store/encryptors/fileData/FileCipher.hpp>
 #include <privmx/endpoint/store/cache/GlobalCache.hpp>
 
 using namespace privmx::endpoint;
@@ -39,22 +39,25 @@ TEST(ChunkCacheTest, checksum_list_is_fetched_only_when_top_hash_changes) {
     const std::string key(32, 'k');
     const std::string v1 = std::string(32, 'a') + std::string(32, 'b');
     const std::string v2 = std::string(32, 'a') + std::string(32, 'c');
-    const auto topHash1 = privmx::crypto::Crypto::hmacSha256(key, v1);
-    const auto topHash2 = privmx::crypto::Crypto::hmacSha256(key, v2);
+    // The cache compares the list against the top hash the file's cipher computes, so the test has to use
+    // the same one the provider is given.
+    const FileCipher cipher = FileCipher::defaultForWrite();
+    const auto topHash1 = cipher.topHash(key, v1);
+    const auto topHash2 = cipher.topHash(key, v2);
 
     FakeBridgeChunkDataProvider firstOpen(cache);
     firstOpen.checksums = v1;
-    EXPECT_EQ(firstOpen.getChecksums(key, topHash1), v1);
+    EXPECT_EQ(firstOpen.getChecksums(key, topHash1, cipher), v1);
     EXPECT_EQ(firstOpen.requests, 1);
 
     FakeBridgeChunkDataProvider secondOpen(cache);
     secondOpen.checksums = v1;
-    EXPECT_EQ(secondOpen.getChecksums(key, topHash1), v1);
+    EXPECT_EQ(secondOpen.getChecksums(key, topHash1, cipher), v1);
     EXPECT_EQ(secondOpen.requests, 0);
 
     FakeBridgeChunkDataProvider afterChange(cache);
     afterChange.checksums = v2;
-    EXPECT_EQ(afterChange.getChecksums(key, topHash2), v2);
+    EXPECT_EQ(afterChange.getChecksums(key, topHash2, cipher), v2);
     EXPECT_EQ(afterChange.requests, 1);
 }
 

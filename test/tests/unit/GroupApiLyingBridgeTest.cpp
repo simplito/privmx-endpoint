@@ -1474,7 +1474,7 @@ TEST_F(GroupApiLyingBridge, SECURITY_ConcurrentChunksOnOneFileHandleSealOneWhole
     // The sealed size of a full chunk follows the suite the file was written with. This group carries no
     // `cryptoSuite` in its policy, so that is the build's write default.
     const std::size_t SEALED_CHUNK_SIZE =
-        static_cast<std::size_t>(E::encryptedChunkSize(core::CryptoSuite::defaultForWrite()));
+        static_cast<std::size_t>(encryptedChunkSizeFor(E::CHUNK_SIZE, core::CryptoSuite::defaultForWrite()));
     const std::string groupId = createGroup({"alice", "bob"});
     GroupApi& api = clients.at("alice")->groupApi;
     constexpr int THREADS = 8;
@@ -5225,7 +5225,7 @@ TEST(GroupApiPaths, AGroupIdFollowsFromItsContextAndItsSeed) {
     const std::string resourceId = GroupApiImpl::resourceIdOfSeed(seed);
     EXPECT_EQ(resourceId.size(), 64u);
     EXPECT_EQ(resourceId.find_first_not_of("0123456789abcdef"), std::string::npos);
-    EXPECT_NE(resourceId, privmx::utils::Hex::from(privmx::crypto::Crypto::sha256(seed.stdString())));
+    EXPECT_NE(resourceId, privmx::utils::Hex::from(core::FormatHash::sha256(seed.stdString())));
     EXPECT_EQ(id, privmx::endpoint::group::keytree::TreeCommits::deriveGroupId(CONTEXT, resourceId));
     EXPECT_THROW(GroupApiImpl::deriveGroupId(CONTEXT, core::Buffer()), core::InvalidParamsException);
 }
@@ -5822,9 +5822,11 @@ TEST_F(GroupSequences, SECURITY_ASequenceEndsWithItsEpoch) {
 
 TEST(SpaceGroupKeyRefresh, SECURITY_ARefreshIsHeldToWhatTheReaderCanVerifyOfTheGroup) {
     using Access = GroupApiImplTestAccess;
-    const std::string real = privmx::crypto::PrivateKey::generateRandom().getPublicKey().toBase58DER();
-    const std::string forged = privmx::crypto::PrivateKey::generateRandom().getPublicKey().toBase58DER();
-    const std::string past = privmx::crypto::PrivateKey::generateRandom().getPublicKey().toBase58DER();
+    // `core::PrivateKey`, not the legacy one: the refresh check parses the key, and an untagged spelling is
+    // not one this build reads.
+    const std::string real = core::PrivateKey::generateRandom().getPublicKey().toBase58DER();
+    const std::string forged = core::PrivateKey::generateRandom().getPublicKey().toBase58DER();
+    const std::string past = core::PrivateKey::generateRandom().getPublicKey().toBase58DER();
     const core::GroupEpochInfo current{.keyVersion = 4, .groupPubKey = real};
     // Whoever signed it - through G, a manager, or a user of the Space through another group: the signer is not
     // what the reader goes by.
@@ -6025,7 +6027,7 @@ TEST_F(GroupApiLyingBridgeSpaces, SECURITY_AForgedRungIsRefusedByTheKeyCommit) {
         for (auto& rung : result.rungs) {
             if (rung.atKeyVersion == 3 && rung.targetKeyVersion == 2) {
                 rung.data = privmx::utils::Base64::from(
-                    SpaceLog::sealRung(spaceId, 3, 2, atThree, privmx::crypto::Crypto::randomBytes(32))
+                    SpaceLog::sealRung(spaceId, 3, 2, atThree, core::CryptoSuite::randomBytes(32))
                 );
             }
         }
@@ -6034,7 +6036,7 @@ TEST_F(GroupApiLyingBridgeSpaces, SECURITY_AForgedRungIsRefusedByTheKeyCommit) {
     // The Bridge alone: bytes that open under no key.
     bridge.onSpaceArchive = [&](server::SpaceGetKeyArchiveResult& result) {
         for (auto& rung : result.rungs) {
-            rung.data = privmx::utils::Base64::from(privmx::crypto::Crypto::randomBytes(60));
+            rung.data = privmx::utils::Base64::from(core::CryptoSuite::randomBytes(60));
         }
     };
     EXPECT_THROW(client("carol").decryptInSpace(spaceId, message("m1"), atOne, ANY), std::exception);
@@ -6055,7 +6057,7 @@ TEST_F(GroupApiLyingBridgeSpaces, SECURITY_AForgedRungIsRoutedAroundThroughTheRe
             if (rung.atKeyVersion == 3) {
                 rung.data = privmx::utils::Base64::from(SpaceLog::sealRung(
                     spaceId, 3, static_cast<std::uint64_t>(rung.targetKeyVersion), atThree,
-                    privmx::crypto::Crypto::randomBytes(32)
+                    core::CryptoSuite::randomBytes(32)
                 ));
             }
         }
@@ -6073,7 +6075,7 @@ TEST_F(GroupApiLyingBridgeSpaces, SECURITY_AForgedRungIsRoutedAroundThroughTheRe
             if (rung.atKeyVersion == 4) {
                 rung.data = privmx::utils::Base64::from(SpaceLog::sealRung(
                     spaceId, 4, static_cast<std::uint64_t>(rung.targetKeyVersion), atFour,
-                    privmx::crypto::Crypto::randomBytes(32)
+                    core::CryptoSuite::randomBytes(32)
                 ));
             }
         }
@@ -6122,7 +6124,7 @@ TEST_F(GroupApiLyingBridgeSpaces, ANewSessionVerifiesOnlyTheStatementsSinceTheSt
     client("alice").rotateSpaceKey(spaceId);
     auto& statements = bridge.spaces.at(spaceId).statements;
     const std::string kept = statements[4].prevDigest;
-    statements[4].prevDigest = privmx::utils::Hex::from(privmx::crypto::Crypto::randomBytes(32));
+    statements[4].prevDigest = privmx::utils::Hex::from(core::CryptoSuite::randomBytes(32));
     EXPECT_THROW(sibling("bob").getSpace(spaceId), GroupHistoryForkException);
     statements[4].prevDigest = kept;
     // Served behind it.
@@ -6192,7 +6194,7 @@ TEST_F(GroupApiLyingBridgeSpaces, SECURITY_GarbageRungsFromAMemberAreRepairedAtT
     bridge.onSpaceRotate = [](const std::string& caller, server::SpaceRotateKeyModel& model) {
         if (caller == "bob") {
             for (auto& rung : model.rungs) {
-                rung.data = privmx::utils::Base64::from(privmx::crypto::Crypto::randomBytes(60));
+                rung.data = privmx::utils::Base64::from(core::CryptoSuite::randomBytes(60));
             }
         }
     };
@@ -6240,7 +6242,7 @@ TEST_F(GroupApiLyingBridgeSpaces, SECURITY_AManagerChecksEveryVersionSinceTheLas
     bridge.onSpaceRotate = [](const std::string& caller, server::SpaceRotateKeyModel& model) {
         if (caller == "bob" && model.statement.keyVersion == 8) {
             for (auto& rung : model.rungs) {
-                rung.data = privmx::utils::Base64::from(privmx::crypto::Crypto::randomBytes(60));
+                rung.data = privmx::utils::Base64::from(core::CryptoSuite::randomBytes(60));
             }
         }
     };
@@ -6274,7 +6276,7 @@ TEST_F(GroupApiLyingBridgeSpaces, SECURITY_AFullSpanBlocksThePruneNotTheRotation
     bridge.onSpaceRotate = [](const std::string& caller, server::SpaceRotateKeyModel& model) {
         if (caller == "bob") {
             for (auto& rung : model.rungs) {
-                rung.data = privmx::utils::Base64::from(privmx::crypto::Crypto::randomBytes(60));
+                rung.data = privmx::utils::Base64::from(core::CryptoSuite::randomBytes(60));
             }
         }
     };
@@ -6286,7 +6288,7 @@ TEST_F(GroupApiLyingBridgeSpaces, SECURITY_AFullSpanBlocksThePruneNotTheRotation
         rungs.push_back(server::SpaceRung{
             .atKeyVersion = 2,
             .targetKeyVersion = 1,
-            .data = privmx::utils::Base64::from(privmx::crypto::Crypto::randomBytes(60)),
+            .data = privmx::utils::Base64::from(core::CryptoSuite::randomBytes(60)),
         });
     }
     EXPECT_EQ(sibling("alice").rotateSpaceKey(spaceId), 3);
@@ -6318,7 +6320,7 @@ TEST_F(GroupApiLyingBridgeSpaces, SECURITY_AManagerDoesNotPruneWhatSheCannotChec
     bridge.onSpaceRotate = [](const std::string& caller, server::SpaceRotateKeyModel& model) {
         if (caller == "bob") {
             for (auto& rung : model.rungs) {
-                rung.data = privmx::utils::Base64::from(privmx::crypto::Crypto::randomBytes(60));
+                rung.data = privmx::utils::Base64::from(core::CryptoSuite::randomBytes(60));
             }
         }
     };
@@ -6347,7 +6349,7 @@ TEST_F(GroupApiLyingBridgeSpaces, SECURITY_AnotherStatementAtTheStoredPositionIs
     clients.erase("bob");
     // The Bridge serves seq 2 again, but another statement there.
     auto& last = bridge.spaces.at(spaceId).statements.back();
-    last.signature = privmx::utils::Base64::from(privmx::crypto::Crypto::randomBytes(65));
+    last.signature = privmx::utils::Base64::from(core::CryptoSuite::randomBytes(65));
     EXPECT_THROW(client("bob").getSpace(spaceId), GroupHistoryForkException);
 }
 
@@ -6441,7 +6443,7 @@ TEST_F(GroupApiLyingBridge, ASharedEnvelopeLooksUpAFewUnknownRecipientGroupsAtMo
     for (int i = 0; i < 12; ++i) {
         strangers.push_back(WireRecipient{
             .isGroup = true,
-            .id = privmx::utils::Hex::from(privmx::crypto::Crypto::randomBytes(32)),
+            .id = privmx::utils::Hex::from(core::CryptoSuite::randomBytes(32)),
             .pubKey = PrivateKey::generateRandom().getPublicKey().toBase58DER(),
             .keyVersion = 1
         });

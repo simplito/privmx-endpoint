@@ -9,6 +9,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
+#include <privmx/crypto/ecc/PrivateKey.hpp>   // SignatureCounters
 #include <privmx/cryptoservice/base/CoreTypes.hpp>
 
 #include <privmx/endpoint/core/CoreException.hpp>
@@ -208,6 +209,9 @@ std::string PublicKey::toBase58DER() const {
 }
 
 bool PublicKey::verifyCompactSignatureWithHash(const std::string& message, const std::string& signature) const {
+#ifdef PRIVMX_SIGNATURE_COUNTERS
+    privmx::crypto::SignatureCounters::verifies.fetch_add(1, std::memory_order_relaxed);
+#endif
     return mapCryptoErrors("PublicKey::verifyCompactSignatureWithHash", [&] {
         // The scheme comes from **this** key's algorithm, not from a constant: a user's key may be
         // of any algorithm, and verifying with the wrong scheme would reject valid signatures.

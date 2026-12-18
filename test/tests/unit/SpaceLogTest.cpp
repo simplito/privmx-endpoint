@@ -9,13 +9,13 @@
 #include <gtest/gtest.h>
 
 #include <privmx/crypto/Crypto.hpp>
-#include <privmx/crypto/ecc/PrivateKey.hpp>
 #include <privmx/endpoint/core/Exception.hpp>
+#include <privmx/endpoint/core/crypto/PrivateKey.hpp>
 
 #include <privmx/endpoint/group/GroupException.hpp>
 #include <privmx/endpoint/group/keytree/SpaceLog.hpp>
 
-using privmx::crypto::PrivateKey;
+using privmx::endpoint::core::PrivateKey;
 using namespace privmx::endpoint;
 using namespace privmx::endpoint::group;
 using namespace privmx::endpoint::group::keytree;

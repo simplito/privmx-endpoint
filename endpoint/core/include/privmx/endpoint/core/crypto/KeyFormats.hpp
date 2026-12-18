@@ -240,6 +240,21 @@ std::string encodeTaggedPublicKey(
 );
 
 /**
+ * @brief Spells a bare secp256k1 point the way the bridge spells a **session** key: tag 0x81.
+ *
+ * Not an identity, and deliberately not in `KEY_ALGORITHMS`: 0x81 is retired as a user identity
+ * because a bare point cannot be wrapped to (see the table's comment). It is alive as a session key
+ * on both sides — the bridge's `secp256k1ToBase58`, used for the transport key of the ecdhex
+ * handshake (`PrivmxConnectionServer`, `KeyLoginService`, `SessionLoginService`) — and the login
+ * signature covers that string, so the endpoint has to produce the same bytes or the two sides sign
+ * different messages. The one caller is `ConnectionImpl`'s `SplitIdentity`.
+ *
+ * @param der the 33-byte compressed point
+ * @throws MalformedEncryptionKeyException when `der` is not 33 bytes
+ */
+std::string encodeSessionPublicKey(const std::string& der);
+
+/**
  * @brief Reads a tagged public key, taking the algorithm from the tag rather than assuming one.
  *
  * @throws MalformedEncryptionKeyException when the encoding, the tag or the length is wrong

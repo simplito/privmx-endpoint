@@ -9,6 +9,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
+#include <privmx/crypto/ecc/PrivateKey.hpp>   // SignatureCounters
 #include <privmx/cryptoservice/base/CoreTypes.hpp>
 
 #include <privmx/endpoint/core/CoreException.hpp>
@@ -219,6 +220,9 @@ std::string PrivateKey::toBase58() const {
 }
 
 std::string PrivateKey::signToCompactSignatureWithHash(const std::string& message) const {
+#ifdef PRIVMX_SIGNATURE_COUNTERS
+    privmx::crypto::SignatureCounters::signs.fetch_add(1, std::memory_order_relaxed);
+#endif
     return mapCryptoErrors("PrivateKey::signToCompactSignatureWithHash", [&] {
         const std::string toSign = messageToSignFor(_algorithm, message);
         return keyString(require().sign(keyBytes(toSign), signatureSchemeFor(_algorithm)));

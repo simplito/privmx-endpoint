@@ -448,7 +448,12 @@ core::Buffer GroupEnvelopeEncryptor::packAnonymousEnvelope(
     std::string out = header;
     EnvelopeWriter::putField(out, wrapContentKey(groupPubKey, contentKey));
     out.append(_dataEncryptor
-                   .encrypt(core::Buffer::from(header + binding.locationDigest + content.stdString()), contentKey)
+                   .encrypt(
+                       core::Buffer::from(header + binding.locationDigest + content.stdString()),
+                       // The sender's own suite: an anonymous writer holds the group's public key and cannot
+                       // see its policy. Reads take the suite from the frame, so this is readable either way.
+                       core::EncKey{.id = "", .key = contentKey, .suite = core::CryptoSuite::defaultForWrite()}
+                   )
                    .stdString());
     return core::Buffer::from(out);
 }
@@ -488,7 +493,7 @@ core::Buffer GroupEnvelopeEncryptor::packSpaceEnvelope(
     const std::string& viaGroupId,
     const core::Buffer& content,
     const core::PrivateKey& authorPrivKey,
-    const core::EncKey& spaceKey,
+    const std::string& spaceKey,
     const EnvelopeSeal& seal
 ) {
     std::string header = writeHeader(
@@ -496,7 +501,12 @@ core::Buffer GroupEnvelopeEncryptor::packSpaceEnvelope(
     );
     header.append(EnvelopeWriter::toBE(static_cast<std::uint64_t>(seal.keyVersion), 8));
     return core::Buffer::from(
-        header + _dataEncryptor.encrypt(signMessage(header, seal, content, authorPrivKey), spaceKey).stdString()
+        header + _dataEncryptor
+                     .encrypt(
+                         signMessage(header, seal, content, authorPrivKey),
+                         core::EncKey{.id = "", .key = spaceKey, .suite = core::CryptoSuite::defaultForWrite()}
+                     )
+                     .stdString()
     );
 }
 

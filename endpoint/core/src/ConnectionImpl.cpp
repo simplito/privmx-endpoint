@@ -79,8 +79,10 @@ void ConnectionImpl::connect(
     std::optional<rpc::SplitIdentity> splitIdentity = rpc::SplitIdentity{
         .identityKey = key.getPublicKey().toBase58DER(),
         // Spelled the way the bridge spells the transport key it derives from the handshake, or the
-        // signature covers a different string on each side.
-        .transportKey = core::PublicKey::fromDER(legacyKey.getPublicKey().toDER()).toBase58DER(),
+        // signature covers a different string on each side. That spelling is the **session** tag
+        // 0x81, not an identity's: a bare point has no agreement half, so `toBase58DER` could not
+        // encode it at all once 0x81 was retired as an identity.
+        .transportKey = core::encodeSessionPublicKey(legacyKey.getPublicKey().toDER()),
         .sign = [key](const std::string& message) { return key.signToCompactSignatureWithHash(message); },
     };
     if (verificationOptions.bridgePubKey.has_value()) {

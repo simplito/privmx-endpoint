@@ -1319,7 +1319,7 @@ Envelope GroupApiImpl::sealAsMember(
         .authorUserId = _connection.getImpl()->getMyUserId(roster.contextId),
     };
     return _envelopeEncryptor.packMemberEnvelope(
-        groupId, key.id, content, _userPrivKey, key.key, seal, wireRecipients(roster.contextId, groupId, alsoFor)
+        groupId, key.id, content, _userPrivKey, key, seal, wireRecipients(roster.contextId, groupId, alsoFor)
     );
 }
 

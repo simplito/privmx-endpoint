@@ -279,12 +279,14 @@ public:
     // -- spaces -----------------------------------------------------------------------------------------
 
     // Type 9. `seal.keyVersion` is the version of the Space's key.
+    // The key is a bare one, unlike a group's: a Space has no policy that could name a crypto suite, so the
+    // frame is written with this build's default. The frame names it, so reads are unaffected.
     core::Buffer packSpaceEnvelope(
         const std::string& spaceId,
         const std::string& viaGroupId,
         const core::Buffer& content,
         const core::PrivateKey& authorPrivKey,
-        const core::EncKey& spaceKey,
+        const std::string& spaceKey,
         const EnvelopeSeal& seal
     );
     // `groupId` in the result is the group the author wrote through; `keyVersion` the Space key's version.

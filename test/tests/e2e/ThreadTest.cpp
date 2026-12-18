@@ -19,7 +19,7 @@
 #include <Poco/Util/IniFileConfiguration.h>
 #include <privmx/endpoint/core/EventQueueImpl.hpp>
 #include <privmx/crypto/Crypto.hpp>
-#include <privmx/crypto/ecc/PrivateKey.hpp>
+#include <privmx/endpoint/core/crypto/PrivateKey.hpp>
 #include <privmx/endpoint/core/BackendRequester.hpp>
 #include <privmx/utils/Utils.hpp>
 #include <privmx/endpoint/core/VarSerializer.hpp>
@@ -442,7 +442,7 @@ TEST_F(ThreadTest, updateThread_rewraps_keys_for_a_member_given_a_new_context_ke
             core::Buffer::from("public"), core::Buffer::from("private"), 1, false, false
         );
     });
-    const auto replacementKey = privmx::crypto::PrivateKey::generateRandom();
+    const auto replacementKey = privmx::endpoint::core::PrivateKey::generateRandom();
     const core::UserWithPubKey rekeyed{
         .userId=user(2).userId, .pubKey=replacementKey.getPublicKey().toBase58DER()
     };

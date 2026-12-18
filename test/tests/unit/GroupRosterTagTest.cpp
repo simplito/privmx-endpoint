@@ -678,7 +678,10 @@ protected:
         return encryptor
             .encryptPublicMeta(
                 GroupPublicMetaToEncryptV5{
-                    .publicMeta = core::Buffer::from(std::string("pub")), .dio = dio, .meta = metaBlock()
+                    .publicMeta = core::Buffer::from(std::string("pub")),
+                    .dio = dio,
+                    .meta = metaBlock(),
+                    .suite = core::CryptoSuite::defaultForWrite()
                 },
                 signer
             )
@@ -692,7 +695,7 @@ protected:
                 GroupPrivateMetaToEncryptV5{
                     .privateMeta = core::Buffer::from(std::string("priv")), .dio = dio, .meta = metaBlock()
                 },
-                signer, encKey
+                signer, key(encKey)
             )
             .toJSON();
     }
@@ -708,7 +711,7 @@ protected:
                         .rosterTag = "tag", .groupPubKey = PUB0, .keyId = "key1", .keyVersion = 2, .rosterVersion = 4
                     }
                 },
-                signer, encKey
+                signer, key(encKey)
             )
             .toJSON();
     }
@@ -838,7 +841,10 @@ TEST_F(GroupPlaneSignatures, SECURITY_ASwappedDioIsRejected) {
     const auto otherPublicMeta = withValue(publicMeta, "publicMeta", encoded("other"));
     auto otherDio = encryptor.encryptPublicMeta(
         GroupPublicMetaToEncryptV5{
-            .publicMeta = core::Buffer::from(std::string("other")), .dio = dioFor(group, "alice", "x"), .meta = metaBlock()
+            .publicMeta = core::Buffer::from(std::string("other")),
+            .dio = dioFor(group, "alice", "x"),
+            .meta = metaBlock(),
+            .suite = core::CryptoSuite::defaultForWrite()
         },
         author
     );
@@ -886,13 +892,13 @@ TEST_F(GroupPlaneSignatures, SECURITY_AnEncryptedFieldUnderAnotherKeyIsRejected)
     // The encrypted fields are authenticated (HMAC-SHA256) under the epoch's key, not merely encrypted.
     const auto opened = encryptor.decryptPrivateMeta(
         dynamic::EncryptedGroupPrivateMetaV5::fromJSON(privatePlane(author)),
-        privmx::crypto::Crypto::randomBytes(32)
+        core::CryptoSuite::randomBytes(32)
     );
     EXPECT_TRUE(opened.error != nullptr);
     EXPECT_TRUE(opened.meta.has_value()) << "the DIO and the meta block verified; only the content key differs";
     EXPECT_EQ(
         GroupDataSchemaMapper(author, core::Connection())
-            .decryptInternalMeta(rosterPlane(author), key(privmx::crypto::Crypto::randomBytes(32)))
+            .decryptInternalMeta(rosterPlane(author), key(core::CryptoSuite::randomBytes(32)))
             .secret,
         ""
     );

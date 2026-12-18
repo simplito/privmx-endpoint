@@ -1826,9 +1826,12 @@ FileHandle GroupApiImpl::beginFileEncryptionInSpace(const std::string& spaceId, 
     const EnvelopeBinding binding = bindingOf(location, EnvelopeContent::File);
     const group::server::SpaceInfo space = spaceInfo(spaceId);
     spaceKeyAt(space, space.keyVersion);
-    return beginFileWrite([this, spaceId, binding](const core::Buffer& manifest) {
-        return sealInSpace(spaceId, binding, manifest);
-    });
+    // A Space has no policy that could name a suite, so its files take this build's default; the manifest
+    // carries it, so a reader sizes chunks with the suite they were written with.
+    return beginFileWrite(
+        [this, spaceId, binding](const core::Buffer& manifest) { return sealInSpace(spaceId, binding, manifest); },
+        core::CryptoSuite::defaultForWrite()
+    );
 }
 
 FileHandle GroupApiImpl::beginFileDecryptionInSpace(
@@ -1871,7 +1874,10 @@ SequenceHandle GroupApiImpl::beginSequenceInSpace(
                 }
             };
         },
-        checkpointEvery
+        checkpointEvery,
+        // As with a Space's files: no policy names a suite, and every item's frame names the one it was
+        // written with.
+        core::CryptoSuite::defaultForWrite()
     );
 }
 

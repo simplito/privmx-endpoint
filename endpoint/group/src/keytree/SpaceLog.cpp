@@ -15,10 +15,11 @@ limitations under the License.
 #include <set>
 #include <stdexcept>
 
-#include <privmx/crypto/Crypto.hpp>
+#include <privmx/cryptoservice/base/CoreTypes.hpp>
 #include <privmx/endpoint/core/BigEndian.hpp>
 #include <privmx/endpoint/core/crypto/CryptoSuite.hpp>
 #include <privmx/endpoint/core/crypto/FormatHash.hpp>
+#include <privmx/endpoint/core/crypto/ProviderAccess.hpp>
 #include <privmx/endpoint/core/crypto/PublicKey.hpp>
 #include <privmx/utils/Utils.hpp>
 
@@ -27,6 +28,7 @@ limitations under the License.
 
 using namespace privmx::endpoint::group;
 using namespace privmx::endpoint::group::keytree;
+namespace core = privmx::endpoint::core;
 namespace be = privmx::endpoint::core::bigendian;
 
 namespace {
@@ -424,6 +426,30 @@ std::string rungAad(const std::string& spaceId, std::uint64_t at, std::uint64_t 
     return aad;
 }
 
+namespace cs = privmx::cryptoservice;
+
+cs::BytesView view(const std::string& data) {
+    return cs::BytesView(reinterpret_cast<const std::uint8_t*>(data.data()), data.size());
+}
+
+/**
+ * AES-256-GCM with the rung's binding as associated data.
+ *
+ * Not `CryptoSuite::encrypt`, and not a suite choice at all: a rung is `iv || ciphertext || tag`,
+ * **exactly 60 bytes**, and the Bridge refuses any other size (`TypesValidator`, `spaceRung`). There is
+ * no room in that for a suite octet, and the binding has to be associated data because the 32 bytes of
+ * ciphertext are the whole plaintext. The construction is pinned by the format, like the hashes above.
+ */
+std::string gcm(bool seal, const std::string& key, const std::string& iv, const std::string& aad,
+                const std::string& data) {
+    const cs::SymParams params{
+        .cipher = cs::SymAlg::Aes256Gcm, .key = view(key), .iv = view(iv), .aad = view(aad), .taglen = 16
+    };
+    const cs::Bytes out =
+        seal ? core::cryptoProvider().encrypt(params, view(data)) : core::cryptoProvider().decrypt(params, view(data));
+    return std::string(reinterpret_cast<const char*>(out.data()), out.size());
+}
+
 } // namespace
 
 std::string SpaceLog::sealRung(
@@ -437,9 +463,7 @@ std::string SpaceLog::sealRung(
         throw std::invalid_argument("a rung seals an earlier version's 32-byte key under a later one's");
     }
     const std::string iv = core::CryptoSuite::randomBytes(12);
-    // Not `CryptoSuite::encrypt`: a rung binds the Space, the version and its target as AAD, which the suite's
-    // frame has no room for. The construction is pinned by the format, like the hashes above.
-    return iv + privmx::crypto::Crypto::aes256GcmEncrypt(targetKey, atKey, iv, rungAad(spaceId, at, target));
+    return iv + gcm(true, atKey, iv, rungAad(spaceId, at, target), targetKey);
 }
 
 std::string SpaceLog::openRung(
@@ -452,9 +476,7 @@ std::string SpaceLog::openRung(
     std::string key;
     if (target < at && atKey.size() == 32 && sealed.size() == 12 + 32 + 16) {
         try {
-            key = privmx::crypto::Crypto::aes256GcmDecrypt(
-                sealed.substr(12), atKey, sealed.substr(0, 12), rungAad(spaceId, at, target)
-            );
+            key = gcm(false, atKey, sealed.substr(0, 12), rungAad(spaceId, at, target), sealed.substr(12));
         } catch (...) { key.clear(); }
     }
     if (key.size() != 32) {

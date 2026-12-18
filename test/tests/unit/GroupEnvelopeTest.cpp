@@ -344,7 +344,7 @@ protected:
 // -- binding -------------------------------------------------------------------------------------------
 
 TEST_F(GroupEnvelopeV3, OpensAtTheLocationItWasWrittenFor) {
-    core::Buffer env = enc.packMemberEnvelope(groupId, keyId, buf("hello"), author, groupKey, sealA);
+    core::Buffer env = enc.packMemberEnvelope(groupId, keyId, buf("hello"), author, groupEncKey, sealA);
     OpenedEnvelope out = enc.openMemberEnvelope(env, groupKey, atA);
     EXPECT_EQ(out.data.stdString(), "hello");
     EXPECT_EQ(out.keyVersion, 3);
@@ -355,13 +355,13 @@ TEST_F(GroupEnvelopeV3, OpensAtTheLocationItWasWrittenFor) {
 
 TEST_F(GroupEnvelopeV3, SECURITY_AMovedEnvelopeIsRefused) {
     // The server stores message m1's envelope in m2's row. Everything about it is authentic; it is just not here.
-    core::Buffer env = enc.packMemberEnvelope(groupId, keyId, buf("pay 100"), author, groupKey, sealA);
+    core::Buffer env = enc.packMemberEnvelope(groupId, keyId, buf("pay 100"), author, groupEncKey, sealA);
     EXPECT_THROW(enc.openMemberEnvelope(env, groupKey, atB), EnvelopeWrongLocationException);
 }
 
 TEST_F(GroupEnvelopeV3, SECURITY_BoundAndUnboundNeverOpenAsEachOther) {
-    core::Buffer bound = enc.packMemberEnvelope(groupId, keyId, buf("x"), author, groupKey, sealA);
-    core::Buffer unbound = enc.packMemberEnvelope(groupId, keyId, buf("x"), author, groupKey, seal);
+    core::Buffer bound = enc.packMemberEnvelope(groupId, keyId, buf("x"), author, groupEncKey, sealA);
+    core::Buffer unbound = enc.packMemberEnvelope(groupId, keyId, buf("x"), author, groupEncKey, seal);
     EXPECT_THROW(enc.openMemberEnvelope(bound, groupKey, none), EnvelopeWrongLocationException);
     EXPECT_THROW(enc.openMemberEnvelope(unbound, groupKey, atA), EnvelopeWrongLocationException);
     EXPECT_NO_THROW(enc.openMemberEnvelope(unbound, groupKey, none));
@@ -369,13 +369,13 @@ TEST_F(GroupEnvelopeV3, SECURITY_BoundAndUnboundNeverOpenAsEachOther) {
 
 TEST_F(GroupEnvelopeV3, SECURITY_TheLocationFlagIsSigned) {
     // Clearing the flag on the wire must not turn a bound envelope into an unbound one.
-    std::string wire = enc.packMemberEnvelope(groupId, keyId, buf("x"), author, groupKey, sealA).stdString();
+    std::string wire = enc.packMemberEnvelope(groupId, keyId, buf("x"), author, groupEncKey, sealA).stdString();
     wire[2] = 0;
     EXPECT_THROW(enc.openMemberEnvelope(buf(wire), groupKey, none), InvalidEnvelopeFormatException);
 }
 
 TEST_F(GroupEnvelopeV3, UnknownFlagsAreRefused) {
-    std::string wire = enc.packMemberEnvelope(groupId, keyId, buf("x"), author, groupKey, sealA).stdString();
+    std::string wire = enc.packMemberEnvelope(groupId, keyId, buf("x"), author, groupEncKey, sealA).stdString();
     wire[2] = static_cast<char>(wire[2] | 0x02);
     EXPECT_THROW(enc.peek(buf(wire)), InvalidEnvelopeFormatException);
 }
@@ -401,7 +401,7 @@ TEST_F(GroupEnvelopeV3, AnEmptyLocationIsRefused) {
 TEST_F(GroupEnvelopeV3, AMalformedBindingIsRefusedOnWrite) {
     EnvelopeSeal bad{.binding = EnvelopeBinding{.hasLocation = true, .locationDigest = "short"}};
     EXPECT_THROW(
-        enc.packMemberEnvelope(groupId, keyId, buf("x"), author, groupKey, bad), InvalidEnvelopeFormatException
+        enc.packMemberEnvelope(groupId, keyId, buf("x"), author, groupEncKey, bad), InvalidEnvelopeFormatException
     );
 }
 
@@ -417,7 +417,7 @@ TEST_F(GroupEnvelopeV3, AnonymousAndFileEnvelopesAreBoundToo) {
 
 TEST_F(GroupEnvelopeV3, PeekReportsWhatAServerGateNeeds) {
     auto bound = GroupEnvelopeEncryptor::peekAny(
-        enc.packMemberEnvelope(groupId, keyId, buf("x"), author, groupKey, sealA, recipients)
+        enc.packMemberEnvelope(groupId, keyId, buf("x"), author, groupEncKey, sealA, recipients)
     );
     EXPECT_EQ(bound.type, ENVELOPE_FROM_MEMBER);
     EXPECT_EQ(bound.content, EnvelopeContent::Message);
@@ -432,14 +432,14 @@ TEST_F(GroupEnvelopeV3, PeekReportsWhatAServerGateNeeds) {
     EXPECT_EQ(bound.recipients[1].id, "auditor");
 
     auto unbound = GroupEnvelopeEncryptor::peekAny(
-        enc.packMemberEnvelope(groupId, keyId, buf("x"), author, groupKey, seal)
+        enc.packMemberEnvelope(groupId, keyId, buf("x"), author, groupEncKey, seal)
     );
     EXPECT_FALSE(unbound.hasLocation);
 
     EnvelopeSeal fileSeal = sealA;
     fileSeal.binding.content = EnvelopeContent::File;
     auto file = GroupEnvelopeEncryptor::peekAny(
-        enc.packMemberEnvelope(groupId, keyId, buf("manifest"), author, groupKey, fileSeal)
+        enc.packMemberEnvelope(groupId, keyId, buf("manifest"), author, groupEncKey, fileSeal)
     );
     EXPECT_EQ(file.content, EnvelopeContent::File);
     EXPECT_EQ(file.keyVersion, 3);
@@ -463,8 +463,8 @@ TEST_F(GroupEnvelopeV3, OutsiderRoundTripNamesTheSender) {
 }
 
 TEST_F(GroupEnvelopeV3, SECURITY_EachOpenerReadsItsOwnKindOnly) {
-    core::Buffer member = enc.packMemberEnvelope(groupId, keyId, buf("x"), author, groupKey, sealA);
-    core::Buffer shared = enc.packMemberEnvelope(groupId, keyId, buf("x"), author, groupKey, sealA, recipients);
+    core::Buffer member = enc.packMemberEnvelope(groupId, keyId, buf("x"), author, groupEncKey, sealA);
+    core::Buffer shared = enc.packMemberEnvelope(groupId, keyId, buf("x"), author, groupEncKey, sealA, recipients);
     core::Buffer fromOutside = enc.packOutsiderEnvelope(groupId, grantKey.getPublicKey(), buf("x"), outsider, sealA);
     core::Buffer anon = enc.packAnonymousEnvelope(groupId, grantKey.getPublicKey(), buf("x"), atA);
 
@@ -512,7 +512,7 @@ TEST_F(GroupEnvelopeV3, SECURITY_AnotherSendersKeyInTheHeaderIsRefused) {
 // -- further recipients --------------------------------------------------------------------------------
 
 TEST_F(GroupEnvelopeV3, EveryReaderOpensASharedEnvelope) {
-    core::Buffer env = enc.packMemberEnvelope(groupId, keyId, buf("discharge"), author, groupKey, sealA, recipients);
+    core::Buffer env = enc.packMemberEnvelope(groupId, keyId, buf("discharge"), author, groupEncKey, sealA, recipients);
 
     OpenedEnvelope home = enc.openMemberEnvelope(env, groupKey, atA);
     EXPECT_EQ(home.data.stdString(), "discharge");
@@ -544,7 +544,7 @@ TEST_F(GroupEnvelopeV3, AnOutsidersEnvelopeCanBeSharedToo) {
 }
 
 TEST_F(GroupEnvelopeV3, SECURITY_ARecipientOpensOnlyItsOwnWrap) {
-    core::Buffer env = enc.packMemberEnvelope(groupId, keyId, buf("x"), author, groupKey, sealA, recipients);
+    core::Buffer env = enc.packMemberEnvelope(groupId, keyId, buf("x"), author, groupEncKey, sealA, recipients);
     EXPECT_ANY_THROW(enc.openSharedEnvelope(env, 0, auditorKey, atA)); // the auditor's key on billing's slot
     EXPECT_ANY_THROW(enc.openSharedEnvelope(env, 1, billingKey, atA));
     EXPECT_ANY_THROW(enc.openSharedEnvelope(env, 0, PrivateKey::generateRandom(), atA));
@@ -552,7 +552,7 @@ TEST_F(GroupEnvelopeV3, SECURITY_ARecipientOpensOnlyItsOwnWrap) {
 }
 
 TEST_F(GroupEnvelopeV3, SECURITY_SharedEnvelopesAreBoundToTheirLocationForEveryReader) {
-    core::Buffer env = enc.packMemberEnvelope(groupId, keyId, buf("x"), author, groupKey, sealA, recipients);
+    core::Buffer env = enc.packMemberEnvelope(groupId, keyId, buf("x"), author, groupEncKey, sealA, recipients);
     EXPECT_THROW(enc.openSharedEnvelope(env, 0, billingKey, atB), EnvelopeWrongLocationException);
     EXPECT_THROW(enc.openMemberEnvelope(env, groupKey, atB), EnvelopeWrongLocationException);
 }
@@ -561,7 +561,7 @@ TEST_F(GroupEnvelopeV3, SECURITY_TheListOfReadersIsSigned) {
     // A server that renames a recipient - so that a reader shows "shared with billing" as something else -
     // breaks the signed header.
     std::string wire =
-        enc.packMemberEnvelope(groupId, keyId, buf("x"), author, groupKey, sealA, recipients).stdString();
+        enc.packMemberEnvelope(groupId, keyId, buf("x"), author, groupEncKey, sealA, recipients).stdString();
     std::size_t at = wire.find("billing");
     ASSERT_NE(at, std::string::npos);
     wire[at] = 'B';
@@ -572,12 +572,12 @@ TEST_F(GroupEnvelopeV3, SECURITY_TheListOfReadersIsSigned) {
 TEST_F(GroupEnvelopeV3, SECURITY_AWrappedContentKeyIsNotAMemberEnvelope) {
     // Type 6 seals the content key under the group key. That seal must never open as a type 1 payload, and a
     // type 1 payload must never be taken for a wrapped key.
-    core::Buffer shared = enc.packMemberEnvelope(groupId, keyId, buf("x"), author, groupKey, sealA, recipients);
+    core::Buffer shared = enc.packMemberEnvelope(groupId, keyId, buf("x"), author, groupEncKey, sealA, recipients);
     std::string relabelled = shared.stdString();
     relabelled[1] = 1; // TYPE_MEMBER_SHARED -> TYPE_GROUP_KEY
     EXPECT_ANY_THROW(enc.openMemberEnvelope(buf(relabelled), groupKey, atA));
 
-    core::Buffer plain = enc.packMemberEnvelope(groupId, keyId, buf("x"), author, groupKey, sealA);
+    core::Buffer plain = enc.packMemberEnvelope(groupId, keyId, buf("x"), author, groupEncKey, sealA);
     std::string up = plain.stdString();
     up[1] = 6; // TYPE_GROUP_KEY -> TYPE_MEMBER_SHARED
     EXPECT_ANY_THROW(enc.openMemberEnvelope(buf(up), groupKey, atA));
@@ -586,7 +586,7 @@ TEST_F(GroupEnvelopeV3, SECURITY_AWrappedContentKeyIsNotAMemberEnvelope) {
 TEST_F(GroupEnvelopeV3, SECURITY_ALadderRungIsNotARecipientWrap) {
     // The same oracle as `LadderRungIsNotAnEnvelope`, through the recipient slot: a rung addressed to billing's
     // key, put where billing's wrap goes, must not come back as a content key.
-    core::Buffer env = enc.packMemberEnvelope(groupId, keyId, buf("x"), author, groupKey, sealA, {recipients[0]});
+    core::Buffer env = enc.packMemberEnvelope(groupId, keyId, buf("x"), author, groupEncKey, sealA, {recipients[0]});
     std::string wire = env.stdString();
     PrivateKey eph = PrivateKey::generateRandom();
     std::string rung = core::Ecies::encrypt(
@@ -613,13 +613,13 @@ TEST_F(GroupEnvelopeV3, SECURITY_ALadderRungIsNotARecipientWrap) {
 TEST_F(GroupEnvelopeV3, TooManyRecipientsAreRefused) {
     std::vector<WireRecipient> many(256, recipients[1]);
     EXPECT_THROW(
-        enc.packMemberEnvelope(groupId, keyId, buf("x"), author, groupKey, sealA, many), InvalidEnvelopeFormatException
+        enc.packMemberEnvelope(groupId, keyId, buf("x"), author, groupEncKey, sealA, many), InvalidEnvelopeFormatException
     );
 }
 
 TEST_F(GroupEnvelopeV3, TruncatedSharedEnvelopesThrowRatherThanParseGarbage) {
     std::string wire =
-        enc.packMemberEnvelope(groupId, keyId, buf("x"), author, groupKey, sealA, recipients).stdString();
+        enc.packMemberEnvelope(groupId, keyId, buf("x"), author, groupEncKey, sealA, recipients).stdString();
     for (std::size_t len = 0; len < wire.size(); len += 7) {
         EXPECT_ANY_THROW(enc.openSharedEnvelope(buf(wire.substr(0, len)), 0, billingKey, atA)) << "length " << len;
         EXPECT_ANY_THROW(enc.openMemberEnvelope(buf(wire.substr(0, len)), groupKey, atA)) << "length " << len;
@@ -628,7 +628,7 @@ TEST_F(GroupEnvelopeV3, TruncatedSharedEnvelopesThrowRatherThanParseGarbage) {
 
 TEST_F(GroupEnvelopeV3, SECURITY_TheAuthorsUserIdIsSigned) {
     // The server relabels alice's envelope as bob's. The id is inside the signed header, so the open fails.
-    std::string wire = enc.packMemberEnvelope(groupId, keyId, buf("x"), author, groupKey, sealA).stdString();
+    std::string wire = enc.packMemberEnvelope(groupId, keyId, buf("x"), author, groupEncKey, sealA).stdString();
     std::size_t at = wire.find("alice");
     ASSERT_NE(at, std::string::npos);
     wire.replace(at, 5, "bobby");
@@ -649,7 +649,8 @@ TEST_F(GroupEnvelopeV3, SECURITY_AMemberClaimIsNotProofForARecipient) {
     EnvelopeSeal forgedSeal = sealA;
     forgedSeal.authorUserId = "mallory";
     core::Buffer forged = enc.packMemberEnvelope(
-        groupId, keyId, buf("approved"), mallory, madeUpGroupKey, forgedSeal, {recipients[0]}
+        groupId, keyId, buf("approved"), mallory, core::EncKey{.id = keyId, .key = madeUpGroupKey, .suite = suite},
+        forgedSeal, {recipients[0]}
     );
     OpenedEnvelope billing = enc.openSharedEnvelope(forged, 0, billingKey, atA);
     EXPECT_EQ(billing.data.stdString(), "approved");
@@ -679,7 +680,7 @@ TEST_F(GroupEnvelopeContent, AFileEnvelopeIsNeverOpenedAsAMessage) {
     // Its content is the file key and the chunk list: handed back as message content it would give the key away
     // to whatever shows messages.
     const EnvelopeBinding file = as(EnvelopeContent::File);
-    core::Buffer member = enc.packMemberEnvelope(groupId, keyId, buf("manifest"), author, groupKey, sealOf(EnvelopeContent::File));
+    core::Buffer member = enc.packMemberEnvelope(groupId, keyId, buf("manifest"), author, groupEncKey, sealOf(EnvelopeContent::File));
     core::Buffer outsider =
         enc.packOutsiderEnvelope(groupId, grantKey.getPublicKey(), buf("manifest"), author, sealOf(EnvelopeContent::File));
     core::Buffer anonymous = enc.packAnonymousEnvelope(groupId, grantKey.getPublicKey(), buf("manifest"), file);
@@ -699,7 +700,7 @@ TEST_F(GroupEnvelopeContent, AFileEnvelopeIsNeverOpenedAsAMessage) {
 
 TEST_F(GroupEnvelopeContent, TheContentFlagCannotBeRewritten) {
     // Byte 2 is the flags octet. Cleared there, the envelope reads as a message - and the sealed header disagrees.
-    core::Buffer member = enc.packMemberEnvelope(groupId, keyId, buf("manifest"), author, groupKey, sealOf(EnvelopeContent::File));
+    core::Buffer member = enc.packMemberEnvelope(groupId, keyId, buf("manifest"), author, groupEncKey, sealOf(EnvelopeContent::File));
     std::string relabelled = member.stdString();
     relabelled[2] = 0;
     EXPECT_NO_THROW(enc.peek(buf(relabelled)));
@@ -786,7 +787,7 @@ TEST_F(GroupEnvelopeContent, AMalformedFileManifestIsRefused) {
 class GroupSequenceWire : public GroupEnvelopeContent {
 protected:
     std::string key = privmx::crypto::Crypto::randomBytes(32);
-    core::Buffer header = enc.packMemberEnvelope(groupId, keyId, buf(key), author, groupKey, sealOf(EnvelopeContent::Sequence));
+    core::Buffer header = enc.packMemberEnvelope(groupId, keyId, buf(key), author, groupEncKey, sealOf(EnvelopeContent::Sequence));
     std::string id = GroupEnvelopeEncryptor::sequenceIdOf(header);
     std::string authorPub = author.getPublicKey().toBase58DER();
 };
@@ -886,7 +887,7 @@ TEST_F(GroupSpaceWire, EnvelopeRoundTripAndPlainHeader) {
 TEST_F(GroupSpaceWire, ASpaceEnvelopeAndAMembersNeverOpenAsEachOther) {
     // The same 32 bytes as both keys: only the type keeps them apart, and the type is in the signed header.
     const core::Buffer inSpace = enc.packSpaceEnvelope(spaceId, "", buf("note"), author, groupKey, seal);
-    const core::Buffer inGroup = enc.packMemberEnvelope(groupId, keyId, buf("note"), author, groupKey, seal);
+    const core::Buffer inGroup = enc.packMemberEnvelope(groupId, keyId, buf("note"), author, groupEncKey, seal);
     EXPECT_THROW(enc.openMemberEnvelope(inSpace, groupKey, none), InvalidEnvelopeFormatException);
     EXPECT_THROW(enc.openSpaceEnvelope(inGroup, groupKey, none), InvalidEnvelopeFormatException);
     std::string relabelled = inSpace.stdString();

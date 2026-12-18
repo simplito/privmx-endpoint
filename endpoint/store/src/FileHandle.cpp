@@ -102,7 +102,9 @@ void FileReadHandle::sync(const store::FileDecryptionParams& newDecryptionParams
     _chunkEncryptor->sync(newDecryptionParams.key, newDecryptionParams.chunkSize);
     _hashList->sync(
         newDecryptionParams.key, newDecryptionParams.hmac,
-        _chunkDataProvider->getChecksums(newDecryptionParams.key, newDecryptionParams.hmac)
+        _chunkDataProvider->getChecksums(
+            newDecryptionParams.key, newDecryptionParams.hmac, FileCipher::forType(newDecryptionParams.cipherType)
+        )
     );
     _chunkDataProvider->sync(newDecryptionParams.version, newDecryptionParams.sizeOnServer);
     _chunkReader->sync(newDecryptionParams);
