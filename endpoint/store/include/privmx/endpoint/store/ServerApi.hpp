@@ -15,7 +15,8 @@ limitations under the License.
 #include <Poco/Dynamic/Var.h>
 #include <string>
 
-#include <privmx/privfs/gateway/RpcGateway.hpp>
+#include <memory>
+#include <privmx/endpoint/core/IGateway.hpp>
 
 #include "privmx/endpoint/store/ServerTypes.hpp"
 
@@ -25,7 +26,7 @@ namespace store {
 
 class ServerApi {
 public:
-    ServerApi(const privmx::privfs::RpcGateway::Ptr& gateway);
+    ServerApi(const std::shared_ptr<core::IGateway>& gateway);
     server::StoreCreateResult storeCreate(const server::StoreCreateModel& model);
     void storeUpdate(const server::StoreUpdateModel& model);
     void storeRotateKeys(const server::StoreRotateKeysModel& model);
@@ -47,7 +48,7 @@ private:
     T request(const std::string& method, Poco::JSON::Object::Ptr params);
     void requestVoid(const std::string& method, Poco::JSON::Object::Ptr params);
 
-    privfs::RpcGateway::Ptr _gateway;
+    std::shared_ptr<core::IGateway> _gateway;
 };
 
 } // namespace store

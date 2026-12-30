@@ -18,7 +18,7 @@ limitations under the License.
 using namespace privmx::endpoint::thread;
 using namespace privmx::endpoint;
 
-ServerApi::ServerApi(privmx::privfs::RpcGateway::Ptr gateway) : _gateway(gateway) {}
+ServerApi::ServerApi(std::shared_ptr<core::IGateway> gateway) : _gateway(gateway) {}
 
 server::ThreadCreateResult ServerApi::threadCreate(server::ThreadCreateModel model) {
     return request<server::ThreadCreateResult>("threadCreate", model.toJSON());

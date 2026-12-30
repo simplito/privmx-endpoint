@@ -14,7 +14,8 @@ limitations under the License.
 
 #include <string>
 
-#include <privmx/privfs/gateway/RpcGateway.hpp>
+#include <memory>
+#include <privmx/endpoint/core/IGateway.hpp>
 
 #include "privmx/endpoint/lock/LockApi.hpp"
 #include "privmx/endpoint/lock/ServerApi.hpp"
@@ -26,7 +27,7 @@ namespace lock {
 
 class LockApiImpl {
 public:
-    LockApiImpl(const privfs::RpcGateway::Ptr& gateway);
+    LockApiImpl(const std::shared_ptr<core::IGateway>& gateway);
 
     LockOperationResult lock(const std::string& resourceId, const std::string& uuid, LockLevel lockLevel);
     LockOperationResult unlock(const std::string& resourceId, const std::string& uuid, LockLevel lockLevel);

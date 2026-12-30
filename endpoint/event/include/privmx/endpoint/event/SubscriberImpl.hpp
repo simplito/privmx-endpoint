@@ -21,7 +21,7 @@ namespace event {
 
 class SubscriberImpl : public privmx::endpoint::core::Subscriber {
 public:
-    SubscriberImpl(privmx::privfs::RpcGateway::Ptr gateway) : Subscriber(gateway) {}
+    SubscriberImpl(std::shared_ptr<core::IGateway> gateway) : Subscriber(gateway) {}
     static std::string buildQuery(
         const std::string& channelName,
         EventSelectorType selectorType,

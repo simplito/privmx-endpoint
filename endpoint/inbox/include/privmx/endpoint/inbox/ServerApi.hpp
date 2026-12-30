@@ -16,8 +16,9 @@ limitations under the License.
 #include "privmx/endpoint/inbox/ServerTypes.hpp"
 #include "privmx/endpoint/store/ServerApi.hpp"
 #include <Poco/Dynamic/Var.h>
+#include <memory>
+#include <privmx/endpoint/core/IGateway.hpp>
 #include <privmx/endpoint/thread/ServerApi.hpp>
-#include <privmx/privfs/gateway/RpcGateway.hpp>
 #include <string>
 
 namespace privmx {
@@ -26,7 +27,7 @@ namespace inbox {
 
 class ServerApi : public thread::ServerApi, public store::ServerApi {
 public:
-    ServerApi(const privmx::privfs::RpcGateway::Ptr gateway);
+    ServerApi(const std::shared_ptr<core::IGateway> gateway);
 
     server::InboxCreateResult inboxCreate(server::InboxCreateModel model);
     void inboxUpdate(server::InboxUpdateModel model);
@@ -42,7 +43,7 @@ private:
     T request(const std::string& method, Poco::JSON::Object::Ptr params);
     Poco::Dynamic::Var request(const std::string& method, Poco::JSON::Object::Ptr params);
 
-    privfs::RpcGateway::Ptr _gateway;
+    std::shared_ptr<core::IGateway> _gateway;
 };
 
 } // namespace inbox

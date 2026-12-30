@@ -4,7 +4,7 @@
 using namespace privmx::endpoint::group;
 using namespace privmx::endpoint;
 
-ServerApi::ServerApi(privmx::privfs::RpcGateway::Ptr gateway) : _gateway(gateway) {}
+ServerApi::ServerApi(std::shared_ptr<core::IGateway> gateway) : _gateway(gateway) {}
 
 server::GroupCreateResult ServerApi::groupCreate(server::GroupCreateModel model) {
     auto json = model.toJSON();

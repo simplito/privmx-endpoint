@@ -21,7 +21,7 @@ namespace thread {
 
 class SubscriberImpl : public privmx::endpoint::core::Subscriber {
 public:
-    SubscriberImpl(privmx::privfs::RpcGateway::Ptr gateway, std::string typeFilterFlag)
+    SubscriberImpl(std::shared_ptr<core::IGateway> gateway, std::string typeFilterFlag)
         : Subscriber(gateway), _typeFilterFlag(typeFilterFlag) {}
     static std::string buildQuery(EventType eventType, EventSelectorType selectorType, const std::string& selectorId);
 

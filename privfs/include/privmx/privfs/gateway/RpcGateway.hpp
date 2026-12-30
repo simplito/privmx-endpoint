@@ -13,15 +13,16 @@ limitations under the License.
 #define _PRIVMXLIB_PRIVFS_GATEWAY_RPCGATEWAY_HPP_
 
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <Poco/Dynamic/Var.h>
 #include <Poco/JSON/Object.h>
-#include <Poco/SharedPtr.h>
 
 #include "privmx/privfs/gateway/Types.hpp"
 #include "privmx/crypto/ecc/ExtKey.hpp"
 #include "privmx/crypto/ecc/PrivateKey.hpp"
+#include <privmx/endpoint/core/IGateway.hpp>
 #include <privmx/rpc/Types.hpp>
 #include <privmx/privfs/gateway/Types.hpp>
 #include <privmx/rpc/AuthorizedConnection.hpp>
@@ -31,10 +32,10 @@ limitations under the License.
 namespace privmx {
 namespace privfs {
 
-class RpcGateway
+class RpcGateway : public endpoint::core::IGateway
 {
 public:
-    using Ptr = Poco::SharedPtr<RpcGateway>;
+    using Ptr = std::shared_ptr<RpcGateway>;
 
     static RpcGateway::Ptr createGatewayFromEcdheConnection(const std::optional<crypto::PrivateKey>& key, const rpc::ConnectionOptions& options, const std::optional<std::string>& solution = {}, const std::optional<crypto::PublicKey>& serverPubKey = std::nullopt);
     static RpcGateway::Ptr createGatewayFromEcdhexConnection(const crypto::PrivateKey& key, const rpc::ConnectionOptions& options, const std::optional<std::string>& solution = {}, const std::optional<crypto::PublicKey>& serverPubKey = std::nullopt);
@@ -42,11 +43,11 @@ public:
     static RpcGateway::Ptr createGatewayFromSrpConnection(const std::string& username, const std::string& password, types::InitParameters init_parameters);
     RpcGateway(rpc::AuthorizedConnection::Ptr rpc, std::optional<rpc::AdditionalLoginStepCallback> additional_login_step_on_relogin_callback);
     virtual ~RpcGateway() = default;
-    virtual Poco::Dynamic::Var request(const std::string& method, Poco::JSON::Object::Ptr params = new Poco::JSON::Object(), rpc::MessageSendOptionsEx settings = rpc::MessageSendOptionsEx(), utils::CancellationToken::Ptr token = utils::CancellationToken::create());
+    Poco::Dynamic::Var request(const std::string& method, Poco::JSON::Object::Ptr params, rpc::MessageSendOptionsEx settings, utils::CancellationToken::Ptr token) override;
     virtual void probe();
     virtual void verifyConnection();
-    virtual void destroy();
-    virtual bool isConnected();
+    void destroy() override;
+    bool isConnected() override;
     virtual bool isSessionEstablished();
     virtual bool isRestorableBySession();
     virtual rpc::ConnectionInfo::Ptr getInfo();
@@ -59,14 +60,14 @@ public:
     virtual void srpRelogin(const std::string& username, const std::string& password);
     virtual void keyRelogin(const crypto::BIP39_t& recovery);
     virtual void tryRestoreBySession();
-    virtual int addNotificationEventListener(const utils::Callback<rpc::NotificationEvent>& event_listener, int listener_id = -1);
-    virtual int addSessionLostEventListener(const utils::Callback<rpc::SessionLostEvent>& event_listener, int listener_id = -1);
-    virtual int addConnectedEventListener(const utils::Callback<rpc::ConnectedEvent>& event_listener, int listener_id = -1);
-    virtual int addDisconnectedEventListener(const utils::Callback<rpc::DisconnectedEvent>& event_listener, int listener_id = -1);
-    virtual void removeNotificationEventListener(int listener_id);
-    virtual void removeSessionLostEventListener(int listener_id);
-    virtual void removeConnectedEventListener(int listener_id);
-    virtual void removeDisconnectedEventListener(int listener_id);
+    int addNotificationEventListener(const utils::Callback<rpc::NotificationEvent>& event_listener, int listener_id) override;
+    int addSessionLostEventListener(const utils::Callback<rpc::SessionLostEvent>& event_listener, int listener_id) override;
+    int addConnectedEventListener(const utils::Callback<rpc::ConnectedEvent>& event_listener, int listener_id) override;
+    int addDisconnectedEventListener(const utils::Callback<rpc::DisconnectedEvent>& event_listener, int listener_id) override;
+    void removeNotificationEventListener(int listener_id) override;
+    void removeSessionLostEventListener(int listener_id) override;
+    void removeConnectedEventListener(int listener_id) override;
+    void removeDisconnectedEventListener(int listener_id) override;
 
 private:
     void switchRpc(rpc::AuthorizedConnection::Ptr new_rpc);

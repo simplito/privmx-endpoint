@@ -14,7 +14,7 @@ limitations under the License.
 
 using namespace privmx::endpoint::core;
 
-ServerApi::ServerApi(privmx::privfs::RpcGateway::Ptr gateway) : _gateway(gateway) {}
+ServerApi::ServerApi(std::shared_ptr<core::IGateway> gateway) : _gateway(gateway) {}
 
 server::ContextGetResult ServerApi::contextGet(server::ContextGetModel model) {
     return request<server::ContextGetResult>("contextGet", model.toJSON());

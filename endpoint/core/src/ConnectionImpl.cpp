@@ -25,6 +25,7 @@ limitations under the License.
 #include <cstddef>
 #include <cstdint>
 #include <privmx/endpoint/core/SingletonsHolder.hpp>
+#include <privmx/privfs/gateway/RpcGateway.hpp>
 #include <privmx/rpc/Types.hpp>
 #include <privmx/utils/Logger.hpp>
 #include <privmx/utils/Utils.hpp>
@@ -67,22 +68,23 @@ void ConnectionImpl::connect(
         .instanceId = verificationOptions.bridgeInstanceId
     };
     auto key = privmx::crypto::PrivateKey::fromWIF(userPrivKey);
+    privfs::RpcGateway::Ptr gateway;
     if (verificationOptions.bridgePubKey.has_value()) {
-        _gateway = privfs::RpcGateway::createGatewayFromEcdhexConnection(
+        gateway = privfs::RpcGateway::createGatewayFromEcdhexConnection(
             key, options, solutionId, crypto::PublicKey::fromBase58DER(verificationOptions.bridgePubKey.value())
         );
     } else {
-        _gateway = privfs::RpcGateway::createGatewayFromEcdhexConnection(key, options, solutionId);
+        gateway = privfs::RpcGateway::createGatewayFromEcdhexConnection(key, options, solutionId);
     }
-    _host = _gateway->getInfo().cast<rpc::EcdhexConnectionInfo>()->host;
-    _serverConfig = _gateway->getInfo().cast<rpc::EcdhexConnectionInfo>()->serverConfig;
-    connectOver(_gateway, key);
+    _host = gateway->getInfo().cast<rpc::EcdhexConnectionInfo>()->host;
+    _serverConfig = gateway->getInfo().cast<rpc::EcdhexConnectionInfo>()->serverConfig;
+    connectOver(gateway, key);
     assertServerVersion();
     LOG_TIME_DEBUG_STOP(Platform platformConnect, "")
 }
 
 void ConnectionImpl::connectOver(
-    const privfs::RpcGateway::Ptr& gateway,
+    const std::shared_ptr<core::IGateway>& gateway,
     const crypto::PrivateKey& key,
     const std::optional<BridgeIdentity>& bridge
 ) {
@@ -164,9 +166,10 @@ void ConnectionImpl::connectPublic(
     _keyProvider = std::shared_ptr<KeyProvider>(
         new KeyProvider(key, std::bind(&ConnectionImpl::getUserVerifier, this))
     );
-    _gateway = privfs::RpcGateway::createGatewayFromEcdheConnection(key, options, solutionId);
+    auto gateway = privfs::RpcGateway::createGatewayFromEcdheConnection(key, options, solutionId);
+    _gateway = gateway;
     _serverApi.emplace(_gateway);
-    _serverConfig = _gateway->getInfo().cast<rpc::EcdheConnectionInfo>()->serverConfig;
+    _serverConfig = gateway->getInfo().cast<rpc::EcdheConnectionInfo>()->serverConfig;
     _eventMiddleware = std::shared_ptr<EventMiddleware>(
         new EventMiddleware(EventQueueImpl::getInstance(), _connectionId)
     );
@@ -199,6 +202,13 @@ void ConnectionImpl::connectPublic(
     _subscriber = std::make_shared<SubscriberImpl>(_gateway);
     assertServerVersion();
     LOG_TIME_DEBUG_STOP(Platform platformConnectPublic, "")
+}
+
+const std::shared_ptr<IGateway>& ConnectionImpl::getGateway() const {
+    if (!_gateway) {
+        throw NotConnectedException();
+    }
+    return _gateway;
 }
 
 int64_t ConnectionImpl::getConnectionId() {
@@ -529,7 +539,7 @@ std::string ConnectionImpl::buildSubscriptionQuery(
 
 void ConnectionImpl::disconnect() {
     _eventMiddleware->removeNotificationEventListener(_notificationListenerId);
-    if (!_gateway.isNull()) {
+    if (_gateway) {
         _gateway->destroy();
     }
     _gateway.reset();

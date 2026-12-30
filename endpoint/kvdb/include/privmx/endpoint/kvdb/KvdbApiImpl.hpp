@@ -40,7 +40,7 @@ namespace kvdb {
 class KvdbApiImpl : protected group::GroupAwareModuleApi {
 public:
     KvdbApiImpl(
-        const privfs::RpcGateway::Ptr& gateway,
+        const std::shared_ptr<core::IGateway>& gateway,
         const privmx::crypto::PrivateKey& userPrivKey,
         const std::shared_ptr<core::KeyProvider>& keyProvider,
         const std::string& host,
@@ -150,7 +150,7 @@ private:
     );
 
     void assertKvdbExist(const std::string& kvdbId);
-    privfs::RpcGateway::Ptr _gateway;
+    std::shared_ptr<core::IGateway> _gateway;
     ServerApi _serverApi;
     SubscriberImpl _subscriber;
     std::shared_ptr<KvdbDataSchemaMapper> _kvdbDataSchemaMapper;

@@ -33,7 +33,6 @@ limitations under the License.
 #include <privmx/endpoint/stream/StreamApiLowImpl.hpp>
 #include <privmx/endpoint/stream/StreamException.hpp>
 #include <privmx/endpoint/stream/encryptors/streamRoom/StreamRoomDataSchemaMapper.hpp>
-#include <privmx/privfs/gateway/RpcGateway.hpp>
 #include <privmx/endpoint/core/ConvertedExceptions.hpp>
 #include <privmx/utils/Utils.hpp>
 
@@ -121,10 +120,9 @@ struct Log {
     }
 };
 
-class Gateway : public privmx::privfs::RpcGateway {
+class Gateway : public FakeGateway {
 public:
-    Gateway(Log& log, bool failUnpublish)
-        : RpcGateway(privmx::rpc::AuthorizedConnection::Ptr(), std::nullopt), _log(log), _failUnpublish(failUnpublish) {}
+    Gateway(Log& log, bool failUnpublish) : _log(log), _failUnpublish(failUnpublish) {}
     std::optional<stream::server::StreamRoomInfo> served; // what stream.streamRoomGet answers, when set
     // Answers a method instead of the defaults below.
     std::map<std::string, std::function<Poco::Dynamic::Var(Poco::JSON::Object::Ptr)>> handlers;
@@ -156,7 +154,6 @@ public:
         }
         return Poco::Dynamic::Var();
     }
-    bool isConnected() override { return true; }
 
 private:
     Log& _log;
@@ -203,7 +200,7 @@ private:
 std::vector<std::string> stopWith(bool failClose, bool failUnpublish) {
     Log log;
     const PrivateKey key = PrivateKey::generateRandom();
-    const privmx::privfs::RpcGateway::Ptr gateway = new Gateway(log, failUnpublish);
+    const auto gateway = std::make_shared<Gateway>(log, failUnpublish);
     auto impl = std::make_shared<core::ConnectionImpl>();
     impl->connectOver(gateway, key);
     const ConnectionOf connection(impl);
@@ -254,16 +251,15 @@ struct Joined {
     Log log;
     const PrivateKey key = PrivateKey::generateRandom();
     std::shared_ptr<Verifier> verifier = std::make_shared<Verifier>();
-    Gateway* bridge = new Gateway(log, false);
-    const privmx::privfs::RpcGateway::Ptr gateway = bridge;
+    const std::shared_ptr<Gateway> bridge = std::make_shared<Gateway>(log, false);
     std::shared_ptr<core::ConnectionImpl> impl = std::make_shared<core::ConnectionImpl>();
     ConnectionOf connection{connect()};
-    stream::StreamApiLowImpl api{connection, gateway, key, impl->getKeyProvider(), "", impl->getEventMiddleware()};
+    stream::StreamApiLowImpl api{connection, bridge, key, impl->getKeyProvider(), "", impl->getEventMiddleware()};
     std::shared_ptr<BrokenWebRTC> webRtc = std::make_shared<BrokenWebRTC>(log, false);
 
     std::shared_ptr<core::ConnectionImpl> connect() {
         impl->setUserVerifier(verifier);
-        impl->connectOver(gateway, key);
+        impl->connectOver(bridge, key);
         return impl;
     }
     core::DataIntegrityObject dio(const std::string& resourceId, const std::string& contextId = "ctx") {

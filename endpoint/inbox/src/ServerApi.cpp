@@ -15,7 +15,7 @@ limitations under the License.
 
 using namespace privmx::endpoint::inbox;
 
-ServerApi::ServerApi(const privfs::RpcGateway::Ptr gateway)
+ServerApi::ServerApi(const std::shared_ptr<core::IGateway> gateway)
     : thread::ServerApi(gateway), store::ServerApi(gateway), _gateway(gateway) {}
 
 server::InboxCreateResult ServerApi::inboxCreate(server::InboxCreateModel model) {

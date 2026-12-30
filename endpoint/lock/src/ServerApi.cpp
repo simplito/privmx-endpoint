@@ -13,7 +13,7 @@ limitations under the License.
 
 using namespace privmx::endpoint::lock;
 
-ServerApi::ServerApi(privmx::privfs::RpcGateway::Ptr gateway) : _gateway(gateway) {}
+ServerApi::ServerApi(std::shared_ptr<core::IGateway> gateway) : _gateway(gateway) {}
 
 server::LockOperationResult ServerApi::lockLock(server::LockLockModel model) {
     return request<server::LockOperationResult>("lockLock", model.toJSON());
