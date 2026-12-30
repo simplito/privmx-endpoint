@@ -14,7 +14,7 @@ limitations under the License.
 
 using namespace privmx::endpoint::store;
 
-RequestApi::RequestApi(privfs::RpcGateway::Ptr gateway) : _gateway(gateway) {}
+RequestApi::RequestApi(std::shared_ptr<core::IGateway> gateway) : _gateway(gateway) {}
 
 server::CreateRequestResult RequestApi::createRequest(const server::CreateRequestModel& model) {
     return request<server::CreateRequestResult>("createRequest", model.toJSON());

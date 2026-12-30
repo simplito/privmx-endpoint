@@ -41,7 +41,7 @@ bool subscribedTo(const std::string& channel, const std::string& contextId) {
 EventApiImpl::EventApiImpl(
     const core::Connection& connection,
     const privmx::crypto::PrivateKey& userPrivKey,
-    privfs::RpcGateway::Ptr gateway,
+    std::shared_ptr<core::IGateway> gateway,
     std::shared_ptr<core::EventMiddleware> eventMiddleware
 )
     : _connection(connection), _userPrivKey(userPrivKey), _gateway(gateway), _serverApi(ServerApi(gateway)),

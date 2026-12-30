@@ -44,7 +44,7 @@ namespace group {
 class GroupApiImpl : protected core::ContainerBaseApi {
 public:
     GroupApiImpl(
-        const privfs::RpcGateway::Ptr& gateway,
+        const std::shared_ptr<core::IGateway>& gateway,
         const privmx::crypto::PrivateKey& userPrivKey,
         const std::shared_ptr<core::KeyProvider>& keyProvider,
         const std::string& host,

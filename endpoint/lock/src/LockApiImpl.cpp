@@ -14,7 +14,7 @@ limitations under the License.
 
 using namespace privmx::endpoint::lock;
 
-LockApiImpl::LockApiImpl(const privfs::RpcGateway::Ptr& gateway) : _serverApi(gateway) {}
+LockApiImpl::LockApiImpl(const std::shared_ptr<core::IGateway>& gateway) : _serverApi(gateway) {}
 
 LockOperationResult LockApiImpl::lock(const std::string& resourceId, const std::string& uuid, LockLevel lockLevel) {
     server::LockLockModel model;

@@ -59,9 +59,9 @@ Connection Connection::connectPublic(
 Connection::Connection(const std::shared_ptr<ConnectionImpl>& impl)
     : BaseApiClass(impl), _connectionId(std::move(impl->getConnectionId())) {}
 
+// throws NotConnectedException when there is none
 void Connection::assertGateway(const std::shared_ptr<ConnectionImpl>& impl) {
-    if (impl->getGateway().isNull())
-        throw core::NotConnectedException();
+    impl->getGateway();
 }
 
 void Connection::assertConnection(const std::shared_ptr<ConnectionImpl>& impl) {

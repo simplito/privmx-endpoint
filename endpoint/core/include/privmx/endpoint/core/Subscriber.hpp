@@ -13,11 +13,12 @@ limitations under the License.
 #define _PRIVMXLIB_ENDPOINT_CORE_SUBSCRIBER_HPP_
 
 #include "privmx/endpoint/core/EventMiddleware.hpp"
+#include "privmx/endpoint/core/IGateway.hpp"
 #include "privmx/endpoint/core/ServerTypes.hpp"
 #include <map>
+#include <memory>
 #include <mutex>
 #include <optional>
-#include <privmx/privfs/gateway/RpcGateway.hpp>
 #include <shared_mutex>
 #include <string>
 #include <vector>
@@ -69,7 +70,7 @@ private:
 
 class Subscriber {
 public:
-    Subscriber(privmx::privfs::RpcGateway::Ptr gateway);
+    Subscriber(std::shared_ptr<core::IGateway> gateway);
     std::vector<std::string> subscribeFor(const std::vector<std::string>& subscriptionQueries, bool force = false);
     void unsubscribeFrom(const std::vector<std::string>& subscriptionIds);
     void unsubscribeFromCurrentlySubscribed();
@@ -80,7 +81,7 @@ private:
     virtual std::vector<std::string> transform(const std::vector<SubscriptionQueryObj>& subscriptionQueries) = 0;
     virtual void assertQuery(const std::vector<SubscriptionQueryObj>& subscriptionQueries) = 0;
 
-    privmx::privfs::RpcGateway::Ptr _gateway;
+    std::shared_ptr<core::IGateway> _gateway;
     std::shared_mutex _map_mutex;
     std::map<std::string, std::string> _subscriptionIdToSubscriptionQuery;
 };

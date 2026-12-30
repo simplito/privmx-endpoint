@@ -56,7 +56,6 @@ limitations under the License.
 #include <privmx/endpoint/thread/ThreadApi.hpp>
 #include <privmx/endpoint/store/StoreApi.hpp>
 #include <privmx/endpoint/thread/ThreadApiImpl.hpp>
-#include <privmx/privfs/gateway/RpcGateway.hpp>
 #include <privmx/utils/Utils.hpp>
 
 #include "TestHelpers.hpp"
@@ -253,11 +252,10 @@ struct Bridge {
     std::vector<std::pair<std::string, event::server::ContextEmitCustomEventModel>> sent; // (sender, as sent)
 };
 
-class Gateway : public privmx::privfs::RpcGateway {
+class Gateway : public FakeGateway {
 public:
     Gateway(Bridge& bridge, std::string userId)
-        : RpcGateway(privmx::rpc::AuthorizedConnection::Ptr(), std::nullopt), _bridge(bridge),
-          _userId(std::move(userId)) {}
+        : _bridge(bridge), _userId(std::move(userId)) {}
 
     Poco::Dynamic::Var request(
         const std::string& method,
@@ -290,7 +288,6 @@ public:
         }
         throw std::runtime_error("the fake bridge has no " + method);
     }
-    bool isConnected() override { return true; }
 
 private:
     Bridge& _bridge;
@@ -306,7 +303,7 @@ struct Client {
 
     Client(Bridge& bridge, const std::string& userId) {
         impl->setUserVerifier(verifier);
-        impl->connectOver(new Gateway(bridge, userId), key);
+        impl->connectOver(std::make_shared<Gateway>(bridge, userId), key);
         connection = ConnectionOf(impl);
         events = event::EventApi::create(connection);
     }
@@ -393,11 +390,10 @@ TEST(ConnectionState, AdoptPreviousIdentityNeedsAConnection) {
 // --- container identity (M1) --------------------------------------------------------------------------------------
 
 // Answers each method with what the test put in `answers`; records what was asked.
-class Answering : public privmx::privfs::RpcGateway {
+class Answering : public FakeGateway {
 public:
     std::map<std::string, Poco::Dynamic::Var> answers;
     std::vector<std::string> asked;
-    Answering() : RpcGateway(privmx::rpc::AuthorizedConnection::Ptr(), std::nullopt) {}
     Poco::Dynamic::Var request(
         const std::string& method,
         Poco::JSON::Object::Ptr,
@@ -411,15 +407,26 @@ public:
         }
         return overTheWire(it->second);
     }
-    bool isConnected() override { return true; }
 };
+
+TEST(ConnectionState, AnApiCreatedAfterDisconnectIsRefused) {
+    // The connection has no gateway any more, and an API built on it would dereference null on its first call.
+    auto impl = std::make_shared<core::ConnectionImpl>();
+    impl->connectOver(std::make_shared<Answering>(), PrivateKey::generateRandom());
+    ConnectionOf connection(impl);
+    EXPECT_NO_THROW(thread::ThreadApi::create(connection));
+    connection.disconnect();
+    EXPECT_FALSE(impl->isConnected());
+    EXPECT_THROW(thread::ThreadApi::create(connection), core::NotConnectedException);
+    EXPECT_THROW(event::EventApi::create(connection), core::NotConnectedException);
+    EXPECT_THROW(connection.disconnect(), core::NotConnectedException);
+}
 
 TEST(ContextBinding, SECURITY_AContainerServedUnderAnotherIdThanAskedIsRefused) {
     // The Bridge answers a read of container "a" with container "b" the user also belongs to: whatever the caller
     // then writes would go under b's key, read by b's members. Every read naming its container checks the answer.
-    auto* answering = new Answering();
-    const privmx::privfs::RpcGateway::Ptr gateway = answering;
-    auto& bridge = *answering;
+    const auto gateway = std::make_shared<Answering>();
+    auto& bridge = *gateway;
     thread::ServerApi threads(gateway);
     store::ServerApi stores(gateway);
     kvdb::ServerApi kvdbs(gateway);
@@ -601,9 +608,8 @@ Poco::Dynamic::Var manyServing(const std::vector<std::string>& served) {
 TEST(ContextBinding, SECURITY_APrefetchedGroupIsBoundToTheIdItWasAskedFor) {
     // One answer per id asked, in the order asked: an entry holding another group than its position's id would be
     // read under the id the caller believes it asked for, and its keys used for that one.
-    auto* answering = new Answering();
-    const privmx::privfs::RpcGateway::Ptr gateway = answering;
-    auto& bridge = *answering;
+    const auto gateway = std::make_shared<Answering>();
+    auto& bridge = *gateway;
     group::ServerApi groups(gateway);
     group::GroupReader reader(groups);
     group::server::GroupGetResult served;
@@ -629,9 +635,8 @@ TEST(ContextBinding, SECURITY_APrefetchedGroupIsBoundToTheIdItWasAskedFor) {
 TEST(ContextBinding, APrefetchedGroupIsReadOnceAndOnlyForAPlainRead) {
     // What `prefetch` kept stands for one plain read of that group: the next read asks again (a read after a failed
     // verification has to reach the Bridge), and a read in another scope never takes it.
-    auto* answering = new Answering();
-    const privmx::privfs::RpcGateway::Ptr gateway = answering;
-    auto& bridge = *answering;
+    const auto gateway = std::make_shared<Answering>();
+    auto& bridge = *gateway;
     group::ServerApi groups(gateway);
     group::GroupReader reader(groups);
     group::server::GroupGetResult served;
@@ -661,9 +666,8 @@ TEST(ContextBinding, SECURITY_ASyncedFileServedInAnotherStoreIsRefused) {
     // consistently): nothing of it may reach the handle. A handle with no store recorded is refused too, never let
     // through for want of a value to compare.
     for (const std::string opened : {"a", ""}) {
-        auto* answering = new Answering();
-        const privmx::privfs::RpcGateway::Ptr gateway = answering;
-        auto& bridge = *answering;
+        const auto gateway = std::make_shared<Answering>();
+        auto& bridge = *gateway;
         store::server::StoreFileGetResult file;
         file.file.id = "f";
         file.file.storeId = "b";
@@ -701,9 +705,8 @@ TEST(ContextBinding, SECURITY_AnEmptyIdNamesNoContainer) {
 TEST(ContextBinding, SECURITY_AListedContainerRefusedForItsContextLeavesNoKeysInTheCache) {
     // Cached first and checked after, a container of another context listed under ctx-a had its keys used by the
     // next write to it without a fresh read. Only items that pass validation and the context check are cached.
-    auto* answering = new Answering();
-    const privmx::privfs::RpcGateway::Ptr gateway = answering;
-    auto& bridge = *answering;
+    const auto gateway = std::make_shared<Answering>();
+    auto& bridge = *gateway;
     thread::server::ThreadInfo listed;
     listed.id = "t";
     listed.contextId = "ctx-b";
@@ -754,9 +757,8 @@ Info listedInAnotherContext() {
 
 TEST(ContextBinding, SECURITY_AListedStoreKvdbOrInboxRefusedForItsContextLeavesNoKeysInTheCache) {
     // The thread case above, for every other module that caches a listing's keys.
-    auto* answering = new Answering();
-    const privmx::privfs::RpcGateway::Ptr gateway = answering;
-    auto& bridge = *answering;
+    const auto gateway = std::make_shared<Answering>();
+    auto& bridge = *gateway;
     const PrivateKey key = PrivateKey::generateRandom();
     auto impl = std::make_shared<core::ConnectionImpl>();
     impl->connectOver(gateway, key);
@@ -844,10 +846,9 @@ struct OneFileStore {
     std::vector<store::server::StoreFileGetResult> files;
     std::size_t fileGets = 0;
     std::optional<store::server::Store> storeGet; // what `storeGet` answers
-    class Gateway : public privmx::privfs::RpcGateway {
+    class Gateway : public FakeGateway {
     public:
-        explicit Gateway(OneFileStore& owner)
-            : RpcGateway(privmx::rpc::AuthorizedConnection::Ptr(), std::nullopt), _owner(owner) {}
+        explicit Gateway(OneFileStore& owner) : _owner(owner) {}
         Poco::Dynamic::Var request(
             const std::string& method,
             Poco::JSON::Object::Ptr,
@@ -871,13 +872,12 @@ struct OneFileStore {
             }
             throw std::runtime_error("the fake bridge has no " + method);
         }
-        bool isConnected() override { return true; }
 
     private:
         OneFileStore& _owner;
     };
     std::shared_ptr<core::ConnectionImpl> impl = std::make_shared<core::ConnectionImpl>();
-    privmx::privfs::RpcGateway::Ptr gateway = new Gateway(*this);
+    std::shared_ptr<core::IGateway> gateway = std::make_shared<Gateway>(*this);
     ConnectionOf connection{connect()};
     std::shared_ptr<store::ServerApi> serverApi = std::make_shared<store::ServerApi>(gateway);
     store::StoreApiImpl api{

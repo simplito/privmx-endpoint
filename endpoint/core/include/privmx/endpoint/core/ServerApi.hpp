@@ -12,9 +12,10 @@ limitations under the License.
 #ifndef _PRIVMXLIB_ENDPOINT_CORE_SERVER_API_HPP_
 #define _PRIVMXLIB_ENDPOINT_CORE_SERVER_API_HPP_
 
+#include "privmx/endpoint/core/IGateway.hpp"
 #include "privmx/endpoint/core/ServerTypes.hpp"
 #include <Poco/Dynamic/Var.h>
-#include <privmx/privfs/gateway/RpcGateway.hpp>
+#include <memory>
 #include <string>
 
 namespace privmx {
@@ -23,7 +24,7 @@ namespace core {
 
 class ServerApi {
 public:
-    ServerApi(privmx::privfs::RpcGateway::Ptr gateway);
+    ServerApi(std::shared_ptr<core::IGateway> gateway);
 
     server::ContextGetResult contextGet(server::ContextGetModel model);
     server::ContextListResult contextList(server::ListModel model);
@@ -34,7 +35,7 @@ private:
     T request(const std::string& method, Poco::JSON::Object::Ptr params);
     Poco::Dynamic::Var request(const std::string& method, Poco::JSON::Object::Ptr params);
 
-    privfs::RpcGateway::Ptr _gateway;
+    std::shared_ptr<core::IGateway> _gateway;
 };
 
 } // namespace core

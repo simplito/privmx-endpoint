@@ -4,8 +4,9 @@
 #include "privmx/endpoint/group/ServerTypes.hpp"
 #include <Poco/Dynamic/Var.h>
 #include <cstddef>
+#include <memory>
+#include <privmx/endpoint/core/IGateway.hpp>
 #include <privmx/endpoint/core/ServerTypes.hpp>
-#include <privmx/privfs/gateway/RpcGateway.hpp>
 #include <string>
 
 namespace privmx {
@@ -19,7 +20,7 @@ public:
     // The bridge's cap on one `groupGetMany`.
     static constexpr std::size_t MAX_GROUPS_PER_GET_MANY = 128;
 
-    ServerApi(privmx::privfs::RpcGateway::Ptr gateway);
+    ServerApi(std::shared_ptr<core::IGateway> gateway);
 
     server::GroupCreateResult groupCreate(server::GroupCreateModel model);
     // One RPC per metadata plane, plus the policy on its own — each with its own ACL entry on the bridge.
@@ -72,7 +73,7 @@ private:
     T request(const std::string& method, Poco::JSON::Object::Ptr params);
     Poco::Dynamic::Var request(const std::string& method, Poco::JSON::Object::Ptr params);
 
-    privfs::RpcGateway::Ptr _gateway;
+    std::shared_ptr<core::IGateway> _gateway;
 };
 
 } // namespace group

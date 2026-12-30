@@ -5,6 +5,7 @@ else()
     add_library(privmx STATIC ${SOURCES})
 endif()
 target_include_directories(privmx PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include_pub)
+target_include_directories(privmx PUBLIC ${PROJECT_SOURCE_DIR}/endpoint/core/include)
 target_compile_options(privmx PRIVATE -fPIC -Wall -Wextra -Wno-narrowing)
 target_link_libraries(privmx PUBLIC Poco::Foundation Poco::JSON Pson privmxutils privmxcrypto privmxrpc)
 

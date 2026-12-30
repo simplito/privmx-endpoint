@@ -40,7 +40,7 @@ namespace thread {
 class ThreadApiImpl : protected group::GroupAwareModuleApi {
 public:
     ThreadApiImpl(
-        const privfs::RpcGateway::Ptr& gateway,
+        const std::shared_ptr<core::IGateway>& gateway,
         const privmx::crypto::PrivateKey& userPrivKey,
         const std::shared_ptr<core::KeyProvider>& keyProvider,
         const std::string& host,
@@ -151,7 +151,7 @@ private:
     // `rotateThreadKeys` this takes no arguments beyond the id and looks the members' public keys up itself.
     void autoRotateThreadKeys(const std::string& threadId);
 
-    privfs::RpcGateway::Ptr _gateway;
+    std::shared_ptr<core::IGateway> _gateway;
     ServerApi _serverApi;
     SubscriberImpl _subscriber;
 

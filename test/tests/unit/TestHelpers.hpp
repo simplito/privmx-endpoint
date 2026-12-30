@@ -25,11 +25,35 @@ limitations under the License.
 #include <privmx/endpoint/core/Connection.hpp>
 #include <privmx/endpoint/core/ConnectionImpl.hpp>
 #include <privmx/endpoint/core/EventQueueImpl.hpp>
+#include <privmx/endpoint/core/IGateway.hpp>
 #include <privmx/utils/Utils.hpp>
 
 // A Connection over an impl the test built itself (e.g. `ConnectionImpl::connectOver` a fake gateway).
 struct ConnectionOf : privmx::endpoint::core::Connection {
     explicit ConnectionOf(const std::shared_ptr<privmx::endpoint::core::ConnectionImpl>& impl) { _ptr = impl; }
+};
+
+// A connected gateway which doesn't deliver events, only leaves `request` for implementation
+class FakeGateway : public privmx::endpoint::core::IGateway {
+public:
+    bool isConnected() override { return true; }
+    void destroy() override {}
+    int addNotificationEventListener(const privmx::utils::Callback<privmx::rpc::NotificationEvent>&, int) override {
+        return 0;
+    }
+    int addSessionLostEventListener(const privmx::utils::Callback<privmx::rpc::SessionLostEvent>&, int) override {
+        return 0;
+    }
+    int addConnectedEventListener(const privmx::utils::Callback<privmx::rpc::ConnectedEvent>&, int) override {
+        return 0;
+    }
+    int addDisconnectedEventListener(const privmx::utils::Callback<privmx::rpc::DisconnectedEvent>&, int) override {
+        return 0;
+    }
+    void removeNotificationEventListener(int) override {}
+    void removeSessionLostEventListener(int) override {}
+    void removeConnectedEventListener(int) override {}
+    void removeDisconnectedEventListener(int) override {}
 };
 
 // A value as it arrives in a notification: serialized and parsed back.

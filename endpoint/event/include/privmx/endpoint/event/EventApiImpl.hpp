@@ -7,11 +7,12 @@
 #include "privmx/endpoint/event/SubscriberImpl.hpp"
 #include "privmx/endpoint/event/encryptors/event/EventDataSchemaMapper.hpp"
 #include <atomic>
+#include <memory>
 #include <privmx/crypto/ecc/PrivateKey.hpp>
 #include <privmx/endpoint/core/Connection.hpp>
+#include <privmx/endpoint/core/IGateway.hpp>
 #include <privmx/endpoint/core/encryptors/DataEncryptorV4.hpp>
 #include <privmx/endpoint/event/EventKeyProvider.hpp>
-#include <privmx/privfs/gateway/RpcGateway.hpp>
 #include <privmx/utils/GuardedExecutor.hpp>
 
 namespace privmx {
@@ -23,7 +24,7 @@ public:
     EventApiImpl(
         const core::Connection& connection,
         const privmx::crypto::PrivateKey& userPrivKey,
-        privfs::RpcGateway::Ptr gateway,
+        std::shared_ptr<core::IGateway> gateway,
         std::shared_ptr<core::EventMiddleware> eventMiddleware
     );
     ~EventApiImpl();
@@ -75,7 +76,7 @@ private:
     void validateChannelName(const std::string& channelName);
     core::Connection _connection;
     privmx::crypto::PrivateKey _userPrivKey;
-    privfs::RpcGateway::Ptr _gateway;
+    std::shared_ptr<core::IGateway> _gateway;
     ServerApi _serverApi;
     std::shared_ptr<core::EventMiddleware> _eventMiddleware;
     core::DataEncryptorV4 _dataEncryptor;

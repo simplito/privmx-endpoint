@@ -46,7 +46,6 @@ limitations under the License.
 #include <privmx/endpoint/group/keytree/GroupKeyResolver.hpp>
 #include <privmx/endpoint/group/keytree/LadderKeys.hpp>
 #include <privmx/endpoint/group/keytree/TreeKeys.hpp>
-#include <privmx/privfs/gateway/RpcGateway.hpp>
 
 #include <privmx/endpoint/core/LocalSeal.hpp>
 #include <privmx/endpoint/group/keytree/PinBlob.hpp>
@@ -887,11 +886,10 @@ struct Bridge {
     }
 };
 
-class Gateway : public privmx::privfs::RpcGateway {
+class Gateway : public FakeGateway {
 public:
     Gateway(Bridge& bridge, const std::string& userId, const PrivateKey& sessionKey)
-        : RpcGateway(privmx::rpc::AuthorizedConnection::Ptr(), std::nullopt), _bridge(bridge), _userId(userId),
-          _sessionPub(sessionKey.getPublicKey().toBase58DER()) {}
+        : _bridge(bridge), _userId(userId), _sessionPub(sessionKey.getPublicKey().toBase58DER()) {}
 
     Poco::Dynamic::Var request(
         const std::string& method,
@@ -902,7 +900,6 @@ public:
         const Poco::Dynamic::Var result = _bridge.answer(_userId, _sessionPub, method, overTheWire(params));
         return result.isEmpty() ? result : Poco::Dynamic::Var(overTheWire(result));
     }
-    bool isConnected() override { return true; }
 
 private:
     Bridge& _bridge;
@@ -954,7 +951,7 @@ struct Client {
     ) {
         connectionImpl->setUserVerifier(std::make_shared<Verifier>(bridge));
         connectionImpl->connectOver(
-            new Gateway(bridge, userId, bridge.users.at(userId)), bridge.users.at(userId), identity
+            std::make_shared<Gateway>(bridge, userId, bridge.users.at(userId)), bridge.users.at(userId), identity
         );
         connectionImpl->setPinStore(store);
         if (previous.has_value()) {
@@ -4867,7 +4864,9 @@ TEST_F(GroupApiLyingBridge, SECURITY_APinStoreWhoseKeyPinsDoNotOpenIsNotTaken) {
 
     // Continuity on first, the store set after it: the store is refused, not half-taken.
     auto connection = std::make_shared<core::ConnectionImpl>();
-    connection->connectOver(new Gateway(bridge, "bob", bridge.users.at("bob")), bridge.users.at("bob"), bridgeIdentity);
+    connection->connectOver(
+        std::make_shared<Gateway>(bridge, "bob", bridge.users.at("bob")), bridge.users.at("bob"), bridgeIdentity
+    );
     connection->useKeyContinuity();
     EXPECT_THROW(connection->setPinStore(store), core::LocalStateIntegrityException);
     EXPECT_EQ(connection->getPinStore(), nullptr);

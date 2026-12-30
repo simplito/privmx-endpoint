@@ -12,7 +12,8 @@ limitations under the License.
 #ifndef _PRIVMXLIB_ENDPOINT_LOCK_SERVER_API_HPP_
 #define _PRIVMXLIB_ENDPOINT_LOCK_SERVER_API_HPP_
 
-#include <privmx/privfs/gateway/RpcGateway.hpp>
+#include <memory>
+#include <privmx/endpoint/core/IGateway.hpp>
 
 #include "privmx/endpoint/lock/ServerTypes.hpp"
 
@@ -22,7 +23,7 @@ namespace lock {
 
 class ServerApi {
 public:
-    ServerApi(privmx::privfs::RpcGateway::Ptr gateway);
+    ServerApi(std::shared_ptr<core::IGateway> gateway);
 
     server::LockOperationResult lockLock(server::LockLockModel model);
     server::LockOperationResult lockUnlock(server::LockUnlockModel model);
@@ -32,7 +33,7 @@ private:
     template<typename T>
     T request(const std::string& method, Poco::JSON::Object::Ptr params);
 
-    privfs::RpcGateway::Ptr _gateway;
+    std::shared_ptr<core::IGateway> _gateway;
 };
 
 } // namespace lock

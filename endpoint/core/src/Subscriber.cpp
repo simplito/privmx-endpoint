@@ -59,7 +59,7 @@ std::string SubscriptionQueryObj::toSubscriptionQueryString() const {
     return result;
 }
 
-Subscriber::Subscriber(privmx::privfs::RpcGateway::Ptr gateway) : _gateway(gateway) {}
+Subscriber::Subscriber(std::shared_ptr<core::IGateway> gateway) : _gateway(gateway) {}
 
 std::vector<std::string> Subscriber::subscribeFor(const std::vector<std::string>& subscriptionQueries, bool force) {
     LOG_TIME_DEBUG_START(Subscriber : subscribeFor, "")

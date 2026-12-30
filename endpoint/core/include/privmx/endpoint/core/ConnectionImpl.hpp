@@ -27,6 +27,7 @@ limitations under the License.
 #include "privmx/endpoint/core/DefaultUserVerifierInterface.hpp"
 #include "privmx/endpoint/core/EventMiddleware.hpp"
 #include "privmx/endpoint/core/HandleManager.hpp"
+#include "privmx/endpoint/core/IGateway.hpp"
 #include "privmx/endpoint/core/KeyContinuityVerifier.hpp"
 #include "privmx/endpoint/core/KeyProvider.hpp"
 #include "privmx/endpoint/core/PinStoreInterface.hpp"
@@ -37,7 +38,6 @@ limitations under the License.
 #include "privmx/endpoint/core/UserVerifierInterface.hpp"
 #include <privmx/crypto/Crypto.hpp>
 #include <privmx/crypto/ecc/PrivateKey.hpp>
-#include <privmx/privfs/gateway/RpcGateway.hpp>
 #include <privmx/utils/GuardedExecutor.hpp>
 #include <privmx/utils/NotificationQueue.hpp>
 
@@ -58,7 +58,7 @@ public:
     // `connect` past opening the channel to the bridge: a unit test drives it over a gateway of its own (and names
     // the Bridge it stands for with `bridge`).
     void connectOver(
-        const privfs::RpcGateway::Ptr& gateway,
+        const std::shared_ptr<core::IGateway>& gateway,
         const crypto::PrivateKey& key,
         const std::optional<BridgeIdentity>& bridge = std::nullopt
     );
@@ -84,7 +84,7 @@ public:
         const std::string& selectorId
     );
     void disconnect();
-    const privfs::RpcGateway::Ptr& getGateway() const { return _gateway; }
+    const std::shared_ptr<core::IGateway>& getGateway() const;
     const privmx::crypto::PrivateKey& getUserPrivKey() const { return _userPrivKey; }
     const std::string& getHost() const { return _host; }
     const std::shared_ptr<KeyProvider>& getKeyProvider() const { return _keyProvider; }
@@ -141,7 +141,7 @@ public:
         const std::optional<std::string>& containerId = std::nullopt,
         const std::optional<std::string>& containerResourceId = std::nullopt
     );
-    inline bool isConnected() { return _gateway->isConnected(); };
+    inline bool isConnected() { return _gateway && _gateway->isConnected(); };
 
 private:
     // hex(SHA256(lp(url) || lp(pubKey or "") || lp(instanceId or ""))) of the Bridge this connection reached: every
@@ -177,7 +177,7 @@ private:
     void emitLibConnectionStateFromGateway();
 
     const int64_t _connectionId;
-    privfs::RpcGateway::Ptr _gateway;
+    std::shared_ptr<core::IGateway> _gateway;
     privmx::crypto::PrivateKey _userPrivKey;
     std::string _host;
     BridgeIdentity _bridgeIdentity;

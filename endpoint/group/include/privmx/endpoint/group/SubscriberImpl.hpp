@@ -11,7 +11,7 @@ namespace group {
 
 class SubscriberImpl : public privmx::endpoint::core::Subscriber {
 public:
-    SubscriberImpl(privmx::privfs::RpcGateway::Ptr gateway) : Subscriber(gateway) {}
+    SubscriberImpl(std::shared_ptr<core::IGateway> gateway) : Subscriber(gateway) {}
     static std::string buildQuery(EventType eventType, EventSelectorType selectorType, const std::string& selectorId);
     // A custom-event channel is named by the caller, so it cannot ride the `EventType` enum. Both selector
     // types are allowed: a whole Context's worth of Groups, or one Group.

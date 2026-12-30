@@ -40,12 +40,12 @@ using rpc::MessageSendOptionsEx;
 
 RpcGateway::Ptr RpcGateway::createGatewayFromEcdheConnection(const std::optional<crypto::PrivateKey>& key, const rpc::ConnectionOptions& options, const std::optional<std::string>& solution, const std::optional<crypto::PublicKey>& serverPubKey) {
     auto connection = rpc::ConnectionManager::getInstance()->createEcdheConnection({.key = key, .solution = solution, .serverPubKey = serverPubKey}, options);
-    return new RpcGateway(connection, nullopt);
+    return std::make_shared<RpcGateway>(connection, nullopt);
 }
 
 RpcGateway::Ptr RpcGateway::createGatewayFromEcdhexConnection(const crypto::PrivateKey& key, const rpc::ConnectionOptions& options, const std::optional<std::string>& solution, const std::optional<crypto::PublicKey>& serverPubKey) {
     auto connection = rpc::ConnectionManager::getInstance()->createEcdhexConnection({.key = key, .solution = solution, .serverPubKey = serverPubKey}, options);
-    return new RpcGateway(connection, nullopt);
+    return std::make_shared<RpcGateway>(connection, nullopt);
 }
 
 RpcGateway::Ptr RpcGateway::createGatewayFromKeyConnection(const crypto::PrivateKey& key, types::InitParameters init_parameters) {
@@ -54,7 +54,7 @@ RpcGateway::Ptr RpcGateway::createGatewayFromKeyConnection(const crypto::Private
         .properties = init_parameters.gateway_properties,
         .on_additional_login_step = init_parameters.additional_login_step_callback
     }, init_parameters.options);
-    return new RpcGateway(connection, init_parameters.additional_login_step_callback);
+    return std::make_shared<RpcGateway>(connection, init_parameters.additional_login_step_callback);
 }
 
 RpcGateway::Ptr RpcGateway::createGatewayFromSrpConnection(const std::string& username, const std::string& password, types::InitParameters init_parameters) {
@@ -64,7 +64,7 @@ RpcGateway::Ptr RpcGateway::createGatewayFromSrpConnection(const std::string& us
         .properties = init_parameters.gateway_properties,
         .on_additional_login_step = init_parameters.additional_login_step_callback
     }, init_parameters.options);
-    return new RpcGateway(connection, init_parameters.additional_login_step_callback);
+    return std::make_shared<RpcGateway>(connection, init_parameters.additional_login_step_callback);
 }
 
 RpcGateway::RpcGateway(rpc::AuthorizedConnection::Ptr rpc, std::optional<rpc::AdditionalLoginStepCallback> additional_login_step_on_relogin_callback)

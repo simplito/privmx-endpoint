@@ -1170,7 +1170,7 @@ TEST_F(GroupKeyTreeTest, SECURITY_a_rung_naming_a_recipientKind_is_refused) {
     Poco::JSON::Object::Ptr params = new Poco::JSON::Object();
     params->set("id", groupId);
     params->set("rung", wire);
-    privmx::privfs::RpcGateway::Ptr gateway = connection->getImpl()->getGateway();
+    const auto gateway = connection->getImpl()->getGateway();
     EXPECT_TRUE(refusalOf([&] { gateway->request("context.groupRepairRung", params); }).has_value());
     disconnect();
     connectAs(1);

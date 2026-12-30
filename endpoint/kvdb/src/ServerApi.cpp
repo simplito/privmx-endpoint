@@ -16,7 +16,7 @@ limitations under the License.
 using namespace privmx::endpoint::kvdb;
 using namespace privmx::endpoint;
 
-ServerApi::ServerApi(privmx::privfs::RpcGateway::Ptr gateway) : _gateway(gateway) {}
+ServerApi::ServerApi(std::shared_ptr<core::IGateway> gateway) : _gateway(gateway) {}
 
 server::KvdbCreateResult ServerApi::kvdbCreate(server::KvdbCreateModel model) {
     return request<server::KvdbCreateResult>("kvdbCreate", model.toJSON());

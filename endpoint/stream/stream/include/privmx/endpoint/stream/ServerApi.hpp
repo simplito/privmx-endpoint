@@ -14,8 +14,9 @@ limitations under the License.
 
 #include "privmx/endpoint/stream/ServerTypes.hpp"
 #include <Poco/Dynamic/Var.h>
+#include <memory>
+#include <privmx/endpoint/core/IGateway.hpp>
 #include <privmx/endpoint/core/ServerTypes.hpp>
-#include <privmx/privfs/gateway/RpcGateway.hpp>
 #include <string>
 
 namespace privmx {
@@ -24,7 +25,7 @@ namespace stream {
 
 class ServerApi {
 public:
-    ServerApi(privmx::privfs::RpcGateway::Ptr gateway);
+    ServerApi(std::shared_ptr<core::IGateway> gateway);
 
     server::StreamRoomCreateResult streamRoomCreate(server::StreamRoomCreateModel model);
     void streamRoomUpdate(server::StreamRoomUpdateModel model);
@@ -59,7 +60,7 @@ private:
     T requestWS(const std::string& method, Poco::JSON::Object::Ptr params);
     Poco::Dynamic::Var requestWS(const std::string& method, Poco::JSON::Object::Ptr params);
 
-    privfs::RpcGateway::Ptr _gateway;
+    std::shared_ptr<core::IGateway> _gateway;
 };
 
 } // namespace stream
